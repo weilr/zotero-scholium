@@ -372,6 +372,7 @@ Object.assign(ScholiumRunner, {
   openSettingsLayer(pane, focus = false) {
     const doc = pane.doc;
     const target = focus ? [pane.model, pane.effort].find(s => !s.disabled && !s.hidden) || true : false;
+    this.loadModels().catch(() => {});
     this.openPopover(pane, "settings", pane.chip, node => {
       const note = doc.createElement("div");
       note.className = "scholium-note";

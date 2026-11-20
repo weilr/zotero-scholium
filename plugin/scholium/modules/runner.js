@@ -147,7 +147,9 @@ var ScholiumRunner = {
   AGENTS: ["claude", "codex"],
   models: {},               // agent -> [{ value, label, title, efforts }] as the agent reports them; none until it answered
   modelsAsked: {},          // agent -> when it was last asked; a failed request is repeated at most once a minute
+  modelsAt: {},             // agent -> when its list arrived
   modelsLoading: {},
+  MODELS_FRESH_MS: 600000,  // a list older than this is asked again (loadModels)
   DEFAULT_MODEL: "opus",    // Claude Code's alias of the latest Opus, until another model is chosen; Codex starts at its own default
   EFFORTS: ["low", "medium", "high", "xhigh", "max"],   // when the model's levels are unknown
   CODEX_EFFORTS: ["low", "medium", "high", "xhigh"],

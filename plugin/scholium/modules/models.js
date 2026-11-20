@@ -1,16 +1,22 @@
 // ScholiumRunner, continued: the models and effort levels Claude Code and Codex offer, and the section's selects
 
 Object.assign(ScholiumRunner, {
-  // the models the agent offers, with the effort levels of each, asked once per session
+  // the models the agent offers, with the effort levels of each: asked when a section is drawn, its settings open or the
+  // agent changes, and asked again once the list is MODELS_FRESH_MS old, so a model released while Zotero runs is offered;
+  // the list shown stays until another arrives
   async loadModels(agent = this.agent()) {
-    if (this.models[agent] || this.modelsLoading[agent] || Date.now() - (this.modelsAsked[agent] || 0) < 60000) return;
-    this.modelsAsked[agent] = Date.now();
+    const now = Date.now();
+    if (this.modelsLoading[agent] || now - (this.modelsAsked[agent] || 0) < 60000) return;
+    if (this.models[agent] && now - (this.modelsAt[agent] || 0) < this.MODELS_FRESH_MS) return;
+    this.modelsAsked[agent] = now;
     this.modelsLoading[agent] = true;
     try {
       const models = agent === "codex" ? await this.askCodexModels() : await this.askModels();
       if (models) {
+        const changed = JSON.stringify(models) !== JSON.stringify(this.models[agent] || null);
         this.models[agent] = models;
-        for (const pane of this.panes.values()) this.fillSelects(pane);
+        this.modelsAt[agent] = Date.now();
+        if (changed) for (const pane of this.panes.values()) this.fillSelects(pane);
       }
     } catch (e) { this.log("model list failed: " + ((e && e.message) || JSON.stringify(e))); }
     finally { this.modelsLoading[agent] = false; }
@@ -88,8 +94,16 @@ Object.assign(ScholiumRunner, {
     const timer = setTimeout(() => rpc.close(), 60000);
     try {
       await this.codexHello(rpc);
-      const list = await rpc.request("model/list", {});
-      return this.codexModelOptions(list && list.data, String(this.getPref("codexDefault") || ""));
+      // every page of the list, as long as each names the next
+      const data = [];
+      let cursor = null;
+      for (let page = 0; page < 20; page++) {
+        const list = await rpc.request("model/list", cursor ? { cursor } : {});
+        if (list && Array.isArray(list.data)) data.push(...list.data);
+        cursor = list && typeof list.nextCursor === "string" && list.nextCursor;
+        if (!cursor) break;
+      }
+      return this.codexModelOptions(data, String(this.getPref("codexDefault") || ""));
     } finally {
       clearTimeout(timer);
       rpc.close();

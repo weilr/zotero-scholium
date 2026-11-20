@@ -27,6 +27,9 @@
 
 ### Fixed
 
+- A model the agent added while Zotero runs (a new GPT model in Codex) is offered: the model list, asked once per Zotero
+  session until now, is asked again when a section is drawn or the settings layer opens once it is ten minutes old,
+  and every page of Codex's `model/list` is read.
 - `extract` writes `sentences.json` and `sentences.txt` through a temporary file moved in place: a run of the same paper
   that reads them meanwhile reads the old files or the new ones whole. It reads a page's drawings once for its figures
   and its rules (a 77-page paper in 4.4 s instead of 5.5 s).
