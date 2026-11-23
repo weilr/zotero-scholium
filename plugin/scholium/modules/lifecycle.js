@@ -193,6 +193,7 @@ Object.assign(ScholiumRunner, {
     }
     if (this.migrateDone) this.migrateDone();   // what waits for the second try goes on, to find the plugin stopped
     if (this.editor) this.closeProfile(this.editor, false);
+    this.closeImageViewer();
     for (const agent of this.AGENTS) this.endPause(agent);
     this.paused = null;
     this.queue = [];

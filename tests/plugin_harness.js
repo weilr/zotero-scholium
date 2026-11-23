@@ -707,7 +707,8 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
         throw Error('PathUtils.join: Could not initialize path: NS_ERROR_FILE_UNRECOGNIZED_PATH');
       }
       return p.join('/');
-    }, parent: p => p.replace(/\/[^/]*$/, ''), filename: p => p.replace(/^.*[\\/]/, '') },
+    }, parent: p => p.replace(/\/[^/]*$/, ''), filename: p => p.replace(/^.*[\\/]/, ''),
+       toFileURI: p => 'file:///' + encodeURI(p.replace(/\\/g, '/').replace(/^\//, '')) },
     IOUtils: {
       exists: async p => files.has(p) || p in log.writes || holds(p),
       // holdDirs: a run's output folder is made once log.releaseDir() is called

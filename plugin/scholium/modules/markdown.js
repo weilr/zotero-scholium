@@ -2,7 +2,7 @@
 
 Object.assign(ScholiumRunner, {
   // Markdown as elements: headings, paragraphs, nested lists, quotes, code blocks, rules, and the inline
-  // forms; the text only ever becomes text, so nothing in it is run or loaded
+  // forms; the text only ever becomes text, so nothing in it is run, and only a local image file it names is loaded (imageNode)
   renderMarkdown(doc, text) {
     const out = [];
     // the line and paragraph separators (U+2028, U+2029) end lines too: `.` in the patterns below does not cross them
@@ -247,10 +247,11 @@ Object.assign(ScholiumRunner, {
   },
 
   // `code` (a colour code with a swatch of its colour), formulas (\( \), $ $, and set apart \[ \], $$ $$),
-  // backslash escapes, **bold**, *italics*, [links](…), bare web addresses, and <sub>…</sub> and <sup>…</sup> as
-  // subscript and superscript (other tags stay text). A link shows its text with the address as tooltip; the transcript and the profile preview open web and zotero: addresses on a click
-  // (followLinks). A $ opens a formula before a non-space and closes one after a non-space that no digit
-  // follows, so that prices stay text.
+  // backslash escapes, **bold**, *italics*, [links](…) (the address may be in <…>), ![images](…) (imageNode), bare web
+  // addresses, the paper's figures and tables named as Fig. 3, Table 2, 图 3 or 表 2 (figureNode), and <sub>…</sub> and
+  // <sup>…</sup> as subscript and superscript (other tags stay text). A link shows its text with the address as tooltip; the
+  // transcript and the profile preview open web and zotero: addresses on a click (followLinks). A $ opens a formula before a
+  // non-space and closes one after a non-space that no digit follows, so that prices stay text.
   inlineMarkdown(doc, parent, text, inLink = false) {
     const re = new RegExp([
       "`([^`\\n]+)`",                                  // 1 code
@@ -261,10 +262,12 @@ Object.assign(ScholiumRunner, {
       "\\\\([!-/:-@[-`{-~])",                          // 6 an escaped punctuation mark
       "\\*\\*([^*\\n]+?)\\*\\*",                       // 7 bold
       "\\*([^*\\s][^*\\n]*?)\\*",                      // 8 italics
-      "\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)",            // 9, 10 link
+      "\\[([^\\]\\n]+)\\]\\((<[^<>\\n]+>|[^)\\s]+)\\)",  // 9, 10 link
       "((?:https?|zotero)://[^\\s<>\"'`()（）\\[\\]{}，。；：！？、]+)",   // 11 a bare address
       "\\[#(\\d{1,6})\\]",                             // 12 a sentence of the paper
       "<(sub|sup)>([^<>\\n]+?)</\\13>",                // 13, 14 subscript, superscript
+      "!\\[([^\\]\\n]*)\\]\\((<[^<>\\n]+>|[^)\\s]+)(?:\\s+\"[^\"\\n]*\")?\\)",   // 15, 16 image
+      this.FIGURE_REF,                                 // 17, 18, 19, 20 a figure or table of the paper
     ].join("|"), "g");
     let at = 0;
     let m;
@@ -276,6 +279,17 @@ Object.assign(ScholiumRunner, {
         if (b) { open = b[0]; before = before.slice(0, -1); }
       }
       if (before) parent.append(doc.createTextNode(before));
+      if (m[15] !== undefined) {
+        at = re.lastIndex;
+        parent.append(inLink ? doc.createTextNode(m[15]) : this.imageNode(doc, m[15], this.linkAddress(m[16])));
+        continue;
+      }
+      if (m[19] !== undefined) {
+        at = re.lastIndex;
+        const f = !inLink && this.paperFigure(m[17] || m[18], m[19]);
+        parent.append(f ? this.figureNode(doc, m[0], f) : doc.createTextNode(m[0]));
+        continue;
+      }
       if (m[11] !== undefined) {   // punctuation after an address ends the sentence, not the address
         // nor is Chinese written right after it: "见https://x.org/abs/1234的图"; a path or query value of Chinese
         // words follows / = # ? or & ("https://zh.example/页")
@@ -340,7 +354,7 @@ Object.assign(ScholiumRunner, {
       } else if (inLink) {
         this.inlineMarkdown(doc, parent, m[9], true);
       } else {
-        const link = this.linkNode(doc, m[10]);
+        const link = this.linkNode(doc, this.linkAddress(m[10]));
         this.inlineMarkdown(doc, link, m[9], true);
         parent.append(link);
       }
@@ -348,8 +362,8 @@ Object.assign(ScholiumRunner, {
     if (at < text.length) parent.append(doc.createTextNode(text.slice(at)));
   },
 
-  // the paper's numbered sentences, for the citations in answers: read again when the file changed; those of the 20
-  // papers shown last are kept
+  // the paper's numbered sentences, for the citations in answers, and its figures and tables (paperFigures): read again
+  // when the file changed; those of the 20 papers shown last are kept
   async loadCitations(key) {
     if (!key) return;
     const path = PathUtils.join(this.outDir(key), "sentences.json");
@@ -364,14 +378,16 @@ Object.assign(ScholiumRunner, {
     let raw;
     try { raw = await IOUtils.readUTF8(path); } catch (e) { this.log("sentences not read: " + e); return; }   // tried again at the next draw
     const map = new Map();
+    let figures = new Map();
     try {
       const data = JSON.parse(raw);
       for (const x of (data && data.sentences) || []) {
         if (x && Number.isInteger(x.id) && x.page > 0) map.set(x.id, { page: x.page, text: String(x.text || ""), rects: this.positionRects(x.rects) });
       }
-    } catch (e) { map.clear(); this.log("sentences not parsed: " + e); }
+      figures = this.paperFigures(data && data.figures, map);
+    } catch (e) { map.clear(); figures = new Map(); this.log("sentences not parsed: " + e); }
     this.citations.delete(key);
-    this.citations.set(key, { at: stat.lastModified, size: stat.size, map });
+    this.citations.set(key, { at: stat.lastModified, size: stat.size, map, figures });
     if (this.citations.size > 20) this.citations.delete(this.citations.keys().next().value);   // the one shown longest ago
   },
 
@@ -412,11 +428,14 @@ Object.assign(ScholiumRunner, {
     return { node, end };
   },
 
-  withCites(key, fn) {
-    const before = this.cites;
+  // fn with the paper's citations and figures, and `base`: the folder a relative image path in an answer starts from
+  // (the conversation's own, where its agent ran)
+  withCites(key, fn, base = null) {
+    const before = this.cites, beforeBase = this.imageBase;
     const c = key && this.citations.get(key);
-    this.cites = c ? { key, map: c.map } : null;
-    try { return fn(); } finally { this.cites = before; }
+    this.cites = c ? { key, map: c.map, figures: c.figures || new Map() } : null;
+    this.imageBase = base;
+    try { return fn(); } finally { this.cites = before; this.imageBase = beforeBase; }
   },
 
   // a cited sentence as a chip with its page
@@ -425,11 +444,16 @@ Object.assign(ScholiumRunner, {
     chip.className = "scholium-cite";
     chip.setAttribute("data-id", String(id));
     chip.textContent = this.text("pageRef", s.page);
+    this.citeTarget(chip, key, s);
+    return chip;
+  },
+
+  // a chip's (or a named figure's) card on hover, and the place in the reader on a click; from the keyboard: the card
+  // while it has the focus (not a click's focus, nor the window's coming back to it), Enter or Space locates
+  citeTarget(chip, key, s) {
     chip.addEventListener("mouseenter", () => this.openCiteCard(chip, key, s));
     chip.addEventListener("mouseleave", () => { const pane = this.paneOf(chip); if (pane) this.citeAway(pane); });
     chip.addEventListener("click", () => { this.locate(key, s).catch(e => this.log("locate failed: " + e)); });
-    // from the keyboard: the card while the chip has the focus (not a click's focus, nor the window's coming back to it),
-    // Enter or Space locates
     chip.addEventListener("focus", () => {
       let keyboard = false;
       try { keyboard = chip.matches(":focus-visible"); } catch (e) {}
@@ -437,7 +461,6 @@ Object.assign(ScholiumRunner, {
     });
     chip.addEventListener("blur", () => { const pane = this.paneOf(chip); if (pane) this.citeAway(pane); });
     this.keyButton(chip, () => { this.locate(key, s).catch(e => this.log("locate failed: " + e)); });
-    return chip;
   },
 
   // a cited sentence on hover: its page, Locate at the top right, the sentence. It closes when the pointer is on neither
@@ -492,6 +515,12 @@ Object.assign(ScholiumRunner, {
   },
 
   LINK_SCHEMES: /^(?:https?|zotero):/i,
+
+  // a link's or image's address as written, without the <…> that may hold one with spaces
+  linkAddress(address) {
+    const a = String(address || "");
+    return a.startsWith("<") && a.endsWith(">") ? a.slice(1, -1).trim() : a;
+  },
 
   // a link's text with its address as tooltip; an address Zotero can open is kept for a click
   linkNode(doc, address, text = null) {

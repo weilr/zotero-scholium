@@ -4,6 +4,11 @@
 
 ### Added
 
+- Pictures in answers: a Markdown image of a local picture file (an absolute path, a `file:///` address, or a path
+  relative to the conversation's folder) is shown in the transcript, and a click shows it over the Zotero window,
+  fitted to it or at its own size. A web image is not loaded (its address stays a link), nor a file of a shared folder.
+- The paper's figures and tables an answer names (Fig. 3, Table II, 图 3, 表 2) open in the reader at the figure on a
+  click, with a card that gives the page and the caption, as cited sentences do.
 - `extract --sentences` writes the figures and tables it finds by their captions into `sentences.json` (`figures`: kind,
   number, page, and the area in PDF coordinates).
 
@@ -37,6 +42,7 @@
   caption of the figure above or below it instead of taking both; a caption ends before a heading, the main text or a
   table's cells that the PDF put in its block; a caption set to the left or right of its figure, or one its picture
   reaches into, finds it.
+- A Markdown link's address may be written in `<…>`, with spaces.
 - A model the agent added while Zotero runs (a new GPT model in Codex) is offered: the model list, asked once per Zotero
   session until now, is asked again when a section is drawn or the settings layer opens once it is ten minutes old,
   and every page of Codex's `model/list` is read.

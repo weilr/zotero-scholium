@@ -133,6 +133,7 @@ Object.assign(ScholiumRunner, {
 
   removeFromWindow(win) {
     if (this.editor && this.editor.doc === win.document) this.closeProfile(this.editor, false);
+    this.closeImageViewer(win);
     this.removeItemMenu(win);
     try {
       // a newer copy that replaced this copy's sheet keeps its sheet and its labels

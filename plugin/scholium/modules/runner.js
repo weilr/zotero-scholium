@@ -141,7 +141,9 @@ var ScholiumRunner = {
   PRE_EXTRACT_MS: 180000,   // and its extract
   LOGIN_PATH_MS: 5000,      // the longest the login shell is waited for when its PATH is read (loginPath)
   loginPathRead: null,      // the promise of the login shell's PATH, read once a session; "" when there is none
-  cites: null,              // { key, map } the sentences of the paper whose transcript is being drawn
+  cites: null,              // { key, map, figures } the sentences and figures of the paper whose transcript is being drawn
+  imageBase: null,          // the folder a relative image path in the answers being drawn starts from (withCites)
+  viewer: null,             // the picture shown over a window (openImageViewer)
   settingsApi: null,          // { found(agent), setupCheck(onLine), fix(action), copy(lines) } on Zotero.Scholium, for the settings page
   panes: new Map(),         // item pane section body -> { doc, keys, list, state, buttons, the conversation shown, seen }
   AGENTS: ["claude", "codex"],
@@ -534,6 +536,11 @@ var ScholiumRunner = {
       // a page as a citation gives it: the quoted passage's and a cited sentence's chip
       pageRef: p => `p.${p}`,
       locate: zh ? "定位 ↗" : "Locate ↗",
+      imageOpen: label => zh ? `${label}（点击放大）` : `${label} (click to enlarge)`,
+      imageMissing: label => zh ? `〔图片无法显示：${label}〕` : `[Image not shown: ${label}]`,
+      imageInNote: label => zh ? `〔图片：${label}〕` : `[Image: ${label}]`,
+      imageActual: zh ? "点击切换原始大小" : "Click for actual size",
+      imageClose: zh ? "关闭" : "Close",
       retry: zh ? "重试" : "Retry",
       editPrompt: zh ? "编辑" : "Edit",
       editSend: zh ? "发送" : "Send",

@@ -249,6 +249,17 @@ history and the annotation sessions are those of that PDF.
   The chip or **Locate ↗** opens the PDF in the reader (or switches to it), goes to the sentence and highlights it
   briefly; a sentence without a position in `sentences.json` opens its page. A number that `sentences.json` does
   not have stays as written.
+- Figures and tables: words in an answer that name one of the paper's figures or tables (`Fig. 3`, `Figure 3a`,
+  `Table II`, `图 3`, `表 2`) are underlined and work as a citation chip does: a card with the page, **Locate ↗** and the
+  caption, and a click opens the reader at the figure. The place is where `extract` found it (`figures` in
+  `sentences.json`, the first place of a label), else its caption among the sentences; a label the paper does not
+  have, 示意图 2 or 代表 2 stay text.
+- Pictures: a Markdown image in an answer (`![text](path)`, the path in `<…>` when it has spaces) shows a local
+  picture file (PNG, JPEG, GIF, WebP, BMP, SVG, AVIF) by an absolute path, a `file:///` address or a path relative to
+  the conversation's own folder, where its agent works. A click shows it over the Zotero window, fitted to it; a
+  click on it there toggles its own size, and Esc, × or a click beside it closes it. A file that cannot be shown
+  leaves its text; a web image is not loaded (its address stays a link), nor a file of a shared folder (`\\server\…`).
+  A saved note keeps the picture's text.
 
 **Annotations tab**
 
@@ -511,6 +522,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `models.js` | the models and effort levels Claude Code and Codex offer, the section's selects |
 | `profile.js` | the profile editor |
 | `markdown.js` | Markdown and formulas, sentence citations and links |
+| `images.js` | pictures in answers and the viewer that shows one larger, the paper's figures and tables named in answers |
 | `compose.js` | the message box and the queued messages |
 | `conversations.js` | conversations, their files and logs, the history as text, showing a conversation, switching the agent, a new chat |
 | `saved.js` | saved prompts |

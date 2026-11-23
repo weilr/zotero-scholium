@@ -78,7 +78,12 @@ Object.assign(ScholiumRunner, {
   // one run: the user's words; the lines before its steps; a line for its steps (what it does now while it runs, else how
   // long it worked; a click opens the steps); the answer; its other lines; then the model and the time with a copy button
   renderRun(view, run, index, live) {
-    return this.withCites(view.shownKey, () => this.drawRun(view, run, index, live));
+    return this.withCites(view.shownKey, () => this.drawRun(view, run, index, live), this.shownFolder(view));
+  },
+
+  // the folder the shown conversation's agent runs in, which a relative image path in its answers starts from
+  shownFolder(view) {
+    return view.shownKey && view.shownConv ? this.workDir(view.shownKey, view.shownConv) : null;
   },
 
   drawRun(view, run, index, live) {
@@ -478,7 +483,7 @@ Object.assign(ScholiumRunner, {
         const win = pane.doc.defaultView;
         const sel = win && typeof win.getSelection === "function" ? win.getSelection() : null;
         if (sel && !sel.isCollapsed && sel.containsNode(view.draft.node, true)) continue;
-        view.draft.content.replaceChildren(...this.renderMarkdown(pane.doc, run.draft.text));
+        view.draft.content.replaceChildren(...this.withCites(view.shownKey, () => this.renderMarkdown(pane.doc, run.draft.text), this.shownFolder(view)));
         if (atBottom) list.scrollTop = list.scrollHeight;
       } catch (e) {}
     }

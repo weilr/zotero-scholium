@@ -987,6 +987,122 @@
   background: none;
 }
 
+/* a picture in an answer: within the column, opened larger on a click; a transparent one on white */
+.scholium-markdown img.scholium-image {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  max-height: 320px;
+  height: auto;
+  margin: 6px 0;
+  border: var(--material-border-quarternary);
+  border-radius: 4px;
+  background: #fff;
+  cursor: zoom-in;
+}
+
+.scholium-markdown img.scholium-image:focus-visible {
+  outline: 2px solid var(--color-accent, var(--accent-blue));
+  outline-offset: 1px;
+}
+
+.scholium-image-missing {
+  color: var(--fill-secondary);
+}
+
+/* the paper's figure or table an answer names: opens in the reader */
+.scholium-figref {
+  color: var(--scholium-blue-text);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.scholium-figref:focus-visible {
+  outline: 2px solid var(--color-accent, var(--accent-blue));
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
+/* a picture over the window: fitted to it, or at its own size and scrolled (actual) */
+.scholium-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 24px 24px 12px;
+  background: rgba(0, 0, 0, 0.78);
+  font: message-box;
+}
+
+.scholium-viewer:focus {
+  outline: none;
+}
+
+.scholium-viewer-stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+
+.scholium-viewer-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: #fff;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  cursor: zoom-in;
+}
+
+.scholium-viewer.actual .scholium-viewer-stage {
+  display: block;
+  text-align: center;
+}
+
+.scholium-viewer.actual .scholium-viewer-image {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.scholium-viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: #fff;
+  font-size: 12px;
+}
+
+.scholium-viewer-name {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scholium-viewer-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.7;
+  user-select: text;
+}
+
+.scholium-viewer-bar .scholium-button.glyph {
+  flex: none;
+  color: #fff;
+}
+
 .scholium-markdown blockquote {
   margin: 0.55em 0;
   padding-inline-start: 12px;
