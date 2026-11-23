@@ -1,6 +1,9 @@
 """Figures and tables found by their captions (find_figures): the caption with the drawing or image beside it (a figure)
-or the rows and rules under it (a table), in its own column; a sentence that mentions a figure is no caption. The
-labels a configuration may give (figure_label), and the index line extract writes. PDFs are made here with PyMuPDF."""
+or the rows and rules under it (a table), in its own column; a sentence that mentions a figure is no caption; a box round
+a caption is not content, and a caption may stand beside its figure. The labels a configuration may give (figure_label),
+the index line extract writes, and the figures in sentences.json. PDFs are made here with PyMuPDF."""
+import json
+
 import pymupdf
 import pytest
 
@@ -67,6 +70,141 @@ def test_a_figure_in_the_right_column_stays_there(tmp_path):
     assert [(f["kind"], f["number"]) for f in found] == [("figure", "2")]
     r = found[0]["rect"]
     assert r[0] >= 320 and contains(r, [330, 100, 560, 240]), r
+
+
+def framed_caption(page, x0, y0, x1, text):
+    """A caption in a box of its own across its column (x0 to x1), as AIP's journals set one: a frame 2 pt round its text
+    and rules on the frame's top and bottom."""
+    page.insert_text((x0 + 2, y0 + 10), text, fontsize=8)
+    t = page.search_for(text)[0]
+    page.draw_rect(pymupdf.Rect(x0 - 2, t.y0 - 2, x1 + 2, t.y1 + 2), color=(0.6, 0.6, 0.6), width=0.5)
+    for y in (t.y0 - 2, t.y1 + 2):
+        page.draw_line(pymupdf.Point(x0 - 2, y), pymupdf.Point(x1 + 2, y), color=(0, 0, 0), width=0.6)
+
+
+def test_a_box_round_a_caption_is_not_its_figure(tmp_path):
+    doc = pymupdf.open()
+    for n in (1, 2, 3):   # every caption boxed: its box's lower rule does not make the figures' side the one below
+        page = doc.new_page()
+        page.draw_rect(pymupdf.Rect(110, 100, 500, 400), color=(0, 0, 0), fill=(0.8, 0.8, 0.9))
+        framed_caption(page, 55, 420, 557, f"FIG. {n}. The overall architecture.")
+        page.insert_text((60, 760), "Phys. Fluids 37, 015222 (2025)", fontsize=7)
+    found = cli.find_figures(pymupdf.open(save(doc, tmp_path)))
+    assert [(f["number"], f["page"]) for f in found] == [("1", 1), ("2", 2), ("3", 3)]
+    for f in found:
+        r = f["rect"]
+        assert contains(r, [110, 100, 500, 400]) and r[3] <= 450, r   # the figure above and the box, not the page's foot
+
+
+def test_a_caption_beside_its_figure(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.draw_rect(pymupdf.Rect(53, 460, 400, 700), color=(0, 0, 0), fill=(0.8, 0.9, 0.8))
+    framed_caption(page, 435, 572, 557, "FIG. 2. Spatial decomposition.")
+    found = cli.find_figures(pymupdf.open(save(doc, tmp_path)))
+    assert [(f["kind"], f["number"]) for f in found] == [("figure", "2")]
+    assert contains(found[0]["rect"], [53, 460, 400, 700]) and found[0]["rect"][2] > 500, found[0]["rect"]   # and the caption
+
+
+def test_a_picture_reaching_into_its_caption_is_its_figure_not_the_other_column(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.draw_rect(pymupdf.Rect(40, 100, 290, 600), color=(0, 0, 0), width=0.8)     # an algorithm's box in the left column
+    page.draw_rect(pymupdf.Rect(330, 100, 560, 250), color=(0, 0, 0), fill=(0.7, 0.8, 0.7))
+    page.insert_text((330, 252), "Figure 4. A photo that reaches into its caption.", fontsize=9)
+    found = cli.find_figures(pymupdf.open(save(doc, tmp_path)))
+    assert [(f["kind"], f["number"]) for f in found] == [("figure", "4")]
+    r = found[0]["rect"]
+    assert contains(r, [330, 100, 560, 250]) and r[0] > 300, r
+
+
+def test_a_figure_stops_at_the_caption_of_the_figure_above(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.draw_rect(pymupdf.Rect(100, 100, 500, 250), color=(0, 0, 0), fill=(0.8, 0.8, 0.9))
+    page.insert_text((100, 260), "Figure 1: The first.", fontsize=8)
+    page.draw_rect(pymupdf.Rect(100, 268, 500, 450), color=(0, 0, 0), fill=(0.9, 0.8, 0.8))
+    page.insert_text((100, 462), "Figure 2: The second.", fontsize=8)
+    found = {f["number"]: f["rect"] for f in cli.find_figures(pymupdf.open(save(doc, tmp_path)))}
+    assert contains(found["2"], [100, 268, 500, 450]) and found["2"][1] > 255, found["2"]   # not Figure 1 above its caption
+    assert contains(found["1"], [100, 100, 500, 250]) and found["1"][3] < 268, found["1"]
+
+
+def test_a_caption_ends_before_a_larger_line_in_its_block():
+    line = lambda y, size, text: {"bbox": [100, y, 400, y + size], "spans": [{"size": size, "text": text}]}
+    lines = [line(300, 9, "Figure 2. The workflow"), line(311, 9, "of the system."), line(330, 11, "4.1 Database construction"),
+             line(345, 10, "The main text goes on here.")]
+    assert cli._caption_rect([100, 300, 400, 355], lines) == [100, 300, 400, 320]
+    assert cli._caption_rect([100, 300, 400, 320], lines[:2]) == [100, 300, 400, 320], "a caption alone stays as it is"
+    # the label on a line of its own, set smaller than the caption's text; a line without text first
+    label = [line(300, 8, "Fig. 3."), line(310, 10, "The choice of the radius."), line(322, 10, "It grows with r.")]
+    assert cli._caption_rect([100, 300, 400, 332], label) == [100, 300, 400, 332]
+    blank = [line(296, 12, " "), line(300, 10, "Figure 15. Human-machine interaction."), line(330, 12, "5 Conclusions")]
+    assert cli._caption_rect([100, 296, 400, 342], blank) == [100, 300, 400, 310]
+    # a heading as large as the caption, after an empty line; empty lines round the caption alone
+    heading = [line(296, 10, " "), line(300, 10, "Figure 7. Linear probing."), line(311, 10, "on the test set."), line(322, 10, " "),
+               line(333, 10, "3.2.2 Periodic locality")]
+    assert cli._caption_rect([100, 296, 400, 343], heading) == [100, 300, 400, 321]
+    alone = [line(296, 10, " "), line(300, 10, "Figure 9. A batch."), line(311, 10, "It applies."), line(322, 10, " ")]
+    assert cli._caption_rect([100, 296, 400, 332], alone) == [100, 296, 400, 332]
+    # a table's cells, set smaller, in the caption's block
+    table = [line(46, 10, "Table 3"), line(55, 10, "Ten categories of failures."), line(86, 6.4, "# Category Origin"),
+             line(97, 6.4, "1 Syntax tool")]
+    assert cli._caption_rect([100, 46, 400, 104], table) == [100, 46, 400, 65]
+    # a label set larger than the caption's text, and an index set smaller within a line
+    bold = [{"bbox": [100, 300, 400, 310], "spans": [{"size": 10, "text": "Figure 7:"}, {"size": 9, "text": "Sampled trajectories of the"}]},
+            {"bbox": [100, 311, 400, 320], "spans": [{"size": 9, "text": "observation x"}, {"size": 6, "text": "t"}, {"size": 9, "text": " over time."}]}]
+    assert cli._caption_rect([100, 300, 400, 320], bold) == [100, 300, 400, 320]
+    fraction = [line(281, 10, "Figure 5: Runtime of neural solvers"), line(292, 10, "for predicting up to T ="), line(312, 7, "1"),
+                line(314, 10, "32. Solver x implies x by x."), line(336, 10, "spectral solver.")]
+    assert cli._caption_rect([100, 281, 400, 346], fraction) == [100, 281, 400, 346]
+    formula = [line(372, 10.9, "Figure D2: Histogram of point-wise error weighted by"),
+               {"bbox": [100, 383, 140, 398], "spans": [{"size": 10.9, "text": "g = "}, {"size": 8, "text": "∂CD"}]},
+               line(398, 10.9, "the drag coefficient.")]
+    assert cli._caption_rect([100, 372, 400, 408], formula) == [100, 372, 400, 408]
+    smallcaps = [line(100, 10, "Figure 9: The velocity magnitude contours compared to the ground"),
+                 {"bbox": [100, 111, 300, 121], "spans": [{"size": 10, "text": "truth at C"}, {"size": 8, "text": "YLINDER"},
+                                                         {"size": 10, "text": "F"}, {"size": 8, "text": "LOW"}]}]
+    assert cli._caption_rect([100, 100, 400, 121], smallcaps) == [100, 100, 400, 121]
+    pieces = [line(100, 10, "Figure 2: Scatterplot with = 1: left:"),
+              {"bbox": [100, 111, 300, 121], "spans": [{"size": 10, "text": "(β"}, {"size": 7, "text": "kl"}, {"size": 10, "text": " = 1, β"},
+                                                      {"size": 7, "text": "cls"}, {"size": 10, "text": " = 100, 18.81%)"}]},
+              line(122, 10, "middle and right: fully unsupervised.")]
+    assert cli._caption_rect([100, 100, 400, 132], pieces) == [100, 100, 400, 132]
+
+
+def test_a_group_of_drawings_across_another_caption_is_not_one_figure(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y0, y1 in ((60, 200), (230, 400)):   # one drawing's parts across Figure 4's caption: a single group
+        page.draw_rect(pymupdf.Rect(100, y0, 500, y1), color=(0, 0, 0), fill=(0.85, 0.85, 0.85))
+    page.draw_line(pymupdf.Point(300, 190), pymupdf.Point(300, 240), color=(0, 0, 0), width=1)
+    page.insert_text((100, 214), "Figure 4: The first one.", fontsize=8)
+    page.insert_text((100, 414), "Figure 5: The second one.", fontsize=8)
+    found = {f["number"]: f["rect"] for f in cli.find_figures(pymupdf.open(save(doc, tmp_path)))}
+    assert "5" not in found or found["5"][1] > 205, found   # not both figures and Figure 4's caption
+
+
+def test_a_figure_whose_drawings_touch_the_caption_above_keeps_them(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.draw_rect(pymupdf.Rect(100, 60, 500, 140), color=(0, 0, 0), fill=(0.8, 0.8, 0.9))
+    page.insert_text((100, 152), "Figure 5: The first, whose caption the next drawing reaches into.", fontsize=8)
+    page.draw_rect(pymupdf.Rect(120, 150, 480, 260), color=(0, 0, 0), width=0.6)        # its frame starts in caption 5
+    page.draw_rect(pymupdf.Rect(130, 170, 470, 250), color=(0, 0, 0), fill=(0.9, 0.8, 0.8))
+    page.insert_text((100, 272), "Figure 6: The second.", fontsize=8)
+    found = {f["number"]: f["rect"] for f in cli.find_figures(pymupdf.open(save(doc, tmp_path)))}
+    assert contains(found["6"], [120, 150, 480, 260]), found["6"]
+
+
+def test_extract_writes_the_figures_where_zotero_puts_them(figure_pdf, tmp_path):
+    out = tmp_path / "s.json"
+    assert cli.extract_main(["--pdf", figure_pdf, "--sentences", str(out), "--out", str(tmp_path / "s.txt")]) == 0
+    figures = json.loads(out.read_text(encoding="utf8"))["figures"]
+    assert [(f["kind"], f["number"], f["page"]) for f in figures] == [("figure", "1", 1)]
+    doc = pymupdf.open(figure_pdf)
+    found, h = cli.find_figures(doc)[0]["rect"], doc[0].rect.height   # from the top-left corner; Zotero's y runs up
+    assert figures[0]["rect"] == [round(found[0], 2), round(h - found[3], 2), round(found[2], 2), round(h - found[1], 2)]
 
 
 def test_the_same_label_on_two_pages_is_found_twice(tmp_path):

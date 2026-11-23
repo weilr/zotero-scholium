@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- `extract --sentences` writes the figures and tables it finds by their captions into `sentences.json` (`figures`: kind,
+  number, page, and the area in PDF coordinates).
+
 ### Changed
 
 - When the paper's index names where the main text ends and references or an appendix follow, the annotation prompt
@@ -27,6 +32,11 @@
 
 ### Fixed
 
+- Figures found by their captions: a box drawn round a caption (as AIP's journals set captions) is not taken for the
+  figure, which put most figures of such a paper at its caption and the page's foot; a figure's drawings stop at the
+  caption of the figure above or below it instead of taking both; a caption ends before a heading, the main text or a
+  table's cells that the PDF put in its block; a caption set to the left or right of its figure, or one its picture
+  reaches into, finds it.
 - A model the agent added while Zotero runs (a new GPT model in Codex) is offered: the model list, asked once per Zotero
   session until now, is asked again when a section is drawn or the settings layer opens once it is ten minutes old,
   and every page of Codex's `model/list` is read.

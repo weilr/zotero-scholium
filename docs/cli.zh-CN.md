@@ -33,6 +33,7 @@ uv run scholium.py …                     # uv 读取脚本内嵌的元数据�
    ```
 
    文件开头是行号索引：每页从哪一行开始；找得到时，还有正文在哪一行结束、参考文献从哪一行开始、其后的文字和附录从哪一行开始。
+   `sentences.json` 记录每句的位置，以及按图注找到的图和表（`figures`：类型、编号、页码和 PDF 坐标中的区域）。
    没有文字层的 PDF（未做 OCR 的扫描件）会让 `extract` 以退出码 3 停下，并输出 JSON `error`，提示先做 OCR。
 
 3. **编写配置文件。** 完整模板见[配置模板](../skills/zotero-scholium/examples/config.template.json)。

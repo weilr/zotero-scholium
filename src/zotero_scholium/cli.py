@@ -454,21 +454,103 @@ def _page_rules(page, drawings=None):
     return out
 
 
-def _figure_body(c, figs, up):
+def _figure_body(c, figs, up, overlap=3, others=()):
     """The drawings and images next to a caption `c` on one side (above it when `up`): the nearest group in its column
-    (at most 60 pt away, parts at most 20 pt apart). (region, gap) or None."""
+    (at most 60 pt away, parts at most 20 pt apart), which may reach `overlap` pt into the caption's lines; never past
+    another caption (`others`), which belongs to the next figure, nor with a part that reaches past one. (region, gap) or
+    None."""
     col = [f for f in figs if _x_overlap(f, c) > 0.3]
-    cand = (sorted((f for f in col if f[3] <= c[1] + 3), key=lambda f: -f[3]) if up
-            else sorted((f for f in col if f[1] >= c[3] - 3), key=lambda f: f[1]))
+    cand = (sorted((f for f in col if f[3] <= c[1] + overlap and f[1] < c[1]), key=lambda f: -f[3]) if up
+            else sorted((f for f in col if f[1] >= c[3] - overlap and f[3] > c[3]), key=lambda f: f[1]))
     gap = (c[1] - cand[0][3] if up else cand[0][1] - c[3]) if cand else None
     if gap is None or gap > 60:
         return None
+
+    def crossed(f, near):
+        """Another caption between the part `f` and `near` (the caption, or the region so far), or one the part reaches
+        past (its far edge beyond that caption's): the part is the next figure's."""
+        for o in others:
+            if _x_overlap(o, f) <= 0.3:
+                continue
+            if (o[1] >= f[3] - 1 and o[3] <= near[1] + 1) if up else (o[1] >= near[3] - 1 and o[3] <= f[1] + 1):
+                return True
+            if (f[1] < o[1] - 1 < f[3]) if up else (f[1] < o[3] + 1 < f[3]):
+                return True
+        return False
+
+    if crossed(cand[0], c):
+        return None
     region = list(cand[0])
     for f in cand[1:]:
-        if (region[1] - f[3] if up else f[1] - region[3]) > 20:
+        if (region[1] - f[3] if up else f[1] - region[3]) > 20 or crossed(f, region):
             break
         region = _union(region, f)
     return region, gap
+
+
+def _caption_rect(c, lines):
+    """A caption block's own lines (`lines`: the block's lines as get_text("dict") gives them): from its first line with
+    text (with the next one when that holds only the label, as "Fig. 3." set smaller) up to a line without text or one
+    set larger or smaller than that text: a heading, the main text, or a table's cells that the PDF put in the same
+    block. The caption's size is that of most letters of its first line, not a larger label's ("Figure 7:"); a line ends
+    it when most of its characters are of another size and fewer than a third of its letters, at least four, are of
+    the caption's: small capitals, code, indices or a formula's piece set as a line of its own do not."""
+    def letters(line):   # size -> letters of that size
+        counts = collections.Counter()
+        for s in line["spans"]:
+            counts[round(s["size"], 1)] += sum(ch.isalpha() for ch in s["text"])
+        return counts
+
+    def size(line):
+        counts = letters(line)
+        return counts.most_common(1)[0][0] if counts else 0
+
+    def other(line, at):   # a line set at another size than `at`: most of its characters, and all but a third of its letters
+        counts, chars = letters(line), collections.Counter()
+        for s in line["spans"]:
+            chars[round(s["size"], 1)] += len(s["text"].strip())
+        total = sum(counts.values())
+        return (total >= 4 and sum(n for s, n in counts.items() if abs(s - at) <= 0.6) * 3 < total
+                and abs(chars.most_common(1)[0][0] - at) > 0.6)
+
+    def text(line):
+        return "".join(s["text"] for s in line["spans"]).strip()
+    filled = [k for k, line in enumerate(lines) if text(line)]
+    if not filled:
+        return c
+    base = filled[1] if len(filled) > 1 and re.fullmatch(FIG_WORD + r"\s*" + FIG_NUM + r"\s*[:.|：．]?", text(lines[filled[0]])) else filled[0]
+    keep = [lines[k] for k in filled if k <= base]
+    for line in lines[base + 1:]:
+        if not text(line) or other(line, size(lines[base])):
+            break
+        keep.append(line)
+    if len(keep) == len(filled):
+        return c
+    boxes = [line["bbox"] for line in keep]
+    return [min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)]
+
+
+def _caption_frame(c, rules, figs):
+    """The box drawn round a caption `c` and the rules on its edges: a drawing across the caption whose edges lie within
+    4 pt above and below its text, with the rules across it in that band; else none (rules alone above and below a
+    caption, as a table's, are no box)."""
+    def across(s):
+        return s[0] <= c[0] + 3 and s[2] >= c[2] - 3 and s[1] >= c[1] - 4 and s[3] <= c[3] + 4
+    boxes = [f for f in figs if across(f) and f[1] <= c[1] + 1 and f[3] >= c[3] - 1]
+    return boxes + [r for r in rules if across(r)] if boxes else []
+
+
+def _figure_beside(c, figs):
+    """The drawings and images of a figure whose caption `c` is set to its left or right: the nearest outside the
+    caption's column that shares its height, at most 60 pt across. (region, gap) or None."""
+    best = None
+    for f in figs:
+        if f[1] >= c[3] or f[3] <= c[1] or _x_overlap(f, c) > 0.3:
+            continue
+        gap = c[0] - f[2] if f[2] <= c[0] + 3 else f[0] - c[2] if f[0] >= c[2] - 3 else None
+        if gap is not None and gap <= 60 and (best is None or gap < best[1]):
+            best = (list(f), gap)
+    return best
 
 
 def _column_width(c, blocks):
@@ -544,7 +626,10 @@ def find_figures(doc):
     it, with 2 pt around, in page order. A table's content is its rules and rows, else its text, else a drawing; a
     figure's is its drawings or images, else its rules or text. A document puts its captions on one side of their
     figures (and of its tables): the side most captions of the kind have their content nearer on is taken first, the
-    other one when a caption has nothing there. A label may repeat (an appendix's Figure 3): each place is listed."""
+    other one when a caption has nothing there; for a figure then drawings or images that reach into the caption's lines,
+    else those beside it in another column (a caption set to the figure's left or right). A box drawn round a caption is
+    not content, a figure's drawings stop at another caption, and a caption ends before a line set larger than its first
+    (a heading or the main text in the same block). A label may repeat (an appendix's Figure 3): each place is listed."""
     found = []
     for pno, page in enumerate(doc):
         if page.rotation % 360:
@@ -564,19 +649,32 @@ def find_figures(doc):
         figs = [[r[0], H - r[3], r[2], H - r[1]] for r in page_figure_rects(page, drawings=drawings)]
         rules = _page_rules(page, drawings)
         captions = [b for b, _ in caps]
-        for b, m in caps:
+        try:
+            texts = [d for d in text_lines(page) if d.get("type") == 0]
+        except Exception:
+            texts = []
+        rects = [_caption_rect(b[:4], next((d.get("lines") or [] for d in texts if all(abs(d["bbox"][i] - b[i]) < 0.6 for i in range(4))), []))
+                 for b in captions]
+        # a box drawn round a caption is the caption's, not a figure's or a table's
+        frames = [s for r in rects for s in _caption_frame(r, rules, figs)]
+        c_rules = [r for r in rules if not any(r is s for s in frames)]
+        c_figs = [f for f in figs if not any(f is s for s in frames)]
+        for (b, m), c in zip(caps, rects):
             word, num = m.group(1).lower(), m.group(2)
             kind = "table" if word.startswith("tab") or word == "表" else "figure"
-            c = b[:4]
+            others = [r for r in rects if r is not c]
             sides = {}
             for up in (True, False):
-                tries = ((lambda: _table_body(c, rules, blocks, captions, up), lambda: _text_table(b, blocks, captions, up),
-                          lambda: _figure_body(c, figs, up)) if kind == "table" else
-                         (lambda: _figure_body(c, figs, up), lambda: _table_body(c, rules, blocks, captions, up),
+                tries = ((lambda: _table_body(c, c_rules, blocks, captions, up), lambda: _text_table(b, blocks, captions, up),
+                          lambda: _figure_body(c, c_figs, up, others=others)) if kind == "table" else
+                         (lambda: _figure_body(c, c_figs, up, others=others), lambda: _table_body(c, c_rules, blocks, captions, up),
                           lambda: _text_table(b, blocks, captions, up)))
                 sides[up] = next((r for r in (t() for t in tries) if r is not None), None)
+            # for a figure with nothing on either side: drawings reaching into its caption's lines, else beside it
+            near = (_figure_body(c, c_figs, True, 12, others) or _figure_body(c, c_figs, False, 12, others) or _figure_beside(c, c_figs)
+                    if kind == "figure" and not any(sides.values()) else None)
             found.append({"kind": kind, "number": num.upper() if num[0].isalpha() else num, "page": pno + 1,
-                          "caption": c, "sides": sides, "size": (W, H)})
+                          "caption": c, "sides": sides, "size": (W, H), "near": near})
     # the side this document puts its content on, for each kind: where most captions have it nearer (else the usual side)
     prefer = {}
     for kind, usual in (("figure", True), ("table", False)):
@@ -586,7 +684,7 @@ def find_figures(doc):
         prefer[kind] = usual if ups * 2 == len(votes) else ups * 2 > len(votes)
     out = []
     for f in found:
-        side = f["sides"][prefer[f["kind"]]] or f["sides"][not prefer[f["kind"]]]
+        side = f["sides"][prefer[f["kind"]]] or f["sides"][not prefer[f["kind"]]] or f["near"]
         if side is None:
             continue
         (W, H), r = f["size"], _union(f["caption"], side[0])
@@ -599,6 +697,23 @@ def figure_names(figures, pages=None):
     """The index's list of a document's figures and tables: "p.3 Figure 1, p.6 Table 2" (only the given pages)."""
     return ", ".join(f"p.{f['page']} {'Table' if f['kind'] == 'table' else 'Figure'} {f['number']}"
                      for f in figures if not pages or f["page"] in pages)
+
+
+def figure_positions(doc, figures):
+    """find_figures' figures and tables as sentences.json lists them: {"kind", "number", "page", "rect"}, the rect in PDF
+    user space as Zotero stores positions; none on a rotated page."""
+    out = []
+    for f in figures:
+        page = doc[f["page"] - 1]
+        item = {"kind": f["kind"], "number": f["number"], "page": f["page"]}
+        if not page.rotation % 360:
+            x0, y0, x1, y1 = f["rect"]
+            h = page.rect.height
+            rect = [round(x0, 2), round(h - y1, 2), round(x1, 2), round(h - y0, 2)]
+            dx, dy = user_space_shift(page)
+            item["rect"] = shift_rect(rect, dx, dy) if dx or dy else rect
+        out.append(item)
+    return out
 
 
 def user_space_shift(page):
@@ -2680,6 +2795,7 @@ def extract_main(argv):
     total, scanned = scanned_pages(pdf, pages)
     if scanned * 2 > total:
         no_text_layer(total, scanned)
+    found = None   # the figures and tables, for sentences.json and the index
     if args.sentences:
         pdf_hash = _sha256(pdf)
         # ids count over the whole document
@@ -2689,9 +2805,13 @@ def extract_main(argv):
             sys.exit("extract: PDF changed during extraction; run again")
         if not any("id" in it or "heading" in it for it in items):
             no_text_layer(total, scanned)
+        with pymupdf.open(pdf) as fdoc:
+            found = find_figures(fdoc)
+            figures = figure_positions(fdoc, found)
         os.makedirs(os.path.dirname(os.path.abspath(args.sentences)), exist_ok=True)
         _replace_file(args.sentences, lambda f: json.dump({"pdf": pdf, "pdf_sha256": pdf_hash, "sentences": [it for it in items if "id" in it],
-                                                           "headings": [it for it in items if "id" not in it]}, f, ensure_ascii=False, indent=0))
+                                                           "headings": [it for it in items if "id" not in it], "figures": figures},
+                                                          f, ensure_ascii=False, indent=0))
         text = render_sentences([it for it in items if not pages or it["page"] in pages])
         summary = f"{n} sentences -> {args.sentences}; "
     else:
@@ -2703,8 +2823,7 @@ def extract_main(argv):
               "Run OCR to include it.\n\n") if scanned else ""
     text = notice + text
     if args.sentences and args.out:
-        with pymupdf.open(pdf) as fdoc:
-            text = indexed(text, figure_names(find_figures(fdoc), pages))
+        text = indexed(text, figure_names(found, pages))
     summary += f"{text.count(chr(10))} lines, {len(text)} characters"
     if args.out:
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
