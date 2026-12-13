@@ -334,6 +334,98 @@ def test_the_listing_names_the_tools_annotations_the_user_changed(paper, monkeyp
         assert sorted(listing["changed_by_user"], key=lambda c: c["key"]) == expect, args
 
 
+@node
+def test_plugin_lists_the_entire_text_and_comment_of_its_own_annotations():
+    long = "x" * 1999 + "📖 after the old cut"
+    rows = [dict(a, text=long, comment=long) for a in EXISTING]
+    listed = zotero({"attachmentKey": "ATTACH01"}, rows, listing=True)["result"]
+    a = next(a for a in listed["annotations"] if a["key"] == "A1")
+    assert listed["fullText"] and a["text"] == a["comment"] == long
+
+
+def test_old_plugin_may_have_cut_a_field_at_2000_utf16_units(monkeypatch):
+    row = {"tags": [cli.TAG], "comment": "x" * 1998 + "📖"}
+    listing = {"ok": True, "annotations": [row]}
+    monkeypatch.setattr(cli, "plugin_connect", lambda cfg: ("token", listing, "/scholium"))
+    assert cli.plugin_list({})[0] is None
+    listing["fullText"] = True
+    assert cli.plugin_list({}) == (listing, None)
+
+
+def test_exactly_2000_characters_may_match_a_longer_annotations_old_prefix():
+    row = dict(TOOLS_A1, comment="x" * 2000)
+    fields = cli.written_fields(row)
+    old = dict(fields, comment=cli._fingerprint(row["comment"]))
+    assert not cli._user_changes(row, {"printVersion": cli.PRINT_VERSION, "written": {"A1": fields}})
+    assert "comment" in cli._user_changes(row, {"printVersion": 3, "written": {"A1": old}})
+
+
+@pytest.mark.parametrize("field", ["annotationComment", "annotationText"])
+def test_user_edit_after_the_old_listing_limit_is_protected(paper, monkeypatch, capsys, field):
+    api = UpdatingApi()
+    conf = {"highlights": hl((S1, "x" * 2000)), "cleanup": True}
+    run(paper, monkeypatch, capsys, conf, "--apply", api=api)
+    # A record made by a version that kept only the first 2000 characters.
+    old = record(paper)
+    old["written"]["NEW1"][{"annotationComment": "comment", "annotationText": "text"}[field]] = cli._fingerprint("x" * 2000)
+    (paper[0] / "out" / "applied_keys.json").write_text(json.dumps(old), encoding="utf8")
+    bump(api, "NEW1", **{field: "x" * 2000 + " user edit"})
+    code, report = run(paper, monkeypatch, capsys, {"highlights": FIXED, "cleanup": True}, "--apply", api=api)
+    assert code == 2 and "user_edit" in kinds(report) and not api.updated and not api.deleted
+
+
+def test_long_comment_rewrite_can_be_verified_then_kept(paper, monkeypatch, capsys):
+    api = UpdatingApi()
+    run(paper, monkeypatch, capsys, {"highlights": FIRST[:1]}, "--apply", api=api)
+    comment = "x" * 2000 + " new ending"
+    config = {"highlights": hl((S1, comment)), "cleanup": True}
+    for expected in ("updated", "kept"):
+        code, report = run(paper, monkeypatch, capsys, config, "--apply", api=api)
+        assert code == 0 and report["rewrite"][expected] == 1
+    _, listing = run(paper, monkeypatch, capsys, config, "--list", "--full", api=api)
+    assert listing["annotations"][0]["comment"] == comment and "changed_by_user" not in listing
+
+
+@pytest.mark.parametrize("change", ["tags", "position", "pageLabel", "long_comment"])
+def test_an_unapplied_change_is_not_recorded_as_written(paper, monkeypatch, capsys, change):
+    api = UpdatingApi()
+    first = hl((S1, "x" * 2000))
+    run(paper, monkeypatch, capsys, {"highlights": first}, "--apply", api=api)
+    revised = [dict(first[0])]
+    if change == "tags":
+        revised[0]["tags"] = ["new"]
+    elif change == "long_comment":
+        revised[0]["comment"] += " new ending"
+    else:
+        # Simulate a new layout or numbering in the PDF.
+        build = cli.build
+
+        def changed(*args):
+            out, missed = build(*args)
+            if change == "position":
+                out[0]["position"]["rects"][0][0] += 2
+            else:
+                out[0]["pageLabel"] = "iv"
+            return out, missed
+
+        monkeypatch.setattr(cli, "build", changed)
+    before = record(paper)["written"]
+    api.drop_updates = True
+    code, report = run(paper, monkeypatch, capsys, {"highlights": revised, "cleanup": True}, "--apply", "--verbose", api=api)
+    assert code == 2 and report["verification"]["not_updated"] == ["NEW1"]
+    assert report["rewrite"]["updated"] == 0 and record(paper)["written"] == before
+
+
+def test_plugin_verification_uses_the_sticky_icon_tolerance_and_the_requested_tag_changes():
+    row = dict(TOOLS_A1, type="note", position={"pageIndex": 0, "rects": [[10.1, 8, 32, 30]]}, sortIndex="new",
+               tags=[cli.TAG, "mine", "new"])
+    fields = {"position": {"pageIndex": 0, "rects": [[10, 10, 100, 30]], "fontSize": 12}, "sortIndex": "new",
+              "tags": {"add": ["new"], "remove": ["old"]}}
+    assert cli._matches_update(row, fields, "plugin")
+    assert not cli._matches_update(dict(row, sortIndex="old"), fields, "plugin")
+    assert not cli._matches_update(dict(row, tags=row["tags"] + ["old"]), fields, "plugin")
+
+
 # the plan of a comment correction to A1, which the user relabelled ii and tagged after the tool wrote it on page 1
 PLACE = {"pageIndex": 0, "rects": [[10, 10, 20, 20]]}
 TOOLS_A1 = {"key": "A1", "type": "highlight", "text": "First.", "comment": "旧译文。", "color": "#ffd400", "pageLabel": "1", "tags": ["zotero-scholium"],

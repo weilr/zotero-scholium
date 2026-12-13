@@ -1855,7 +1855,7 @@ def _reproduces(new, old):
     pos = parse_position(old.get("position"))
     return (new["position"]["pageIndex"] == pos.get("pageIndex") and new["type"] == old.get("type")
             and (new.get("color") or "").lower() == (old.get("color") or "").lower() and same(new.get("comment"), old.get("comment"))
-            and (new["type"] not in ("highlight", "underline") or _listed_as(new.get("text"), _brief(old.get("text"))))
+            and (new["type"] not in ("highlight", "underline") or same(new.get("text"), old.get("text")))
             and (not old.get("pageLabel") or not new.get("pageLabel") or new["pageLabel"] == old["pageLabel"])
             and (not position_rects(pos) or _same_position(new["position"], pos) or _same_position(_stored_position(new), pos)))
 
@@ -2069,6 +2069,16 @@ def _fingerprint(*parts):
 PRINT_VERSION = 3   # the form of a record's `written` (written_fields); a record of another form is not compared
 
 
+def _at_plugin_limit(s):
+    """Earlier plugins listed at most 2000 UTF-16 units per field."""
+    return 1000 <= len(s) <= 2000 and len(s.encode("utf-16-le", "surrogatepass")) == 4000
+
+
+def _annotation_print(s):
+    # At either earlier limit a full value can equal a longer field's old prefix. Distinguish new, complete reads.
+    return _fingerprint(s, "full") if len(s) == 2000 or _at_plugin_limit(s) else _fingerprint(s)
+
+
 def written_fields(a, label=None):
     """What a record keeps of one of the tool's annotations, to tell later what the user changed in it: its type, colour
     and page label, and fingerprints of its comment, its text and its place (page, rectangles, font size and rotation), as
@@ -2076,7 +2086,7 @@ def written_fields(a, label=None):
     pos = parse_position(a.get("position"))
     rest = {k: (round(v, 2) if isinstance(v, (int, float)) else v) for k, v in pos.items() if k not in ("rects", "pageIndex")}
     return {"type": a.get("type"), "color": (a.get("color") or "").lower(), "pageLabel": a.get("pageLabel") if label is None else label,
-            "comment": _fingerprint(a.get("comment") or ""), "text": _fingerprint(a.get("text") or ""),
+            "comment": _annotation_print(a.get("comment") or ""), "text": _annotation_print(a.get("text") or ""),
             "place": _fingerprint(pos.get("pageIndex"), [[round(v, 1) for v in r] for r in position_rects(pos)], sorted(rest.items()))}
 
 
@@ -3077,11 +3087,12 @@ def api_list(cfg, api):
         # the tool's own annotations whole, with the dates that show whether the user changed them after they were written
         d = r["data"]
         tags = [t["tag"] for t in d.get("tags", [])]
-        cut = 2000 if set(tags) & OWN_TAGS else 80
+        cut = None if set(tags) & OWN_TAGS else 80
         return {"key": r["key"], "type": d["annotationType"], "color": d.get("annotationColor"), "author": d.get("annotationAuthorName", ""),
                 "tags": tags, "pageLabel": d.get("annotationPageLabel"), "text": (d.get("annotationText") or "")[:cut],
                 "comment": (d.get("annotationComment") or "")[:cut], "added": d.get("dateAdded"), "modified": d.get("dateModified"),
-                "position": parse_position(d.get("annotationPosition")), "version": d.get("version", r.get("version"))}
+                "position": parse_position(d.get("annotationPosition")), "sortIndex": d.get("annotationSortIndex"),
+                "version": d.get("version", r.get("version"))}
     anns = [listed(r) for r in rows]
     notes = []
     if cfg.get("item_key"):
@@ -3423,6 +3434,11 @@ def plugin_list(cfg):
     token, res, _ = plugin_connect(cfg)
     if not token:
         return None, res
+    # An older plugin's prefix cannot verify a rewrite.
+    if res.get("ok") and not res.get("fullText"):
+        for a in res.get("annotations", []):
+            if set(a.get("tags") or []) & OWN_TAGS and any(_at_plugin_limit(a.get(f) or "") for f in ("text", "comment")):
+                return None, "the plugin may have shortened a long annotation; update Scholium or use --backend api"
     return (res, None) if res["ok"] else (None, res["error"])
 
 
@@ -4161,9 +4177,9 @@ def _expected(old, fields, channel):
     """The listing's entry of an annotation once a change in place has been made: the plugin and the JavaScript file store a
     sticky note's position as its icon."""
     e = dict(old)
-    for f in ("comment", "text", "pageLabel"):
+    for f in ("comment", "text", "pageLabel", "sortIndex"):
         if f in fields:
-            e[f] = fields[f][:2000] if f != "pageLabel" else fields[f]
+            e[f] = fields[f]
     if "color" in fields:
         e["color"] = fields["color"].lower()
     if "position" in fields:
@@ -4171,10 +4187,25 @@ def _expected(old, fields, channel):
     return e
 
 
-def _same_content(a, b):
-    """The same type, comment, colour, text and page label in two listings' entries (their positions aside)."""
-    return (a.get("type") == b.get("type") and (a.get("comment") or "") == (b.get("comment") or "") and (a.get("text") or "") == (b.get("text") or "")
-            and (a.get("color") or "").lower() == (b.get("color") or "").lower() and a.get("pageLabel") == b.get("pageLabel"))
+def _matches_update(a, fields, channel):
+    """Whether the read-back has every change requested, including the tag delta and the stored position."""
+    tags = set(a.get("tags") or [])
+    if not tags & OWN_TAGS:
+        return False
+    expected = _expected(a, fields, channel)
+    for field, value in fields.items():
+        if field == "tags":
+            if not tags.issuperset(value.get("add", [])) or tags.intersection(value.get("remove", [])):
+                return False
+        elif field == "position":
+            if not _same_position(expected[field], parse_position(a.get(field))):
+                return False
+        elif field == "color":
+            if (a.get(field) or "").lower() != expected[field]:
+                return False
+        elif (a.get(field) or "") != value:
+            return False
+    return True
 
 
 def _label_of(key, fields, last):
@@ -4221,10 +4252,15 @@ def _record_prints(written, lst, last, note_html, plan=None, listing=None, chann
         if k in created:
             prints[k] = _with_tags(written_fields(a), [t for t in a.get("tags") or [] if t not in OWN_TAGS])
         elif k in expect:
-            if _same_content(a, expect[k]):
-                prints[k] = _with_tags(written_fields(a, _label_of(k, fields[k], last)), _tags_after(_tool_tags(k, last), fields[k]))
+            if _matches_update(a, fields[k], channel):
+                # Record the stored coordinate rounding, but keep concurrent changes to unrelated fields the user's.
+                if "position" in fields[k]:
+                    expect[k]["position"] = a["position"]
+                prints[k] = _with_tags(written_fields(expect[k], _label_of(k, fields[k], last)), _tags_after(_tool_tags(k, last), fields[k]))
                 done.append(k)
-            elif _same_content(a, old[k]):
+            elif k in before:
+                prints[k] = before[k]
+            else:
                 prints[k] = _with_tags(written_fields(old[k], _tool_label(k, last)), _tool_tags(k, last))
         elif k in kept and k in old:
             prints[k] = _with_tags(written_fields(old[k], _tool_label(k, last)), _tool_tags(k, last))
@@ -4243,8 +4279,8 @@ def _record_prints(written, lst, last, note_html, plan=None, listing=None, chann
     written["notes"] = notes
 
 
-def _not_updated(plan, out, res, listed):
-    """The keys of the annotations a rewrite in place updated whose read-back does not have the new comment, colour or text."""
+def _not_updated(plan, out, res, listed, channel="api"):
+    """The keys acknowledged by the write whose requested changes do not appear on read-back."""
     if not plan or not res.get("updatedKeys"):
         return []
     done = set(res["updatedKeys"])
@@ -4253,9 +4289,7 @@ def _not_updated(plan, out, res, listed):
         a = listed.get(u["key"])
         if u["key"] not in done or a is None:
             continue
-        f = u["fields"]
-        if (("comment" in f and (a.get("comment") or "") != f["comment"][:2000]) or ("color" in f and (a.get("color") or "").lower() != f["color"].lower())
-                or ("text" in f and (a.get("text") or "") != f["text"][:2000])):
+        if not _matches_update(a, u["fields"], channel):
             wrong.append(u["key"])
     return wrong
 
@@ -4748,7 +4782,7 @@ def _main(argv, lock):
                         verification = {"missing_annotations": sorted((set(res["createdKeys"]) | set(res.get("updatedKeys", [])) |
                                                                        set(res.get("keptKeys", []))) - set(listed)),
                                         "missing_notes": sorted(set(res.get("noteKeys", [])) - note_keys),
-                                        "not_updated": _not_updated(plan, out, res, listed)}
+                                        "not_updated": _not_updated(plan, out, res, listed, name)}
                         report["verification"] = verification
                         if any(verification.values()):
                             raise RuntimeError("new or changed items are missing from read-back" if not verification["not_updated"]

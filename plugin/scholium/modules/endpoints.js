@@ -66,10 +66,10 @@ var ScholiumEndpoints = {
   // user changed them in Zotero after they were written, the others shortened
   summarize(a) {
     const tags = a.getTags().map(t => t.tag);
-    const cut = tags.some(t => this.OWN_TAGS.includes(t)) ? 2000 : 80;
+    const cut = tags.some(t => this.OWN_TAGS.includes(t)) ? undefined : 80;
     return {
       key: a.key, type: a.annotationType, color: a.annotationColor, author: a.annotationAuthorName || "",
-      isExternal: !!a.annotationIsExternal, pageLabel: a.annotationPageLabel,
+      isExternal: !!a.annotationIsExternal, pageLabel: a.annotationPageLabel, sortIndex: a.annotationSortIndex,
       text: (a.annotationText || "").slice(0, cut), comment: (a.annotationComment || "").slice(0, cut),
       tags, added: a.dateAdded, modified: a.dateModified,
       position: (() => { try { return JSON.parse(a.annotationPosition || "{}"); } catch (e) { return {}; } })(),
@@ -114,7 +114,7 @@ var ScholiumEndpoints = {
                                  data.noteHtml && tags.some(t => this.OWN_TAGS.includes(t)) ? { html: n.getNote() } : {}));
       }
     }
-    return { ok: true, version: this.version, canUpdate: true, libraryID, attachmentKey: att.key, parentKey: parent ? parent.key : null,
+    return { ok: true, version: this.version, canUpdate: true, fullText: true, libraryID, attachmentKey: att.key, parentKey: parent ? parent.key : null,
              annotations: anns, notes };
   },
 
