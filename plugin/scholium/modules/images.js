@@ -9,11 +9,11 @@ Object.assign(ScholiumRunner, {
   // number (19) and a panel's letter (20). Groups of inlineMarkdown's pattern
   FIGURE_REF: "(?:(?<![A-Za-z])(Figures?|Figs?\\.?|FIGURES?|FIGS?\\.?|Tables?|Tabs?\\.|TABLES?)"
               + "|(?:(?<![\\u4e00-\\u9fff])|(?<=[如见在从由与和及的中据照比较即参看]))(图|表))"
-              + "\\s*([A-Z]?\\d+(?:\\.\\d+)?|[IVX]{1,6}(?![A-Za-z]))([a-z](?![A-Za-z]))?",
+              + "\\s*([A-Z]?\\d+(?:\\.\\d+)?|[A-Z]\\.\\d+|[IVX]{1,6}(?![A-Za-z]))(?!\\.?\\d)([a-z](?![A-Za-z]))?",
 
   // a caption's label at the start of a sentence: "Figure 3: …", "FIG. 3. …", "Table II. …", "图 3 …"; "Figure 3 shows …"
   // is none
-  CAPTION: /^\s*(?:([Ff][Ii][Gg](?:[Uu][Rr][Ee])?[Ss]?\.?|[Tt][Aa][Bb](?:[Ll][Ee])?\.?)|(图|表))\s*([A-Z]?\d+(?:\.\d+)?|[A-Z]\.\d+|[IVX]{1,6}(?![A-Za-z]))\s*(?:[:.|：．]|\s+[A-Z一-鿿]|$)/,
+  CAPTION: /^\s*(?:([Ff][Ii][Gg](?:[Uu][Rr][Ee])?[Ss]?\.?|[Tt][Aa][Bb](?:[Ll][Ee])?\.?)|(图|表))\s*([A-Z]?\d+(?:\.\d+)?|[A-Z]\.\d+|[IVX]{1,6}(?![A-Za-z]))(?!\.?\d)\s*(?:[:.|：．]|\s+[A-Z一-鿿]|$)/,
 
   figureKey(word, number) {
     return (/^(?:t|表)/i.test(String(word)) ? "table " : "figure ") + String(number).toUpperCase();

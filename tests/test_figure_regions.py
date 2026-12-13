@@ -207,6 +207,42 @@ def test_extract_writes_the_figures_where_zotero_puts_them(figure_pdf, tmp_path)
     assert figures[0]["rect"] == [round(found[0], 2), round(h - found[3], 2), round(found[2], 2), round(h - found[1], 2)]
 
 
+@pytest.mark.parametrize("x,y", [(0, 0), (40, 35)])
+def test_scaled_pdf_positions_and_existing_annotations(tmp_path, x, y):
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=800)
+    page.insert_text((100, 105), BODY, fontsize=10)
+    page.draw_rect(pymupdf.Rect(150, 150, 450, 230), fill=(0.8, 0.8, 0.8))
+    page.insert_text((150, 250), "Figure 1: Results.", fontsize=9)
+    if x:
+        page.set_cropbox(pymupdf.Rect(x, y, 540, 730))
+    doc.xref_set_key(page.xref, "UserUnit", "2")
+    pdf = save(doc, tmp_path)
+    cache = tmp_path / "sentences.json"
+    cli.extract_main(["--pdf", pdf, "--sentences", str(cache)])
+    data = json.loads(cache.read_text(encoding="utf8"))
+    with pymupdf.open(pdf) as doc:
+        page = doc[0]
+        expected = list(page.search_for(BODY)[0] * ~page.transformation_matrix)
+    assert data["sentences"][0]["rects"][0] == pytest.approx(expected, abs=0.01)
+    figure = data["figures"][0]["rect"]
+    assert figure[0] == 149 and figure[2:] == [451, 651]  # 2 pt of padding = 1 PDF unit
+    cfg = dict(cli.DEFAULTS, pdf=pdf, out_dir=str(tmp_path), preview_pages=[], highlights=[{"id": 1}],
+               regions=[{"figure": "Figure 1"}],
+               summaries=[{"page": 1, "rect": [100, 700, 300, 800], "kind": "text", "font_size": 10, "text": "Summary"},
+                          {"page": 1, "anchor": BODY, "kind": "note", "text": "Note"}])
+    box = [x + 50, 400 - y, x + 150, 450 - y]
+    out, missed = cli.build(cfg, obstacles={0: [box]})
+    assert not missed
+    highlight, image, summary, note = out
+    assert highlight["position"]["rects"] == data["sentences"][0]["rects"]
+    assert image["position"]["rects"] == [figure]
+    assert summary["position"]["rects"] == [box] and summary["position"]["fontSize"] == 5
+    assert "overlaps" in summary["layout_warning"]
+    x0, y0, x1, y1 = note["position"]["rects"][0]
+    assert x1 - x0 == pytest.approx(cli.NOTE_ICON) and y1 - y0 == pytest.approx(cli.NOTE_ICON)
+
+
 def test_the_same_label_on_two_pages_is_found_twice(tmp_path):
     doc = pymupdf.open()
     for _ in range(2):
@@ -223,8 +259,11 @@ def test_labels():
     assert cli.figure_label("Table S1") == ("table", "S1") and cli.figure_label("表 2") == ("table", "2")
     assert cli.figure_label("Table A.2") == ("table", "A.2") and cli.figure_label("Figure 3: x") is None
     assert cli.figure_label("Section 3") is None
-    for sentence in ("Fig. 6 (middle) shows the behaviors.", "Figure 1 shows the pipeline.", "As Figure 2 shows, it works."):
+    for sentence in ("Fig. 6 (middle) shows the behaviors.", "Figure 1 shows the pipeline.", "As Figure 2 shows, it works.",
+                     "Figure 2.4 shows the results.", "Table 12.34 shows the results."):
         assert not cli.CAPTION_RE.match(sentence), sentence
+    for label, number in (("Table A.2", "A.2"), ("Figure 2.4", "2.4"), ("Table II", "II")):
+        assert cli.CAPTION_RE.match(label + ". Overview.").group(2) == cli.figure_label(label)[1] == number
     for caption in ("Figure 1: Results.", "Fig. 3. Overview", "Table 2 | Accuracy", "Table 4 Accuracy of", "图 3：结果"):
         assert cli.CAPTION_RE.match(caption), caption
 

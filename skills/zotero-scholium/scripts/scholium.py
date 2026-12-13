@@ -409,7 +409,8 @@ def page_figure_rects(page, min_size=8.0, drawings=None):
 # a figure's or table's caption: the label at the start of a text block, then a colon, a full stop or a capitalised word
 # ("Figure 3: …", "Fig. 3. …", "Table 2 | …", "图 3：…"); "Figure 3 shows …" in a sentence is none
 FIG_WORD = r"((?i:fig(?:ure)?s?\.?|tab(?:le)?\.?)|图|表)"
-FIG_NUM = r"([A-Z]?\d+(?:\.\d+)?|[A-Z]\.\d+)"
+# Do not backtrack from "Figure 2.4 shows ..." to the apparent caption "Figure 2.".
+FIG_NUM = r"([A-Z]?\d+(?:\.\d+)?|[A-Z]\.\d+|[IVX]{1,6}(?![A-Za-z]))(?!\.?\d)"
 CAPTION_RE = re.compile(r"^\s*" + FIG_WORD + r"\s*" + FIG_NUM + r"\s*(?:[:.|：．]|\s+[A-Z一-鿿]|$)")
 FIG_LABEL_RE = re.compile(r"^\s*" + FIG_WORD + r"\s*" + FIG_NUM + r"\s*$")
 
@@ -710,25 +711,20 @@ def figure_positions(doc, figures):
             x0, y0, x1, y1 = f["rect"]
             h = page.rect.height
             rect = [round(x0, 2), round(h - y1, 2), round(x1, 2), round(h - y0, 2)]
-            dx, dy = user_space_shift(page)
-            item["rect"] = shift_rect(rect, dx, dy) if dx or dy else rect
+            item["rect"] = transform_rect(rect, user_space_matrix(page))
         out.append(item)
     return out
 
 
-def user_space_shift(page):
-    """(dx, dy) from the tool's page coordinates (x from the left edge of the visible page, y up from its bottom
-    edge) to PDF user space, in which Zotero stores positions; not zero when the page's crop box or media box does
-    not start at (0, 0). Rotated pages are not annotated and get (0, 0)."""
+def user_space_matrix(page):
+    """From layout points (y up from the visible page's bottom) to PDF user space, including crop offset and UserUnit."""
     if page.rotation % 360:
-        return 0.0, 0.0
-    m = page.transformation_matrix
-    dx, dy = -m.e, m.f - page.rect.height
-    return (round(dx, 2) if abs(dx) >= 0.01 else 0.0), (round(dy, 2) if abs(dy) >= 0.01 else 0.0)
+        return pymupdf.Identity
+    return pymupdf.Matrix(1, 0, 0, -1, 0, page.rect.height) * ~page.transformation_matrix
 
 
-def shift_rect(r, dx, dy):
-    return [round(r[0] + dx, 2), round(r[1] + dy, 2), round(r[2] + dx, 2), round(r[3] + dy, 2)]
+def transform_rect(r, matrix):
+    return r if matrix == pymupdf.Identity else [round(v, 2) for v in pymupdf.Rect(r) * matrix]
 
 
 def cw(c):  # estimated glyph width in em
@@ -754,7 +750,7 @@ PLACES = ("margin", "top", "bottom")
 SIDES = ("auto", "left", "right")
 KINDS = ("text", "note")
 BAND_MARGIN = 6.0        # distance between a top/bottom band and the page edge (pt)
-NOTE_ICON = 22.0         # side of a sticky-note icon in the Zotero reader (pt)
+NOTE_ICON = 22.0         # side of a sticky-note icon in the Zotero reader (PDF user units)
 MIN_BOX_WIDTH = 30.0     # narrowest usable text box (pt)
 ROTATED_PAGE = "the page is rotated; annotations on rotated pages are not supported yet: leave out the entries on this page"
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -855,14 +851,15 @@ def normalise_summary(item, cfg, page_sizes):
         except (TypeError, ValueError):
             raise ValueError("rect must contain four numbers") from None
         x0, y0, x1, y1 = rect
-        W, H = page_sizes[page]
+        W, H, *unit = page_sizes[page]
         if x0 < 0 or y0 < 0 or x1 > W or y1 > H or x0 >= x1 or y0 >= y1:
             raise ValueError("rect lies outside the page or is empty")
         if x1 - x0 < MIN_BOX_WIDTH:
             raise ValueError(f"rect is narrower than {MIN_BOX_WIDTH:.0f} pt")
         if kind == "text" and y1 - y0 < font_size * 1.5 + 6:
             raise ValueError("rect is shorter than one line of text")
-        if kind == "note" and (y0 + NOTE_ICON > H or x0 + NOTE_ICON > W):
+        icon = NOTE_ICON * (unit[0] if unit else 1)
+        if kind == "note" and (y0 + icon > H or x0 + icon > W):
             raise ValueError("rect leaves no room for the sticky-note icon")
     anchor = str(item.get("anchor") or "").strip() or None
     if rect is None and (place == "margin" or kind == "note") and not anchor:
@@ -960,7 +957,7 @@ def place_blocks(blocks, occupied, floor, ceiling, gap=3.0):
 
 def _box_height(sp, width):
     if sp["kind"] == "note":
-        return NOTE_ICON
+        return width  # a square icon
     text = TAG_RE.sub("", sp["text"])   # <sub>/<sup> tags take no width in the reader
     return len(wrap(text, width - 3, sp["font_size"])) * sp["font_size"] * 1.5 + 6
 
@@ -1038,13 +1035,14 @@ def layout_page_summaries(pi, specs, page_obstacles, missed):
     """
     p = pi.page.number
     anns, occupied = [], list(page_obstacles)
+    icon = NOTE_ICON * pi.page.transformation_matrix.a
     text_lines = pi.text_line_rects()
     # 1. explicit rectangles (top-left origin in the configuration, PDF space here)
     for sp in [s for s in specs if s["rect"]]:
         x0, y0, x1, y1 = sp["rect"]
         rect = [x0, pi.H - y1, x1, pi.H - y0]
         if sp["kind"] == "note":
-            rect = [x0, pi.H - y0 - NOTE_ICON, x0 + NOTE_ICON, pi.H - y0]
+            rect = [x0, pi.H - y0 - icon, x0 + icon, pi.H - y0]
         warn = "explicit rectangle overlaps a text line, figure or annotation" if _intersects(rect, occupied + text_lines) else None
         if sp["kind"] == "text":
             # Explicit line breaks add lines; count the box padding only once.
@@ -1147,11 +1145,11 @@ def layout_page_summaries(pi, specs, page_obstacles, missed):
                     mx0, mx1 = ox0, ox1
             if sp["kind"] == "note":  # the icon hugs the text column
                 if mx0 < pi.W / 2:
-                    mx1 = max(4.0 + NOTE_ICON, pi.body_x0 - 4)
-                    mx0 = mx1 - NOTE_ICON
+                    mx1 = max(4.0 + icon, pi.body_x0 - 4)
+                    mx0 = mx1 - icon
                 else:
-                    mx0 = min(pi.W - 4 - NOTE_ICON, pi.body_x1 + 4)
-                    mx1 = mx0 + NOTE_ICON
+                    mx0 = min(pi.W - 4 - icon, pi.body_x1 + 4)
+                    mx1 = mx0 + icon
             groups.setdefault((mx0, mx1), []).append(({"y_top": y_top, "h": _box_height(sp, mx1 - mx0)}, sp, i))
         placed, taken = [], list(occupied)
         for (mx0, mx1), items in groups.items():
@@ -1345,7 +1343,7 @@ def build(cfg, obstacles=None):
             ann["tags"] = _item_tags(cfg, r)
         out.append(ann)
         region_rects.setdefault(p, []).append(rect)
-    page_sizes = [(pg.rect.width, pg.rect.height) for pg in doc] if cfg.get("summaries") else []
+    page_sizes = [(pg.rect.width, pg.rect.height, pg.transformation_matrix.a) for pg in doc] if cfg.get("summaries") else []
     specs = []
     for s in cfg.get("summaries", []):
         s = resolve(s, "summary") if isinstance(s, dict) else s
@@ -1365,8 +1363,8 @@ def build(cfg, obstacles=None):
             continue
         pi = page_index(p)
         # existing annotations (in PDF user space) and figures are occupied space for every summary on the page
-        dx, dy = user_space_shift(doc[p])
-        page_obstacles = ([shift_rect(r, -dx, -dy) for r in (obstacles or {}).get(p, [])] + page_figure_rects(doc[p])
+        to_layout = ~user_space_matrix(doc[p])
+        page_obstacles = ([transform_rect(r, to_layout) for r in (obstacles or {}).get(p, [])] + page_figure_rects(doc[p])
                           + region_rects.get(p, []))
         out.extend(layout_page_summaries(pi, page_specs, page_obstacles, missed))
     for a in out:   # soft hyphens and zero-width spaces copied from the PDF into a comment are left out
@@ -1404,14 +1402,16 @@ def build(cfg, obstacles=None):
                                       fontsize=afs, fontname="china-s", color=rgb)
         shape.commit()
         page.get_pixmap(dpi=90).save(os.path.join(cfg["out_dir"], f"preview_p{p + 1}.png"))
-    shifts = {}
+    transforms = {}
     for a in out:   # Zotero stores positions in PDF user space
-        p = a["position"]["pageIndex"]
-        if p not in shifts:
-            shifts[p] = user_space_shift(doc[p])
-        dx, dy = shifts[p]
-        if dx or dy:
-            a["position"]["rects"] = [shift_rect(r, dx, dy) for r in a["position"]["rects"]]
+        pos = a["position"]
+        p = pos["pageIndex"]
+        if p not in transforms:
+            transforms[p] = user_space_matrix(doc[p])
+        matrix = transforms[p]
+        pos["rects"] = [transform_rect(r, matrix) for r in pos["rects"]]
+        if "fontSize" in pos and matrix.a != 1:
+            pos["fontSize"] *= matrix.a
     doc.close()  # the document is never saved; the PDF file remains unchanged
     return out, missed
 
@@ -2616,8 +2616,8 @@ def sentence_rects(pdf_path, items):
                 continue
             p = it["page"] - 1
             if p not in pages:
-                pages[p] = (PageIndex(doc[p]), user_space_shift(doc[p]))
-            pi, (dx, dy) = pages[p]
+                pages[p] = (PageIndex(doc[p]), user_space_matrix(doc[p]))
+            pi, matrix = pages[p]
             n = pi.count(it["text"])
             ws = pi.match(it["text"], seen[key]) if n == counts[key] else None
             if not n:
@@ -2625,8 +2625,7 @@ def sentence_rects(pdf_path, items):
                 if ratio < SENTENCE_SIMILARITY:
                     ws = None
             if ws:
-                rects = pi.position_rects(ws)
-                it["rects"] = [shift_rect(r, dx, dy) for r in rects] if dx or dy else rects
+                it["rects"] = [transform_rect(r, matrix) for r in pi.position_rects(ws)]
     finally:
         doc.close()
     return items

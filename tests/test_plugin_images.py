@@ -82,10 +82,12 @@ const SPATH = '/data/scholium/papers/ATT1/sentences.json';
     const sentences = sentenceCache({ sentences: [
       { id: 5, page: 7, para: 2, text: 'FIG. 3. Coordinate transformation from an irregular domain.', rects: [[55, 100, 557, 118]] },
       { id: 6, page: 7, para: 3, text: 'Figure 3 shows the grid we use.', rects: [[55, 90, 300, 98]] },
+      { id: 7, page: 7, para: 4, text: 'Figure 2.4 shows the results.' },
       { id: 9, page: 9, para: 4, text: 'TABLE II. Algorithm for flow prediction.', rects: [[55, 600, 557, 612]] },
       { id: 12, page: 5, para: 1, text: 'FIG. 1. The overall architecture.', rects: [[55, 105, 557, 125]] }],
-      figures: [{ kind: 'figure', number: '1', page: 5, rect: [53, 98, 559, 705] }, { kind: 'figure', number: '1', page: 20, rect: [1, 2, 3, 4] }] });
-    const text = '如图 1 所示，见 Fig. 3a 和 Table II；FIGURE 1 与 Figs. 3 同上。示意图 2、代表 2 个通道、图 9 之外的 [图 1](https://example.org) 不变。';
+      figures: [{ kind: 'figure', number: '1', page: 5, rect: [53, 98, 559, 705] }, { kind: 'figure', number: '1', page: 20, rect: [1, 2, 3, 4] },
+                { kind: 'table', number: 'A.2', page: 21, rect: [10, 20, 30, 40] }] });
+    const text = '如图 1 所示，见 Fig. 3a 和 Table II；FIGURE 1 与 Figs. 3 同上。Table A.2 和表 A.2。Figure 2、示意图 2、代表 2 个通道、图 9 之外的 [图 1](https://example.org) 不变。';
     const h = harness({ scripts: [reply(text)], logs: { [SPATH]: sentences } });
     const { pane, answer } = await ask(h, text);
     const refs = all(answer).filter(n => n.className === 'scholium-figref');
@@ -149,8 +151,8 @@ def test_a_picture_that_cannot_be_shown_leaves_its_text(facts):
 def test_the_papers_figures_named_in_an_answer_open_in_the_reader(facts):
     f = facts["figures"]
     assert "threw" not in f, f
-    assert f["list"] == ["图 1", "Fig. 3a", "Table II", "FIGURE 1", "Figs. 3"], \
-        "示意图 2, 代表 2, a figure the paper lacks and a link's text stay text"
+    assert f["list"] == ["图 1", "Fig. 3a", "Table II", "FIGURE 1", "Figs. 3", "Table A.2", "表 A.2"], \
+        "the sentence about Figure 2.4 is no caption of Figure 2; 示意图 2, 代表 2 and a link's text stay text"
     assert f["opens"] == [{"position": {"pageIndex": 4, "rects": [[53, 98, 559, 705]]}},       # where extract found it, its first place
                           {"position": {"pageIndex": 6, "rects": [[55, 100, 557, 118]]}},      # at its caption
                           {"position": {"pageIndex": 8, "rects": [[55, 600, 557, 612]]}}]
