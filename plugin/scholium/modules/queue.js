@@ -129,7 +129,7 @@ Object.assign(ScholiumRunner, {
     const validConfirmation = () => !confirmation || (this.heldConfirmationCurrent(confirmation)
       && confirmation.held.confirmation === confirmation && !confirmation.job && confirmation.key === this.keyOf(job.att)
       && confirmation.conv === opts.conv && confirmation.kind === kind);
-    if (!validConfirmation()) return false;
+    if (!validConfirmation() || (opts.steerTarget && !opts.steerTarget())) return false;
     // words to the annotation tab write annotations, which a group's library the user cannot edit does not take; a
     // question there is answered
     if (kind === "annotate" && !opts.compact && !this.writable(job.att)) {
@@ -159,13 +159,14 @@ Object.assign(ScholiumRunner, {
       return true;
     }
     // words to the annotation tab without a session go with a new annotation, as its extra wishes
-    if (kind === "annotate" && !opts.retry && !opts.compact && !(await this.annotationConv(this.keyOf(job.att), this.agent()))) {
+    if (kind === "annotate" && !opts.retry && !opts.compact && !opts.steerTarget && !(await this.annotationConv(this.keyOf(job.att), this.agent()))) {
       return (await this.annotate([job.att], { extra: say })) > 0;
     }
     if (opts.retry) Object.assign(job, { conv: opts.conv, logged: true });
     // a compaction is the shown conversation's: the chat's by the agent chosen, an annotation session's by its own agent
     if (opts.compact) Object.assign(job, { conv: opts.conv, agent: kind === "annotate" ? this.convAgent(opts.conv) : job.agent });
     await this.place(job);
+    if (opts.steerTarget && (!opts.steerTarget() || job.conv !== opts.conv)) return false;
     if (!validConfirmation() || (confirmation && job.conv !== confirmation.conv)) return false;
     if (job.compact && !job.resume) return false;
     if (this.busy(this.keyOf(job.att), kind)) return false;

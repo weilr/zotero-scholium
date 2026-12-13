@@ -21,18 +21,31 @@ Object.assign(ScholiumRunner, {
       send({ method, id, params }).catch(e => { rpc.pending.delete(id); reject(e); });
     });
     rpc.notify = method => { send({ method }).catch(() => {}); };
-    rpc.close = () => { try { proc.kill(); } catch (e) {} };
+    // A child may inherit either pipe. Explicit close settles requests and the run without waiting for EOF.
+    let finish, handling;
+    rpc.done = new Promise((resolve, reject) => {
+      finish = failure => {
+        if (rpc.ended) return;
+        const tail = rpc.stderr.trim().split("\n").pop() || "";
+        rpc.ended = failure || new Error(this.text("codexExited", tail));
+        for (const waiting of rpc.pending.values()) waiting.reject(rpc.ended);
+        rpc.pending.clear();
+        if (failure) reject(failure);
+        else resolve(handling);   // let a message already being logged finish before the run's end
+      };
+    });
+    rpc.done.catch(() => {});   // callers asking only for a list get the failure through the request
+    rpc.close = () => { finish(); try { proc.kill(); } catch (e) {} };
     const errors = (async () => {
-      for (;;) { const s = await proc.stderr.readString(); if (!s) break; rpc.stderr = (rpc.stderr + s).slice(-2000); }
+      while (!rpc.ended) { const s = await proc.stderr.readString(); if (!s) break; rpc.stderr = (rpc.stderr + s).slice(-2000); }
     })().catch(() => {});
     // however reading ends, no request is left waiting; a failure here also ends the server
-    rpc.done = (async () => {
-      let failure = null;
+    (async () => {
       try {
         let buffer = "";
-        for (;;) {
+        while (!rpc.ended) {
           const chunk = await proc.stdout.readString();
-          if (!chunk) break;
+          if (!chunk || rpc.ended) break;
           buffer += chunk;
           const lines = buffer.split("\n");
           buffer = lines.pop();
@@ -56,19 +69,21 @@ Object.assign(ScholiumRunner, {
             if (id !== undefined && id !== null) send(Object.assign({ id }, this.codexAnswer(msg))).catch(() => {});
             messages.push([msg, raw]);
           }
-          if (onMessage && messages.length) await onMessage(messages);
+          if (onMessage && messages.length) {
+            handling = onMessage(messages);
+            await handling;
+            handling = null;
+          }
         }
       } catch (e) {
-        failure = e;
+        finish(e);
         rpc.close();
       } finally {
-        await errors;
-        const tail = rpc.stderr.trim().split("\n").pop() || "";
-        rpc.ended = failure || new Error(this.text("codexExited", tail));
-        for (const waiting of rpc.pending.values()) waiting.reject(rpc.ended);
-        rpc.pending.clear();
+        if (!rpc.ended) {
+          await this.within(errors, 1000).catch(() => {});   // allow the last diagnostic to arrive
+          finish();
+        }
       }
-      if (failure) throw failure;
     })();
     return rpc;
   },
@@ -536,7 +551,7 @@ Object.assign(ScholiumRunner, {
     }
     const turn = state.done;
     if (!turn || ctx.current.cancelled) {
-      ctx.exitCode = turn ? 0 : (await rpc.proc.wait()).exitCode || 1;
+      ctx.exitCode = turn ? 0 : ctx.current.cancelled ? 1 : (await rpc.proc.wait()).exitCode || 1;
       ctx.stderr = failure || rpc.stderr;
       return;
     }

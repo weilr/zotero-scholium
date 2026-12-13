@@ -53,8 +53,7 @@ Object.assign(ScholiumRunner, {
     try { await running.current.steer(this.said({ say, quote })); }
     catch (e) { this.log("steer refused: " + e); return false; }
     const mark = Object.assign({ type: "scholium", subtype: "steer", text: say }, quote ? { quote } : {});
-    try { if (running.log) await IOUtils.writeUTF8(running.log, JSON.stringify(mark) + "\n", { mode: "append" }); }
-    catch (e) { this.log("steer not logged: " + e); }
+    if (running.log) await this.appendLog({ logPath: running.log }, [JSON.stringify(mark)]);
     if (this.alive(running)) this.appendEntries(running, this.entries(mark));
     return true;
   },

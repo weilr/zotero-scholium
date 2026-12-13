@@ -23,11 +23,20 @@ Object.assign(ScholiumRunner, {
     if (!say || !pane.item || pane.sending === say) return;
     this.clearHeldFromPane(pane);
     if (pane.busy && this.followUpFor(pane, invert) === "steer" && this.steerable(pane)) {
-      const quote = pane.tab === "chat" ? pane.quote : null, key = this.unsentKey(pane);
+      const quote = tab === "chat" ? pane.quote : null, key = this.unsentKey(pane);
+      const view = this.viewOf(pane, tab), { shownKey, shownConv } = view;
+      const att = this.attOf(pane.item.libraryID, shownKey);
+      const papers = tab === "chat" ? (pane.others || []).slice() : undefined;
+      // A refused steer may queue only in the original conversation. A different view keeps its own draft.
+      const steerTarget = () => this.panes.get(pane.body) === pane && pane.tab === tab
+        && view.shownKey === shownKey && view.shownConv === shownConv && this.unsentKey(pane) === key;
       pane.sending = say;
       this.steerFromPane(pane, say, quote)
-        .then(ok => {
-          if (!ok) return this.queueFromPane(pane, say, { typed });
+        .then(async ok => {
+          if (!ok) {
+            if (!steerTarget()) return;
+            if (!(await this.send(att, say, { kind: tab, conv: shownConv, quote, papers, steerTarget }))) return;
+          }
           if (typed) this.clearSent(pane, tab, say, key);
           if (quote && pane.quote === quote) { pane.quote = null; this.paintQuote(pane); }
         })
@@ -77,8 +86,9 @@ Object.assign(ScholiumRunner, {
   // the box emptied of words that went, unless it holds others now (typed meanwhile, or another tab's); kept as the unsent
   // words of the tab they were sent from when another tab is shown now, they go there
   clearSent(pane, tab, say, key = "") {
-    if (pane.tab === tab) { if (String(pane.input.value || "").trim() === say) this.clearInput(pane); }
-    else if (key && String(this.unsent.get(key) || "").trim() === say) this.unsent.delete(key);
+    if (pane.tab === tab && (!key || key === this.unsentKey(pane))) {
+      if (String(pane.input.value || "").trim() === say) this.clearInput(pane);
+    } else if (key && String(this.unsent.get(key) || "").trim() === say) this.unsent.delete(key);
   },
 
   // the conversation a tab shows, compacted by the agent chosen (an annotation session by its own agent): Claude Code's

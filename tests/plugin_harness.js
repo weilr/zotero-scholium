@@ -481,10 +481,14 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
       return { readString: async () => {
         await tick();
         while (!this.out.length && !this.killed) await new Promise(r => { this.wake = r; });
+        if (this.killed && co.openPipe === 'stdout') return new Promise(() => {});
         return this.killed ? '' : this.out.shift();
       } };
     }
-    get stderr() { return { readString: async () => { const s = this.errOut; this.errOut = ''; return s; } }; }
+    get stderr() { return { readString: async () => {
+      if (!this.errOut && co.openPipe === 'stderr') return new Promise(() => {});
+      const s = this.errOut; this.errOut = ''; return s;
+    } }; }
     async wait() { return { exitCode: this.killed ? 1 : 0 }; }
     kill() { log.codexKills++; this.killed = true; if (this.wake) { const w = this.wake; this.wake = null; w(); } }
   }

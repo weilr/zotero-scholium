@@ -511,6 +511,48 @@ SCENARIOS = r"""
     for (const j of h.runner.queue.filter(j => j.qid)) h.runner.removeQueued(pane, j.qid);
     h.runner.cancel(); await settle(100);
   }
+  // A refused steer belongs to the original chat, even as the user moves on to another tab or a new selection.
+  for (const change of ['tab', 'resolving', 'selection', 'locked']) {
+    const h = harness({ prefs: { 'extensions.scholium.agent': 'codex', 'extensions.scholium.followUpMode': 'steer' },
+      failLogWrites: change === 'locked' ? '"subtype":"steer"' : null,
+      codex: { scripts: [['WAIT']], refuse: change === 'locked' ? {} : { 'turn/steer': 'no active turn' } } });
+    h.runner.start('x');
+    const pane = (await h.pane(h.item1)).pane(); await settle(100);
+    pane.input.type('first'); pane.send.click(); await settle(400);
+    const conv = pane.shownConv;
+    pane.quote = { text: 'original', page: 2 };
+    pane.others = [{ libraryID: 1, key: 'ATT2', title: 'Paper 2' }];
+    if (change === 'resolving') {
+      const resolve = h.runner.resolve.bind(h.runner);
+      h.runner.resolve = async item => { pane.tabAnnotate.click(); return resolve(item); };
+    }
+    pane.input.type('follow-up'); pane.send.click();
+    if (change === 'tab') pane.tabAnnotate.click();
+    if (change === 'selection') { pane.quote = { text: 'next', page: 3 }; pane.others = []; }
+    await settle(100);
+    if (pane.tab === 'annotate') pane.tabChat.click();
+    if (change === 'locked') {
+      h.log.codexProcs.at(-1).emit([turnDone({ id: 'U1', status: 'completed' })]); await settle(400);
+      const log = await h.runner.readLog('ATT1', conv);
+      facts.steerLocked = { locked: h.log.lockedOnce, sent: h.log.steers.length, restored: log.turns[0].user.includes('follow-up'),
+        order: convLines(h).map(l => l.subtype || l.method).filter(s => s === 'steer' || s === 'turn/completed') };
+    } else {
+      facts['steerChanged_' + change] = { input: pane.input.value, quote: pane.quote && pane.quote.text,
+        queue: h.runner.queue.map(j => [j.kind, j.conv === conv, j.say, j.quote && j.quote.text, j.papers && j.papers.map(p => p.key)]) };
+    }
+    h.runner.stop();
+  }
+  for (const openPipe of ['stdout', 'stderr']) for (const held of ['account/read', 'turn/interrupt']) {
+    const h = harness({ prefs: { 'extensions.scholium.agent': 'codex' },
+      codex: { openPipe, scripts: [['WAIT']], answers: { [held]: () => 'HOLD' } } });
+    h.runner.start('x');
+    const pane = (await h.pane(h.item1)).pane(); await settle(100);
+    pane.input.type('first'); pane.send.click(); await settle(400);
+    const busy = pane.busy;
+    h.runner.cancel(); await settle(100); h.fire(); await settle(400);
+    facts['stopCodex_' + openPipe + held] = { busy, turns: h.log.codexTurns, after: pane.busy, active: h.runner.active.size, runs: h.runner.runs.size };
+    h.runner.stop();
+  }
   // Claude Code cannot be steered: its follow-ups are never steered, with Steer chosen as well
   {
     const h = harness({ prefs: { 'extensions.scholium.followUpMode': 'steer' }, script: SCRIPT.concat(['HOLD', LAST, RESULT]) });
@@ -1651,6 +1693,26 @@ def test_a_steer_after_the_turn_ended_or_refused_queues_the_words(facts):
     assert facts["steerLate"]["steers"] == 0 and facts["steerLate"]["lines"] == 0
     r = facts["steerRefused"]
     assert r["input"] == "" and r["queued"] == ["晚了"] and r["lines"] == 0 and r["runs"] == 1
+
+
+@pytest.mark.parametrize("when", ["tab", "resolving"])
+def test_refused_steer_keeps_chat_draft_on_tab_change(facts, when):
+    assert facts["steerChanged_" + when] == {"input": "follow-up", "quote": "original", "queue": []}
+
+
+def test_refused_steer_keeps_original_quote_and_papers(facts):
+    assert facts["steerChanged_selection"] == {"input": "", "quote": "next",
+        "queue": [["chat", True, "follow-up", "original", ["ATT2"]]]}
+
+
+def test_steer_retried_in_order_after_a_log_lock(facts):
+    assert facts["steerLocked"] == {"locked": True, "sent": 1, "restored": True, "order": ["steer", "turn/completed"]}
+
+
+@pytest.mark.parametrize("pipe", ["stdout", "stderr"])
+@pytest.mark.parametrize("held,turns", [("account/read", 0), ("turn/interrupt", 1)])
+def test_cancel_codex_frees_slot_even_with_an_open_pipe(facts, pipe, held, turns):
+    assert facts["stopCodex_" + pipe + held] == {"busy": True, "turns": turns, "after": False, "active": 0, "runs": 0}
 
 
 def test_claude_steer_branch(facts):

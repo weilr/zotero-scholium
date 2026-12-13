@@ -54,6 +54,23 @@ const age = (h, agent) => { h.runner.modelsAt[agent] -= 600001; h.runner.modelsA
     return { first, fresh, old, same, failed, retried: calls };
   });
 
+  for (const openPipe of ['stdout', 'stderr']) {
+    await scenario('codexTimeout_' + openPipe, async () => {
+      let calls = 0;
+      const h = harness({ prefs: { 'extensions.scholium.agent': 'codex' },
+        codex: { openPipe, answers: { 'model/list': () => ++calls === 1 ? 'HOLD' : undefined } } });
+      h.runner.start('x');
+      const p = await h.pane(h.item1); await settle(200);
+      h.fire(); await settle(100);   // the server is killed, but its child keeps one pipe open
+      const loading = h.runner.modelsLoading.codex;
+      age(h, 'codex');
+      await reopen(p); await settle(200);
+      const models = p.view().models;
+      h.runner.stop();
+      return { loading, calls, models };
+    });
+  }
+
   // Claude Code: the same, through its stream-json initialize
   await scenario('claudeRefresh', async () => {
     const h = harness();
@@ -112,3 +129,8 @@ def test_claude_codes_model_list_is_asked_again_once_old(facts):
 
 def test_every_page_of_codexs_model_list_is_read(facts):
     assert facts["codexPages"] == {"asked": [None, "c2"], "models": RELEASED}
+
+
+@pytest.mark.parametrize("pipe", ["stdout", "stderr"])
+def test_codex_model_timeout_allows_refresh_even_with_an_open_pipe(facts, pipe):
+    assert facts["codexTimeout_" + pipe] == {"loading": False, "calls": 2, "models": LISTED}
