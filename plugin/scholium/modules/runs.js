@@ -51,6 +51,7 @@ Object.assign(ScholiumRunner, {
   // for its second try starts when its time comes. An agent's usage limit holds that agent's jobs only
   pump() {
     if (this.pumpHeld || this.stopped) return;
+    const now = Date.now();
     for (const job of [...this.queue]) {
       if (this.active.size >= this.maxRuns()) break;
       if (!this.queue.includes(job)) continue;
@@ -58,11 +59,11 @@ Object.assign(ScholiumRunner, {
       if (!this.mayStart(job)) continue;
       this.startRun(job).catch(e => this.log("run not handled: " + e));
     }
-    // a job waiting for its second try: the queue is looked at again within a second
-    const next = Math.min(...this.queue.map(j => j.retryAt || Infinity));
+    // A retry already due waits for a free slot or a resume, without polling.
+    const next = Math.min(...this.queue.map(j => j.retryAt > now ? j.retryAt : Infinity));
     if (next < Infinity && !this.retryWait) {
       this.retryWait = true;
-      Zotero.Promise.delay(Math.min(Math.max(next - Date.now(), 0), 1000)).then(() => { this.retryWait = false; this.pump(); });
+      Zotero.Promise.delay(Math.min(next - now, 1000)).then(() => { this.retryWait = false; this.pump(); });
     }
     this.refresh();
   },

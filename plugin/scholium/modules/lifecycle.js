@@ -56,7 +56,7 @@ Object.assign(ScholiumRunner, {
   // the papers still to do when an update replaces this copy, the running one first, as a preference that the new
   // copy reads when it starts (restoreQueue): the running paper continues its conversation, the others start; a pause
   // for a limit and a wait for a second try go on
-  carryOver(runs) {
+  async carryOver(runs) {
     const plain = j => ({ key: j.att.key, libraryID: j.att.libraryID, agent: j.agent, extra: j.extra || "", say: j.say || "",
                           resume: j.resume || null, asked: !!j.asked, question: !!j.question, annotate: !!j.annotate, own: j.own || 0,
                           interrupted: !!j.interrupted, updated: !!j.updated, fresh: !!j.fresh, conv: j.conv || null, asking: !!j.asking,
@@ -78,14 +78,27 @@ Object.assign(ScholiumRunner, {
                                     updated: true, qid: null, rewind: running.session === j.resume ? j.rewind || null : null })
         : Object.assign(plain(j), { logged: !!(j.logged || running.logged) }));
     }
-    for (const j of this.queue) jobs.push(plain(j));
+    const deleting = new Map();
+    for (const j of this.queue) {
+      const job = plain(j);
+      const entry = j.qid && j.conv && this.deleting.get(this.convPath(this.keyOf(j.att), j.conv));
+      if (entry) deleting.set(job, entry);
+      jobs.push(job);
+    }
     // a job between the queue and its run (it waits for the folders or its log to be written): as it was queued
     const going = new Set([].concat(runs || []).map(r => r && r.source));
     for (const j of this.active || []) if (!going.has(j) && !this.queue.includes(j) && !j.ended) jobs.push(plain(j));
     // each agent's pause: { <agent>: { until, known, throttled } }
     const paused = this.paused ? Object.fromEntries(Object.entries(this.paused).map(([a, p]) => [a, { until: p.until, known: p.known, throttled: !!p.throttled }])) : null;
-    try { if (jobs.length) Zotero.Prefs.set(this.pref + "carryOver", JSON.stringify({ jobs, paused, held: [...this.heldQueues] }), true); }
-    catch (e) { this.log("queue not kept: " + e); }
+    const held = [...this.heldQueues];
+    // Stop clears the queue immediately. Keep its snapshot until the pending deletions have succeeded or failed.
+    if (deleting.size) await Promise.allSettled([...deleting.values()].map(d => d.finishing));
+    const kept = jobs.filter(j => !deleting.get(j)?.deleted);
+    if (!kept.length) return;
+    Zotero.Prefs.set(this.pref + "carryOver", JSON.stringify({ jobs: kept, paused, held }), true);
+    // The new copy may already have checked twice while a deletion was pending.
+    const owner = Zotero.ScholiumLogWriter;
+    if (owner && owner !== this && !owner.stopped) await owner.restoreQueue();
   },
 
   // the papers an update interrupted (carryOver), queued again once
@@ -181,9 +194,9 @@ Object.assign(ScholiumRunner, {
     clearTimeout(this.logRetryTimer);
     this.logRetryTimer = null;
     this.retryLogs().catch(e => this.log("logs not saved while stopping: " + e));
-    // a conversation deleted a moment ago goes now, as it would have, its queued messages first: they are not handed over
+    // Finish outstanding deletions before handing their queued messages over.
     for (const path of [...this.deleting.keys()]) this.finishDelete(path).catch(() => {});
-    if (update) this.carryOver(running);
+    if (update) this.carryOver(running).catch(e => this.log("queue not kept: " + e));
     clearTimeout(this.restoreTimer);
     clearTimeout(this.migrateRetry);
     this.migrateRetry = null;

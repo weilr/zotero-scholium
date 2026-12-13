@@ -97,8 +97,12 @@ const undoRecord = () => ({ key: 'ATT1', conv: 'claude-20261001-120000', path: P
     index.chat = null;
     await h.runner.saveIndex('ATT1');
     await h.runner.appendLog({ logPath: PATH }, [JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Pending answer' }] } })]);
+    const row = { qid: '1', att: h.att1, conv: 'claude-20261001-120000', kind: 'chat', say: 'Pending question' };
+    h.runner.queue.push(row);
+    h.runner.heldQueues.add(h.runner.queueKey(row));
     h.runner.deleting.set(PATH, { key: 'ATT1', id: 'claude-20261001-120000', wasCurrent: true, timer: null });
     await h.runner.finishDelete(PATH);
+    facts.deleteHeld = { kept: h.runner.queue.includes(row) && h.runner.isHeld(row) };
     const failed = { pending: h.runner.pendingLogs.has(PATH), title: index.titles['claude-20261001-120000'],
       current: index.chat, deleting: h.runner.deleting.has(PATH) };
     locked = false;
@@ -108,7 +112,25 @@ const undoRecord = () => ({ key: 'ATT1', conv: 'claude-20261001-120000', path: P
     h.runner.deleting.set(PATH, { key: 'ATT1', id: 'claude-20261001-120000', wasCurrent: true, timer: null });
     await h.runner.finishDelete(PATH);
     h.fire(); await settle(100);
+    facts.deleteHeld.cleared = !h.runner.queue.includes(row) && !h.runner.isHeld(row);
     facts.deletePending = { failed, retried, exists: PATH in h.log.writes, pending: h.runner.pendingLogs.has(PATH) };
+  }
+  // An update finishes deletions. A locked conversation still owns its held messages in the new copy.
+  {
+    const h = harness({ logs: { [PATH]: OLD }, unremovable: [PATH] });
+    h.runner.start('x');
+    const conv = (await h.runner.conversations('ATT1'))[0];
+    const row = { qid: '1', att: h.att1, conv: conv.id, kind: 'chat', say: 'Pending question' };
+    h.runner.queue.push(row);
+    h.runner.heldQueues.add(h.runner.queueKey(row));
+    await h.runner.deleteConv(null, conv);
+    const g = harness({ logs: ours(h) });
+    g.zotero.Prefs = h.zotero.Prefs;
+    g.runner.start('x', true); await settle(50);
+    g.fire(); await settle(50);   // the deletion outlasts the new copy's second check
+    h.zotero.ScholiumLogWriter = g.runner;
+    h.runner.stop(true); await settle(100);
+    facts.deleteUpdate = g.runner.queue.map(j => [j.say, g.runner.isHeld(j)]);
   }
   {
     let locked = true;
@@ -329,6 +351,11 @@ def test_failed_delete_keeps_title_and_releases_pending_writes(facts):
     assert f["failed"] == {"pending": True, "title": "Custom title", "current": "claude-20261001-120000", "deleting": False}
     assert f["retried"] is True
     assert f["exists"] is False and f["pending"] is False
+
+
+def test_only_a_successful_delete_discards_held_messages(facts):
+    assert facts["deleteHeld"] == {"kept": True, "cleared": True}
+    assert facts["deleteUpdate"] == [["Pending question", True]]
 
 
 def test_undo_drops_the_edited_answer_pending_retry(facts):

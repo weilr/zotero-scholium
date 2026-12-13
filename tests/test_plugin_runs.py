@@ -95,6 +95,26 @@ SCENARIOS = r"""
     facts.maxRuns.raised = { calls: g.log.calls.length, queue: g.runner.queue.length };
     g.runner.stop(); await settle(50);
   }
+  // A retry comes due while another paper occupies the only slot. Releasing it wakes the retry.
+  {
+    const h = harness({ prefs: { 'extensions.scholium.maxRuns': 1 } });
+    const r = h.runner, waits = [], busy = { att: h.att1 };
+    r.start('x'); await settle(40);
+    r.active.add(busy);
+    let wake;
+    h.zotero.Promise.delay = ms => new Promise(resolve => { waits.push(ms); wake = resolve; });
+    const retry = { att: h.att2, retried: true, retryAt: Date.now() + 30000 };
+    r.queue.push(retry);
+    r.pump();
+    retry.retryAt = Date.now() - 1;
+    wake(); await settle(10);
+    const started = [];
+    r.run = async job => { started.push(job.att.key); };
+    r.active.delete(busy);
+    r.pump(); await settle(10);
+    facts.retryDue = { waits, started };
+    r.stop();
+  }
   // a message to another conversation of a paper that runs starts at once; an update hands both runs over
   const OTHER = 'chat-20261001-120000', OTHER_PATH = '/data/scholium/papers/ATT1/conversations/' + OTHER + '.jsonl';
   const OLD = [{ type: 'scholium', subtype: 'run', agent: 'claude', user: 'old', at: 1 },
@@ -259,6 +279,10 @@ def test_the_number_of_runs_at_once(facts):
     assert m["values"] == [1, 4, 6, d, d, d, d]
     assert m["one"] == {"calls": 1, "queue": 1}, "with 1, the second paper waits"
     assert m["raised"] == {"calls": 2, "queue": 0}, "more allowed in the settings: it starts"
+
+
+def test_due_retry_waits_for_a_slot_without_polling(facts):
+    assert facts["retryDue"] == {"waits": [1000], "started": ["ATT2"]}
 
 
 def test_another_conversation_of_a_busy_paper_starts_and_an_update_hands_both_over(facts):

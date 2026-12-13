@@ -163,8 +163,12 @@ Object.assign(ScholiumRunner, {
   // the log goes, and with it its title
   async finishDelete(path) {
     const entry = this.deleting.get(path);
-    if (!entry || entry.finishing) return;
-    entry.finishing = true;
+    if (!entry) return;
+    if (!entry.finishing) entry.finishing = this.removeConversation(path, entry);
+    return entry.finishing;
+  },
+
+  async removeConversation(path, entry) {
     clearTimeout(entry.timer);
     const pending = this.pendingLogs.get(path);
     const wasHeld = pending && pending.held;
@@ -172,15 +176,13 @@ Object.assign(ScholiumRunner, {
       pending.held = true;
       if (pending.flushing) await pending.flushing;
     }
-    // its queued messages go with it
-    const rows = this.queue.filter(j => j.qid && this.keyOf(j.att) === entry.key && j.conv === entry.id);
-    if (rows.length) this.dropQueued(rows);
     // the Codex threads of the conversation are archived at the next Codex run, once its log is gone
     let threads = new Set();
     try { threads = this.codexThreads((await IOUtils.readUTF8(path)) + (pending ? pending.unlogged.join("\n") : "")
       + (pending && pending.restore ? pending.restore.text : "")); } catch (e) {}
     try {
       await IOUtils.remove(path);
+      entry.deleted = true;
       this.pendingLogs.delete(path);
       if (pending && pending.restore) this.replaced.delete(`${pending.restore.key}/${pending.restore.conv}`);
       for (const thread of threads) this.queueArchive(thread);
@@ -195,6 +197,9 @@ Object.assign(ScholiumRunner, {
       for (const pane of this.panes.values()) if (pane.keys.includes(entry.key)) await this.showConversation(pane);
       return;
     }
+    // Only discard held messages once the log is gone.
+    const rows = this.queue.filter(j => j.qid && this.keyOf(j.att) === entry.key && j.conv === entry.id);
+    if (rows.length) this.dropQueued(rows);
     this.parsedLogs.delete(path);
     // the folder the conversation's agent ran in goes with it
     const work = this.workDir(entry.key, entry.id);
