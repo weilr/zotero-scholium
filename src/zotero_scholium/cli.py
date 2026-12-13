@@ -1436,7 +1436,10 @@ MAGNITUDES = {"K": "thousand", "M": "million", "B": "billion"}
 CJK_SCALES = {"千": 3, "万": 4, "萬": 4, "亿": 8, "億": 8, "百万": 6, "百萬": 6, "千万": 7, "千萬": 7, "十亿": 9, "十億": 9,
               "百亿": 10, "百億": 10, "千亿": 11, "千億": 11, "万亿": 12, "萬億": 12,
               "천": 3, "만": 4, "백만": 6, "천만": 7, "억": 8, "십억": 9, "백억": 10, "천억": 11, "조": 12}
-CJK_PART = r"(\d+(?:\.\d+)?)\s*(" + "|".join(sorted(CJK_SCALES, key=len, reverse=True)) + ")"
+NUMBER_SCALES = dict(CJK_SCALES, k=3, thousand=3, million=6, billion=9, trillion=12)
+SCALE_WORD = "thousand|million|billion|trillion"
+CJK_SCALE = "|".join(sorted(CJK_SCALES, key=len, reverse=True))
+CJK_PART = rf"(\d+(?:\.\d+)?)\s*({CJK_SCALE})"
 CJK_COMPOUND_RE = re.compile(rf"(?<![\d.]){CJK_PART}(?:\s*{CJK_PART})+")
 
 
@@ -1454,9 +1457,7 @@ def _compounds(s):
 NUMBER_RE = re.compile(
     r"(?<![A-Za-z0-9_.])(?P<value>[+−-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
     r"(?:[eE][+-]?\d+)?)"
-    r"(?:\s*(?P<scale>[kK](?![A-Za-z])|万亿|萬億|百万|百萬|千万|千萬|十亿|十億|百亿|百億|千亿|千億|[千万萬亿億]"
-    r"|천만|백만|십억|백억|천억|[천만억조]"
-    r"|(?:thousand|million|billion|trillion)(?![A-Za-z])))?"
+    rf"(?:\s*(?P<scale>{CJK_SCALE}|(?:[kK]|{SCALE_WORD})(?![A-Za-z])))?"
     r"(?:\s*(?P<percent>[%％]))?"
     r"(?:\s*-?\s*(?P<unit>[kmgt]i?b|[numμ]?s|[kmg]?hz|毫秒|微秒|纳秒|秒)(?![A-Za-z]))?"
     r"(?![A-Za-z0-9_]|\.\d|,\d)"
@@ -1522,7 +1523,7 @@ def _tokens(s, origin=None, local=False, letters=False):
         number = Decimal(match["value"].replace(",", "").replace("−", "-"))
         sign, digits, exponent = number.as_tuple()
         # the Chinese magnitudes, as Traditional Chinese and Japanese write them as well (萬, 億), and the Korean ones
-        exponent += dict(CJK_SCALES, k=3, thousand=3, million=6, billion=9, trillion=12).get(match["scale"], 0)
+        exponent += NUMBER_SCALES.get(match["scale"], 0)
         digits = list(digits)
         while digits and digits[-1] == 0:
             digits.pop()
@@ -1598,15 +1599,14 @@ KO_WORD_RE = re.compile(r"(?<=\d)\s*[만조](?![천만억조])")                
 # a digit's German noun, the digit itself: 3er, die 10er, Test-3er (the test 3s)
 DIGIT_NOUN_RE = re.compile(r"(?:(?<=[A-Za-zÄÖÜäöüß])-)?(?<![\d.,])(\d+)er[ns]?(?![A-Za-zÄÖÜäöüß])")
 # two numbers sharing their magnitude: 15.3/19.6 billion, 153/196 亿
-SHARED_SCALE_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*(thousand|million|billion|trillion|万亿|萬億|"
-                             r"[千万萬亿億]|천만|백만|[천만억조])(?![A-Za-z])", re.I)
+SHARED_SCALE_RE = re.compile(rf"(?<![\d.])(\d+(?:\.\d+)?)\s*[/和及至、]\s*(\d+(?:\.\d+)?)\s*({SCALE_WORD}|{CJK_SCALE})(?![A-Za-z])", re.I)
 MONTHS = {m: n for n, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
 MONTH_NUMBER_RE = re.compile(r"(?<![\d.])0?(\d{1,2})(?:\s*[月월]|[./](?=(?:19|20)\d\d))")   # 9 月, 9월, 9/2021, 09.2021
 MONTH_RE = re.compile(r"\b(January|February|March|April|May|June|July|August|September|October|November|December|"
                       r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?(?![A-Za-z])")
 
 
-def _text_variants(text):
+def _text_variants(text, comment=""):
     """The highlighted PDF text read another way: as extraction loses it (a space after a thousands separator
     "2, 448", "R-squared" for R², "Figure.2"), and as a translation may give it (numbers written as words,
     "unit variance" as 方差为 1, "11.60 thousand" as 11.60 with 千 elsewhere)."""
@@ -1626,7 +1626,11 @@ def _text_variants(text):
     alt = re.sub(r"(\d)\s*per\s?cent\b", r"\1%", alt, flags=re.I)
     alt = re.sub(r"\bunit(?=[- ](?:scale|variance|norm|length|vector|sphere|ball|cube|interval|circle|square|magnitude)s?\b)", "1", alt,
                  flags=re.I)
-    alt = re.sub(r"(\d)\s*(?:thousand|million|billion|trillion)\b", r"\1", alt, flags=re.I)
+    # Only a matching unit declared separately (以千 A100-hours 计, 单位：百万) allows a bare number.
+    units = {CJK_SCALES[u] for u in re.findall(rf"(?:以|[单單]位\s*[为為:：]?)\s*({CJK_SCALE})", comment)}
+    if units:
+        alt = re.sub(rf"(?<=\d)\s*({SCALE_WORD})\b",
+                     lambda m: "" if NUMBER_SCALES[m[1].lower()] in units else m[0], alt, flags=re.I)
     # a month of a date by its number, as a comment's month reads (September 2021: 2021 年 9 月, m9; not May Chen, nor
     # another 9 of the comment), and the year of such a date that the extraction joined to the number of a footnote
     # after it (September 202110: 2021, not 10)
@@ -1635,8 +1639,8 @@ def _text_variants(text):
                  lambda m: f"{m[0]} m{MONTHS[m[1].lower()[:3]]}", alt)
     # a model's name and its size, joined by a hyphen or a space, is one name either way: Llama-7B, Llama 7B
     sized = re.findall(r"(?<![A-Za-z0-9_.\-])([A-Za-z][A-Za-z0-9.]*)[- ](\d+(?:\.\d+)?[KMB])(?![A-Za-z0-9])", text)
-    # and a name and its version: GPT 3.5, GPT-3.5
-    versions = re.findall(r"(?<![A-Za-z0-9_.\-])([A-Z][A-Za-z]*) (\d+(?:\.\d+)?)(?![\d%A-Za-z]|\.\d)", text)
+    # a name and its version: GPT 3.5, GPT-3.5. "The 6 billion" must not add "The-6" and an unscaled 6.
+    versions = re.findall(rf"(?<![A-Za-z0-9_.\-])([A-Z][A-Za-z]*) (\d+(?:\.\d+)?)(?![\d%A-Za-z]|\.\d|\s+(?i:{SCALE_WORD})\b)", text)
     # and two numbers sharing their magnitude, each with it: 15.3/19.6 billion is 15.3 billion and 19.6 billion
     return (alt + "".join(f" {name}-{size} {name} {size}" for name, size in sized)
             + "".join(f" {name}-{number}" for name, number in versions)
@@ -1695,14 +1699,15 @@ def check_translations(annotations):
         script = ("cjk" if CJK_RE.search(plain) else
                   "cyrillic" if len(CYRILLIC_RE.findall(plain)) > len(re.findall(r"[A-Za-z]", plain)) else "latin")
         latin = script == "latin"
-        text_tokens = _tokens(text) | _tokens(_text_variants(text))
+        alt = _text_variants(text, plain)
+        text_tokens = _tokens(text) | _tokens(alt)
         # each side's numbers read as its language writes them (1,5 and 1.500 in German, 1.5 and 1,500 in English), and both
         # read the English way, which a comment may keep: never the sentence read another way than its own, which would
         # take an English 1,500 for 1.5
         sides = [(False, text_tokens)]
         if script != "cjk":
-            english = text_tokens.union(*(_tokens(t, letters=latin) for t in (text, _text_variants(text))))
-            local = set().union(*(_tokens(t, local=True, letters=latin) for t in (text, _text_variants(text))))
+            english = text_tokens.union(*(_tokens(t, letters=latin) for t in (text, alt)))
+            local = set().union(*(_tokens(t, local=True, letters=latin) for t in (text, alt)))
             own = script == "cyrillic" or _number_convention(plain, "local") == "local"   # a comment in Latin letters: rarely English
             sides = [(own, local if _number_convention(text) == "local" else english), (False, english)]
         terms = _term_words(plain + " " + joined) if latin else None
