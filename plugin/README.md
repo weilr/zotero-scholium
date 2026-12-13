@@ -253,7 +253,8 @@ history and the annotation sessions are those of that PDF.
   `Table II`, `图 3`, `表 2`) are underlined and work as a citation chip does: a card with the page, **Locate ↗** and the
   caption, and a click opens the reader at the figure. The place is where `extract` found it (`figures` in
   `sentences.json`, the first place of a label), else its caption among the sentences; a label the paper does not
-  have, 示意图 2 or 代表 2 stay text.
+  have, 示意图 2 or 代表 2 stay text. In a question about several papers, figure numbers stay plain text because
+  the same number can occur in more than one paper. Sentence citations still refer to the first paper.
 - Pictures: a Markdown image in an answer (`![text](path)`, the path in `<…>` when it has spaces) shows a local
   picture file (PNG, JPEG, GIF, WebP, BMP, SVG, AVIF) by an absolute path, a `file:///` address or a path relative to
   the conversation's own folder, where its agent works. A click shows it over the Zotero window, fitted to it; a

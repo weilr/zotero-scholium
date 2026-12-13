@@ -532,6 +532,28 @@ const scenario = async (name, fn) => {
   });
 
   // a reader tab's section shows the reader's own PDF; a passage waits half a minute, for its own reader's section
+  await scenario('figuresByTurn', async () => {
+    const file = '/data/scholium/papers/ATT1/sentences.json';
+    const response = '第二篇 Paper ITEM2（第 9 页）中，Figure 1 展示了对比。原文 [#1]';
+    const h = harness({ scripts: [ok(response), ok('见 Figure 1。')], logs: {
+      [file]: sentenceCache({ sentences: [{ id: 1, page: 2, text: 'Figure 1: Method.' }] })
+    } });
+    h.runner.start('x');
+    const pane = (await h.pane(h.item1)).pane(); await settle(40);
+    h.runner.takePapers(pane, [{ library: 1, key: 'ATT2', title: 'Paper ITEM2' }], 'ATT1');
+    const all = n => [n, ...(n.children || []).flatMap(all)];
+    const refs = () => pane.list.children.map(row => all(row).filter(n => ['scholium-figref', 'scholium-cite'].includes(n.className)).map(n => n.textContent));
+    pane.input.type('比较两篇'); pane.send.click(); await settle(500);
+    const first = refs();
+    pane.paperDrops[0].click();
+    pane.input.type('只看第一篇'); pane.send.click(); await settle(500);
+    const both = refs();
+    h.runner.lastEntries.clear();
+    await h.runner.showConversation(pane);
+    const history = refs();
+    h.runner.stop();
+    return { first, both, history };
+  });
   await scenario('readerOwnPdf', async () => {
     const h = harness({ secondPdf: true });
     h.zotero.Reader.getByTabID = id => READERS[id] || null;
@@ -765,6 +787,12 @@ REDO_ANNOTATIONS_ONLY = "这篇论文已有 1 条 Scholium 批注。重新批注
 @pytest.mark.parametrize("how", ["running", "queued"])
 def test_delete_a_single_pdf_skips_the_whole_busy_paper(facts, how):
     assert facts["deleteOtherPdf_" + how] == {"removed": 0, "erased": [], "trashed": [], "asked": []}
+
+
+def test_ambiguous_figures_stay_text_only_on_multi_paper_turns(facts):
+    result = facts["figuresByTurn"]
+    assert result["first"] == [["p.2"]], result
+    assert result["history"] == result["both"] == [["p.2"], ["Figure 1"]]
 
 
 @pytest.mark.parametrize("how", ["running", "queued"])

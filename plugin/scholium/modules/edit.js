@@ -173,9 +173,16 @@ Object.assign(ScholiumRunner, {
     await this.chooseConv(key, conv);
     const att = this.attOf(pane.item.libraryID, key);
     let sent = false;
-    try { sent = await this.send(att || pane.item, say, { kind: "chat", conv, agent, quote, rewind: this.pointOf(points[agent]), edited: true }); }
-    catch (e) { this.log("edit not sent: " + e); }
+    try {
+      sent = await this.send(att || pane.item, say, { kind: "chat", conv, agent, quote, papers: turn.papers,
+                                                      rewind: this.pointOf(points[agent]), edited: true });
+    } catch (e) { this.log("edit not sent: " + e); }
     if (!sent) { await this.undoReplace(id); return false; }
+    for (const p of this.panes.values()) {
+      if (p.shownPath !== path) continue;
+      p.others = turn.papers.slice();
+      this.paintPapers(p);
+    }
     if (this.replaced.get(id) === r) r.timer = setTimeout(() => this.undoTimeUp(id), this.UNDO_MS);
     // an edit that waits behind another run (another paper's, the paper's annotation): the sections show the
     // conversation cut, with Undo
@@ -243,6 +250,7 @@ Object.assign(ScholiumRunner, {
       for (const pane of [...this.panes.values()]) {
         if (!pane.keys.includes(r.key)) continue;
         pane.live = false;   // the run it showed as it went left the conversation: all of it is drawn anew
+        if (pane.shownPath === r.path) pane.othersFor = undefined;   // reload the restored conversation's papers
         await this.showConversation(pane).catch(e => this.log("restored conversation not shown: " + e));
       }
     } catch (e) {

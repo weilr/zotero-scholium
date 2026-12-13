@@ -75,6 +75,22 @@ const promptLines = text => String(text).split('\n').filter(l => /paper\.json|�
     f.third = { prompt: promptLines(h.log.stdin[2]), logged: convLines(h).filter(l => l.subtype === 'prompt').map(l => l.papers || null) };
     const last = await h.pane(h.item1); await settle(60);
     f.afterRemoval = chips(last.pane());
+    // Editing the removal keeps the other paper out. Editing the first question restores it.
+    const view = last.pane();
+    const edit = async (at, say) => {
+      const prompt = view.entries.filter(e => e.kind === 'prompt')[at];
+      await h.runner.editTurn(view, prompt, say); await settle(400);
+      return { sent: h.log.stdin.at(-1).includes('ATT2/paper.json'), chips: chips(view),
+               logged: convLines(h).filter(l => l.subtype === 'prompt').at(-1).papers };
+    };
+    f.editRemoved = await edit(2, '只看第一篇的结论。');
+    f.editFirst = await edit(0, '比较两篇的结论。');
+    await h.runner.undoReplace('ATT1/' + view.shownConv); await settle(100);
+    f.undoChips = chips(view);
+    await edit(0, '再看两篇的差异。');
+    await edit(0, '再看两篇的联系。');
+    view.paperDrops[0].click();
+    f.removedAfterEdit = chips(view);
     facts.ask = f;
     h.runner.stop();
   }
@@ -173,6 +189,17 @@ def test_a_paper_left_out_stays_out(facts):
     assert f["removed"] == {"others": [], "chips": None}
     assert f["third"]["prompt"] == [] and f["third"]["logged"][-1] == []
     assert f["afterRemoval"] is None
+
+
+def test_edit_uses_the_papers_of_the_original_turn(facts):
+    f = facts["ask"]
+    assert f["editRemoved"] == {"sent": False, "chips": None, "logged": []}
+    assert f["editFirst"] == {"sent": True, "chips": f["chips"], "logged": f["others"]}
+    assert f["undoChips"] is None
+
+
+def test_paper_chips_still_work_after_editing_with_the_same_papers(facts):
+    assert facts["ask"]["removedAfterEdit"] is None
 
 
 def test_english_and_a_paper_without_its_pdf(facts):

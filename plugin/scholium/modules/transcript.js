@@ -47,12 +47,12 @@ Object.assign(ScholiumRunner, {
   // turn before (a second try, a continuation), those of the run before, which is then continued
   runsOf(entries) {
     const runs = [];
-    let run = null, bare = false;   // bare: the run has nothing yet but its start line
+    let run = null, bare = false, multi = false;   // bare: the run has nothing yet but its start line
     const open = (at, continues = false) => {
       // a compaction is no turn: the run that goes on goes on with the last turn's run
       const before = continues ? runs.filter(r => !r.compact).pop() : null;
       if (before) before.continued = true;
-      run = { start: at, end: 0, prompt: null, turn: before ? before.turn : null, lead: [], steps: [], answer: [], other: [], model: "" };
+      run = { start: at, end: 0, prompt: null, turn: before ? before.turn : null, lead: [], steps: [], answer: [], other: [], model: "", multi };
       runs.push(run);
     };
     for (const e of entries) {
@@ -64,7 +64,10 @@ Object.assign(ScholiumRunner, {
       run.last = e;
       // a run's end line gives how long it ran, for a run whose log has no time line after it (an interrupted one)
       if (e.kind === "final" && e.duration >= 0 && run.start > 0 && !run.end) run.end = run.start + e.duration;
-      if (e.kind === "prompt") run.prompt = run.turn = e;
+      if (e.kind === "prompt") {
+        run.prompt = run.turn = e;
+        if (e.multi !== undefined) run.multi = multi = e.multi;
+      }
       else if (e.kind === "tool" || e.kind === "result") { run.steps.push(...run.answer, e); run.answer = []; }
       else if (e.kind === "text") run.answer.push(e);
       else if (e.kind === "info" && e.model) run.model = e.text;
@@ -78,7 +81,7 @@ Object.assign(ScholiumRunner, {
   // one run: the user's words; the lines before its steps; a line for its steps (what it does now while it runs, else how
   // long it worked; a click opens the steps); the answer; its other lines; then the model and the time with a copy button
   renderRun(view, run, index, live) {
-    return this.withCites(view.shownKey, () => this.drawRun(view, run, index, live), this.shownFolder(view));
+    return this.withCites(view.shownKey, () => this.drawRun(view, run, index, live), this.shownFolder(view), run.multi);
   },
 
   // the folder the shown conversation's agent runs in, which a relative image path in its answers starts from
@@ -483,7 +486,8 @@ Object.assign(ScholiumRunner, {
         const win = pane.doc.defaultView;
         const sel = win && typeof win.getSelection === "function" ? win.getSelection() : null;
         if (sel && !sel.isCollapsed && sel.containsNode(view.draft.node, true)) continue;
-        view.draft.content.replaceChildren(...this.withCites(view.shownKey, () => this.renderMarkdown(pane.doc, run.draft.text), this.shownFolder(view)));
+        const multi = !!(run.source && run.source.paperFiles && run.source.paperFiles.length);
+        view.draft.content.replaceChildren(...this.withCites(view.shownKey, () => this.renderMarkdown(pane.doc, run.draft.text), this.shownFolder(view), multi));
         if (atBottom) list.scrollTop = list.scrollHeight;
       } catch (e) {}
     }
@@ -662,7 +666,7 @@ Object.assign(ScholiumRunner, {
       title.textContent = ref.title || ref.key;
       chip.title = ref.title || ref.key;
       const drop = this.iconButton(doc, "close", this.text("paperRemove", ref.title || ref.key), () => {
-        pane.others = (pane.others || []).filter(r => r !== ref);
+        pane.others = (pane.others || []).filter(r => r.library !== ref.library || r.key !== ref.key);
         this.paintPapers(pane);
         const left = pane.paperDrops || [];
         try { (left[Math.min(i, left.length - 1)] || pane.input).focus(); } catch (e) {}

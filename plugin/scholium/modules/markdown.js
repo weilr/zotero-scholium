@@ -445,10 +445,11 @@ Object.assign(ScholiumRunner, {
 
   // fn with the paper's citations and figures, and `base`: the folder a relative image path in an answer starts from
   // (the conversation's own, where its agent ran)
-  withCites(key, fn, base = null) {
+  withCites(key, fn, base = null, multi = false) {
     const before = this.cites, beforeBase = this.imageBase;
     const c = key && this.citations.get(key);
-    this.cites = c ? { key, map: c.map, figures: c.figures || new Map() } : null;
+    // Sentence ids refer to the primary paper. Bare figure numbers do not identify a paper in a comparison.
+    this.cites = c ? { key, map: c.map, figures: multi ? null : c.figures } : null;
     this.imageBase = base;
     try { return fn(); } finally { this.cites = before; this.imageBase = beforeBase; }
   },

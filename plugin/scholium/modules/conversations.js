@@ -192,7 +192,7 @@ Object.assign(ScholiumRunner, {
     // turn, count once the message reached the agent
     let pending = null, result = null, question = false, opened = false, reached = false, runAt = 0, runMine = false, timed = false;
     let compacting = false;   // the run is a compaction: its result is no turn's
-    let papers = null;        // the other papers of a question about several, as its latest message named them
+    let papers = [];          // the other papers of a question about several, as its latest message named them
     // where each turn starts in the text; bare: where a run line without the user's words starts
     let at = 0, bare = null;
     // a turn knows each agent's point and session at its start, which a cut before it goes back to
@@ -256,9 +256,10 @@ Object.assign(ScholiumRunner, {
           reached = false;
         }
         bare = null;
-        if (turns.length) Object.assign(turns[turns.length - 1], { prompted: true, annotate: !!event.annotate });
-        if (event.quote && event.quote.text && turns.length) turns[turns.length - 1].quote = this.quoteOf(event.quote);
+        // An edit keeps this turn's selection, including an explicit empty list.
         if (Array.isArray(event.papers)) papers = event.papers.filter(r => r && typeof r.key === "string" && r.key);
+        if (turns.length) Object.assign(turns[turns.length - 1], { prompted: true, annotate: !!event.annotate, papers });
+        if (event.quote && event.quote.text && turns.length) turns[turns.length - 1].quote = this.quoteOf(event.quote);
         opened = false;
       } else if (event.type !== "scholium") {
         opened = false;
@@ -337,7 +338,7 @@ Object.assign(ScholiumRunner, {
                         context: a.context, lastAt: a.lastAt, lastEnd: a.lastEnd, stale: a.stale === Infinity ? null : a.stale,
                         cwd: (a.session && cwds[a.session]) || null });
     return { entries: entries.slice(-this.MAX_ENTRIES), turns, result, question, agents: { claude: out(agents.claude), codex: out(agents.codex) },
-             papers: papers || [], cwds };
+             papers, cwds };
   },
 
   // the error lines of the latest run, which a new session took over: they leave the entries

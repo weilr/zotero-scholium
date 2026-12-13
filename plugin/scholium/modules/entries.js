@@ -48,6 +48,7 @@ Object.assign(ScholiumRunner, {
     }
     if (event.type === "scholium" && event.subtype === "prompt") {
       out.push(Object.assign({ kind: "prompt", text: String(event.text || "") }, event.annotate ? { annotate: true, extra: String(event.extra || "") } : {},
+                             Array.isArray(event.papers) ? { multi: event.papers.length > 0 } : {},
                              event.quote && event.quote.text ? { quote: this.quoteOf(event.quote) } : {}));
     }
     if (event.type === "scholium" && event.subtype === "unfinished" && String(event.text || "").trim()) {
