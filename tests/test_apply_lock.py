@@ -119,6 +119,76 @@ def test_a_write_whose_lock_was_taken_over_leaves_the_new_one(tmp_path, monkeypa
     assert not path.exists()
 
 
+@pytest.mark.parametrize("stage", ["layout", "create", "record", "readback"])
+def test_takeover_stops_the_old_write_and_preserves_the_new_record(tmp_path, monkeypatch, capsys, stage):
+    from test_apply_safety import MemoryApi, run_main
+
+    path, record = tmp_path / ".apply.lock", tmp_path / "applied_keys.json"
+
+    def takeover():
+        path.write_text("other holder")
+        record.write_text('{"config":"other"}')
+
+    class Interrupted(MemoryApi):
+        def create(self, items):
+            result = super().create(items)
+            if stage == "create":
+                takeover()
+            return result
+
+        def children(self, key, item_type=None):
+            if stage == "readback" and self.created_keys:
+                takeover()
+            return super().children(key, item_type)
+
+    if stage == "layout":
+        build = cli.build
+
+        def paused(*args):
+            result = build(*args)
+            takeover()
+            return result
+        monkeypatch.setattr(cli, "build", paused)
+    elif stage == "record":
+        replace = os.replace
+
+        def busy(src, dst):
+            if str(dst) == str(record) and not record.exists():
+                takeover()
+                raise PermissionError("reader open")
+            replace(src, dst)
+        monkeypatch.setattr(cli.os, "replace", busy)
+    api = Interrupted()
+    code, report = run_main(tmp_path, monkeypatch, capsys, api, with_note=stage == "create")
+    assert code == 2 and report["applied"] == (False if stage == "layout" else "partial")
+    assert "lock" in report["apply_error"] and path.read_text() == "other holder"
+    assert api.created_keys == ([] if stage == "layout" else ["NEW1"])
+    assert json.loads(record.read_text()) == {"config": "other"}
+
+
+def test_takeover_during_one_api_batch_stops_the_next(tmp_path, monkeypatch, capsys):
+    from test_apply_safety import HIGHLIGHT, run_main
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    api = cli.LocalApi("SID")
+    api.key = "test-key"
+    monkeypatch.setattr(api, "item", lambda key: {"data": {"parentItem": "ITEM"}})
+    monkeypatch.setattr(api, "children", lambda *args: [])
+    monkeypatch.setattr(cli, "build", lambda *args: ([HIGHLIGHT] * 51, []))
+    batches = []
+
+    def exchange(method, path, body=None, headers=None, timeout=60):
+        assert method == "POST"
+        batches.append(len(body))
+        (tmp_path / ".apply.lock").write_text("other holder")
+        return 200, {}, json.dumps({"successful": {str(i): {"key": f"K{i}"} for i in range(len(body))}})
+
+    monkeypatch.setattr(cli, "http", exchange)
+    code, report = run_main(tmp_path, monkeypatch, capsys, api, args=("--ignore-existing", "--allow-warnings"))
+    assert batches == [50] and code == 2 and report["applied"] == "partial"
+    assert "lock" in report["apply_error"] and not (tmp_path / "applied_keys.json").exists()
+
+
 def test_the_release_tries_again_while_a_waiter_reads_the_lock(tmp_path, monkeypatch):
     """On Windows a waiter reading the lock (stale) holds it open for a moment, and the removal is refused then."""
     lock = cli.ApplyLock()

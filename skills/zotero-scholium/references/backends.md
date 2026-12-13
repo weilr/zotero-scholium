@@ -15,7 +15,7 @@ Do not write to `zotero.sqlite` directly (the database is locked while Zotero is
 `apply_error` names the cause:
 
 - `missed`, `style_warnings` or `layout_warnings` non-empty: correct the configuration and run again.
-- The annotations already on the attachment could not be read: run again once Zotero answers. Writing without them (`--ignore-existing`) can add a second copy of what the tool wrote before; with `cleanup: true`, `--apply` refuses `--ignore-existing`.
+- If the attachment's annotations cannot be read, retry when Zotero answers. `--ignore-existing` can produce duplicates. Cleaning up annotations or replacing a reading note requires a current listing, even for the JavaScript fallback.
 - Zotero 7–9 without the plugin: guide the installation, then run again.
 - An item in a group library: every channel writes into the library `group_id` names (the local API through `/api/groups/<id>`; a plugin before 0.2.2 writes My Library only and is not used for it). A group the user cannot edit refuses the write: tell the user.
 - No write channel: `backend_reason` says why each channel was unavailable (Zotero not running, a Zotero before 10, the plugin missing or its token not matching); fix the cause, or let the user run `create_annotations.js` (path in `fallback`).

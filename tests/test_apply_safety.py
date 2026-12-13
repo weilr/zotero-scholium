@@ -239,6 +239,97 @@ def test_main_does_not_report_failed_items_as_applied(tmp_path, monkeypatch, cap
     assert "fallback" not in report, "retrying the entire script can duplicate a partial write"
 
 
+def test_cleanup_never_uses_a_channel_that_was_offline_during_layout(tmp_path, monkeypatch, capsys):
+    api = MemoryApi([annotation("EDITED", [cli.TAG, "important"])])
+    picks = iter([("js", None, "offline"), ("api", api, "online")])
+    monkeypatch.setattr(cli, "pick_backend", lambda *args: next(picks))
+    code, report = run_main(tmp_path, monkeypatch, capsys, None, args=(), cleanup=True)
+    assert code == 2 and report["applied"] is False and "fallback" not in report
+    assert set(api.rows) == {"EDITED"} and not api.created_keys
+
+
+def test_the_write_does_not_switch_servers_after_reading_the_attachment(tmp_path, monkeypatch, capsys):
+    first, second = MemoryApi(), MemoryApi()
+    first.server_id, second.server_id = "first", "second"
+    picks = iter([("api", first, "first"), ("api", second, "second")])
+    monkeypatch.setattr(cli, "pick_backend", lambda *args: next(picks))
+    code, report = run_main(tmp_path, monkeypatch, capsys, None, args=(), cleanup=True)
+    assert code == 2 and report["applied"] is False and "changed" in report["apply_error"]
+    assert not first.created_keys and not second.created_keys
+
+
+def test_a_plugin_losing_update_support_does_not_fall_back_to_deleting_items(tmp_path, monkeypatch, capsys):
+    listing = {"ok": True, "backend": "plugin", "annotations": [], "notes": []}
+    monkeypatch.setattr(cli, "pick_backend", lambda *args: ("plugin", "T", "test plugin"))
+    monkeypatch.setattr(cli, "plugin_list", lambda cfg: (dict(listing, canUpdate=True), None))
+    monkeypatch.setattr(cli, "plugin_connect", lambda cfg: ("T", listing, "/scholium"))
+    monkeypatch.setattr(cli, "http", lambda *a, **k: pytest.fail("unexpected write"))
+    code, report = run_main(tmp_path, monkeypatch, capsys, None, args=(), cleanup=True)
+    assert code == 2 and report["applied"] is False and "plugin changed" in report["apply_error"]
+
+
+def test_replacing_a_note_requires_a_listing_even_without_cleanup(tmp_path, monkeypatch, capsys):
+    api = MemoryApi()
+    code, report = run_main(tmp_path, monkeypatch, capsys, api, with_note=True, note_replace=True)
+    assert code == 2 and report["applied"] is False and "note_replace" in report["apply_error"]
+    assert not api.created_keys
+
+
+@pytest.mark.parametrize("change", [{"version": 2}, {"tags": []}])
+def test_cleanup_rechecks_each_earlier_annotation_after_creation(tmp_path, monkeypatch, capsys, change):
+    class ConcurrentEdit(MemoryApi):
+        def create(self, items):
+            self.rows["OLD"]["data"].update(change)
+            return super().create(items)
+
+    row = annotation("OLD", [cli.TAG])
+    row["data"]["version"] = 1
+    api = ConcurrentEdit([row])
+    code, report = run_main(tmp_path, monkeypatch, capsys, api, args=("--accept", "cleanup_other"), cleanup=True)
+    assert code == 2 and report["applied"] == "partial" and "OLD" in report["result"]["removeError"]
+    assert set(api.rows) == {"OLD", "NEW1"}
+
+
+def test_delete_rechecks_the_item_before_retrying_a_library_conflict(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    api = cli.LocalApi("SID")
+    api.key = "test-key"
+    sent = []
+    row = annotation("OLD", [cli.TAG])
+    row["data"]["version"] = 1
+
+    def exchange(method, path, body=None, headers=None, timeout=60):
+        if method == "GET" and path.endswith("items/ATT"):
+            return 200, {}, json.dumps({"data": {"parentItem": "ITEM"}})
+        if method == "GET" and "children" in path:
+            return 200, {}, json.dumps([row])
+        if method == "GET":
+            return 200, {"Last-Modified-Version": str(7 + len(sent))}, "[]"
+        assert method == "DELETE"
+        sent.append(headers["If-Unmodified-Since-Version"])
+        row["data"]["version"] += 1
+        return 412, {}, "version conflict"
+
+    monkeypatch.setattr(cli, "http", exchange)
+    res = cli.api_apply(config(cleanup=True), [], api)
+    assert sent == ["7"] and "OLD" in res["removeError"]
+
+
+def test_concurrent_edit_in_a_later_delete_batch_keeps_the_item_and_reports_the_first_batch(tmp_path, monkeypatch, capsys):
+    class ConcurrentEdit(MemoryApi):
+        def delete(self, keys):
+            self.rows["OLD50"]["data"]["version"] += 1
+            return super().delete(keys)
+
+    api = ConcurrentEdit([annotation(f"OLD{i}", [cli.TAG]) for i in range(51)])
+    api.rows["OLD50"]["data"]["version"] = 1
+    code, report = run_main(tmp_path, monkeypatch, capsys, api, args=("--accept", "cleanup_other"), cleanup=True)
+    assert code == 2 and report["applied"] == "partial" and report["result"]["removed"] == 50
+    assert set(api.rows) == {"OLD50", "NEW1"}
+    assert len(json.loads((tmp_path / "applied_keys.json").read_text())["replacedKeys"]) == 50
+
+
 def test_main_leaves_no_new_note_when_the_annotations_are_refused(tmp_path, monkeypatch, capsys):
     api = MemoryApi(fail_type="annotation")
     code, report = run_main(tmp_path, monkeypatch, capsys, api, with_note=True)

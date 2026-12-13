@@ -78,7 +78,7 @@ when the footer leaves no room. A box for which neither direction has space, or 
 than a box, takes the other margin of a one-column page (`side: auto`), and without room there either
 becomes a sticky note beside the first line of its paragraph (`as_notes`); a sticky note without room
 keeps its requested position and is reported in `layout_warnings`. `--ignore-existing` skips reading the existing
-annotations (`--apply` refuses it with `cleanup: true`); figures are always considered.
+annotations. Cleanup and note replacement require a current listing. Figures are always considered.
 
 A summary may also be placed as a band across the text column at the top or bottom of a page (`place`),
 at an explicit rectangle (`rect`), on a forced side (`side`), or as a sticky note (`kind`). Bands treat

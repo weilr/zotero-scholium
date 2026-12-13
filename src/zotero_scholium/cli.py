@@ -2746,20 +2746,23 @@ def no_text_layer(pages, scanned):
     sys.exit(NO_TEXT_EXIT)
 
 
-def _replace_file(path, write):
+def _replace_file(path, write, check=None):
     """Writes a file through a temporary one beside it, moved in place, so that a reader at the same time (another run of
     the paper) reads the old file or the new one, whole. `write` gets the open temporary file."""
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         with open(tmp, "w", encoding="utf8") as f:
             write(f)
-        for _ in range(50):   # on Windows a reader that has the file open refuses the move for a moment
+        for attempt in range(51):   # on Windows a reader that has the file open refuses the move for a moment
+            if check:
+                check()
             try:
                 os.replace(tmp, path)
                 return
             except PermissionError:
+                if attempt == 50:
+                    raise
                 time.sleep(0.1)
-        os.replace(tmp, path)
     finally:   # nothing of a write that failed is left beside the file
         if os.path.exists(tmp):
             try:
@@ -2901,6 +2904,7 @@ def _read_failure(status, text, lib=USER_LIBRARY):
 class LocalApi:
     def __init__(self, server_id, lib=USER_LIBRARY):
         self.server_id = server_id
+        self.lock = None
         self.lib = lib   # the library's path: My Library, or a group's (library_path)
         base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
         self.key_file = os.path.join(base, "zotero-scholium", "local-api-keys.json")
@@ -2932,7 +2936,7 @@ class LocalApi:
     WRITE_TIMEOUT = 600
     WRITE_ATTEMPTS = 4
 
-    def write(self, method, path, body=None, extra=None):
+    def write(self, method, path, body=None, extra=None, check=None):
         """Write request with automatic (re)authorization on 401 and retries.
 
         Zotero serialises every write behind one library-wide version counter, so a
@@ -2953,7 +2957,13 @@ class LocalApi:
             hdr.update(extra or {})
             if attempt and "If-Unmodified-Since-Version" in hdr:
                 hdr["If-Unmodified-Since-Version"] = self.library_version()
+            if check:
+                check()   # after reading the library version, including on every retry
+            if self.lock:
+                self.lock.check()
             s, h, t = http(method, path, body, hdr, timeout=self.WRITE_TIMEOUT)
+            if self.lock and 200 <= s < 300:
+                self.lock.wrote = True
             if s == 401 and not auth_retried:
                 auth_retried = True
                 self.key = None
@@ -2968,7 +2978,9 @@ class LocalApi:
 
     def library_version(self):
         s, h, _ = http("GET", self.lib + "/items?limit=1")
-        return h.get("Last-Modified-Version", "0")
+        if s != 200 or not h.get("Last-Modified-Version"):
+            raise RuntimeError(f"failed to read the library version (HTTP {s})")
+        return h["Last-Modified-Version"]
 
     def children(self, key, item_type=None):
         q = f"?itemType={item_type}" if item_type else ""
@@ -3001,10 +3013,12 @@ class LocalApi:
             failed += list(d.get("failed", {}).values())
         return created, failed
 
-    def delete(self, keys):
+    def delete(self, keys, check=None):
         for i in range(0, len(keys), 50):
-            s, h, t = self.write("DELETE", self.lib + "/items?itemKey=" + ",".join(keys[i:i + 50]),
-                                 None, {"If-Unmodified-Since-Version": self.library_version()})
+            batch = keys[i:i + 50]
+            s, h, t = self.write("DELETE", self.lib + "/items?itemKey=" + ",".join(batch),
+                                 None, {"If-Unmodified-Since-Version": self.library_version()},
+                                 check=(lambda: check(batch)) if check else None)
             if s not in (204, 200):
                 raise RuntimeError(f"delete failed (HTTP {s}): {t[:300]}")
         return len(keys)
@@ -3101,10 +3115,14 @@ def api_items(cfg, out):
 def api_apply(cfg, out, api, plan=None):
     # An item_key that is not the attachment's parent is refused before anything is written, as the plugin refuses it.
     item_key, att_key = cfg.get("item_key"), cfg["attachment_key"]
+    lock = cfg.get("_apply_lock")
+    if isinstance(api, LocalApi):
+        api.lock = lock
     if item_key and item_key != att_key and api.item(att_key)["data"].get("parentItem") != item_key:
         raise RuntimeError(f"item {item_key} is not the parent of attachment {att_key}; set item_key to the attachment's parent key from status")
     # Capture old owned keys before creating anything; matching text is not ownership.
     rows = api.children(cfg["attachment_key"], "annotation") if cfg.get("cleanup", False) else []
+    version = {r["key"]: r["data"].get("version", r.get("version", 0)) for r in rows}
     to_delete, kept = [], 0
     for r in rows:
         tags = {t["tag"] for t in r["data"].get("tags", [])}
@@ -3120,7 +3138,6 @@ def api_apply(cfg, out, api, plan=None):
         planned = [u["key"] for u in plan["update"]] + [k["key"] for k in plan["keep"]] + plan["remove"]
         if cfg.get("cleanup", False) and sorted(planned) != sorted(to_delete):
             raise RuntimeError("the tool's annotations on the attachment changed since they were read; run again")
-        version = {r["key"]: r["data"].get("version", r.get("version", 0)) for r in rows}
         # each one it changes or removes as the listing saw it: one changed since (while the run read the PDF) is not
         # overwritten or deleted
         for k, seen in (plan.get("seen") or {}).items():
@@ -3172,7 +3189,11 @@ def api_apply(cfg, out, api, plan=None):
                 note = {"itemType": "note", "parentItem": cfg["item_key"], "note": html, "tags": [{"tag": TAG}]}
     # (2) annotations
     items = api_items(cfg, out)
+    if lock:
+        lock.check()
     created_keys, failed = api.create(items)
+    if lock:
+        lock.check(created_keys)
     result["createdKeys"] = created_keys
     if failed or len(set(created_keys)) != len(items):
         result["failed"] = failed or [{"message": "annotation creation returned fewer unique keys than requested"}]
@@ -3185,6 +3206,8 @@ def api_apply(cfg, out, api, plan=None):
     # (3) the note; when it is not written, the new annotations are removed again, so that a failed write leaves nothing
     if note:
         keys, failed = api.create([note])
+        if lock:
+            lock.check(keys)
         result["noteKeys"] = keys
         result["noteCreated"] = not failed and len(keys) == 1
         if not result["noteCreated"]:
@@ -3217,9 +3240,29 @@ def api_apply(cfg, out, api, plan=None):
         if failed:   # what is left of the earlier set stays; a run again takes it from there
             result["ok"] = True
             return result
+    def check_removal(batch):
+        # The earlier read predates the creates and updates, which can take minutes. Check each batch once more
+        # under the DELETE's library version, so a concurrent edit either shows up here or causes a 412.
+        current = {r["key"]: r["data"].get("version", r.get("version", 0)) for r in api.children(att_key, "annotation") if _own(r)}
+        for key in batch:
+            if key not in current or current[key] != version[key]:
+                raise RuntimeError(f"annotation {key} changed before deletion; run again")
+        if lock:
+            lock.check()
+
     # Do not remove earlier work if either creation call failed.
     try:   # the new items are written; a failure here leaves earlier ones in place
-        result["removed"] = api.delete(to_delete) if to_delete else 0
+        for i in range(0, len(to_delete), 50):
+            batch = to_delete[i:i + 50]
+            if isinstance(api, LocalApi):
+                result["removed"] += api.delete(batch, check=check_removal)
+            else:
+                check_removal(batch)
+                result["removed"] += api.delete(batch)
+            if lock:
+                lock.check(result["removed"])
+        if lock and victims:
+            lock.check(result.get("updatedKeys") or result.get("noteUpdated"))
         result["notesTrashed"] = api.trash(victims) if victims else 0
     except Exception as e:
         result["removeError"] = str(e)
@@ -3389,8 +3432,10 @@ def plugin_apply(cfg, out, plan=None):
         return None, lst
     if not lst.get("ok"):   # nothing is written where the attachment could not be read
         return None, lst.get("error")
-    # a rewrite in place needs a plugin that updates (its listing says canUpdate); an older one deletes and creates
-    plan = plan if plan is not None and lst.get("canUpdate") else None
+    if "_plugin_token" in cfg and (token != cfg["_plugin_token"] or (plan is not None and not lst.get("canUpdate"))):
+        return None, "the plugin changed since the attachment was read; run again"
+    if not lst.get("canUpdate"):
+        plan = None
     target = plan["note"]["update"] if plan and plan.get("note") else None
     expect = plan["note"].get("expect") if target else None
     html = read_text(cfg["note_html"]) if cfg.get("note_html") else None
@@ -3411,6 +3456,8 @@ def plugin_apply(cfg, out, plan=None):
         payload.update(rewrite=True, annotations=[out[i] for i in plan["create"]], keep=[k["key"] for k in plan["keep"]],
                        updates=[dict({"key": u["key"]}, **u["fields"]) for u in plan["update"]], remove=list(plan["remove"]),
                        expect={k: s["modified"] for k, s in (plan.get("seen") or {}).items() if s.get("modified")})
+    if cfg.get("_apply_lock"):
+        cfg["_apply_lock"].check()
     s, h, t = http("POST", base + "/apply", payload, {"X-Annotate-Token": token}, timeout=LocalApi.WRITE_TIMEOUT)
     res = json.loads(t) if s == 200 else {}
     if not res.get("ok"):
@@ -4360,6 +4407,7 @@ class ApplyLock:
         self.path = None
         self.token = None
         self.beating = self.beater = None
+        self.wrote = False
 
     def take(self, out_dir, wait=None):
         path = os.path.join(out_dir, ".apply.lock")
@@ -4434,6 +4482,18 @@ class ApplyLock:
         except (OSError, TypeError):
             return False
 
+    def check(self, wrote=False):
+        """Stop without touching the next holder's files, even inside a batch retry."""
+        if wrote:
+            self.wrote = True
+        if not self.holds():
+            print(json.dumps({"applied": "partial" if self.wrote else False,
+                              "apply_error": "lost the write lock; inspect --list before retrying"}))
+            sys.exit(2)
+
+    def record(self, path, data):
+        _replace_file(path, lambda f: json.dump(data, f, indent=1), check=self.check)
+
     def beat(self):
         """Touches the lock every BEAT seconds while this write holds it."""
         import threading
@@ -4504,7 +4564,7 @@ def _main(argv, lock):
                     help="apply despite style warnings of these kinds (e.g. user_overlap) and, with \"layout\", despite layout warnings")
     ap.add_argument("--ignore-existing", action="store_true",
                     help="do not read the attachment's existing annotations before laying out margin notes (they may then be "
-                         "overlapped); --apply refuses it with cleanup: true")
+                         "overlapped); --apply refuses it when cleaning up annotations or replacing a note")
     ap.add_argument("--verbose", action="store_true",
                     help="print the full report: also empty fields, the PDF's hashes, the generated file and the write's details")
     ap.add_argument("--version", action="version", version=f"scholium {__version__}")
@@ -4541,9 +4601,15 @@ def _main(argv, lock):
 
     if args.apply:   # from the read of what is on the attachment to the record of what the write left
         lock.take(cfg["out_dir"])
+
+    def connection(name, handle):
+        return name, getattr(handle, "server_id", None) if name == "api" else handle
+
+    replacing = cfg.get("cleanup") or (cfg.get("note_replace") and cfg.get("note_html"))
     obstacles, existing_info, listing, unread = {}, "not consulted (--ignore-existing)", None, None
     if not args.ignore_existing:
         name, handle, why = pick_backend(args.backend if args.backend != "js" else "auto", cfg)
+        source = connection(name, handle)
         try:
             if name == "api":
                 listing = api_list(cfg, handle)
@@ -4558,10 +4624,12 @@ def _main(argv, lock):
                              "avoided_rects": sum(len(v) for v in obstacles.values())}
         else:
             existing_info = f"unavailable ({why}); existing annotations were not taken into account"
-            if name in ("api", "plugin"):   # a write channel that cannot list: --apply could write a second copy
-                unread = why
+            if name in ("api", "plugin") or replacing:
+                unread = why or "no listing available"
     pdf_before = _sha256(cfg["pdf"])
     out, missed = build(cfg, obstacles)
+    if args.apply:
+        lock.check()
     json.dump(out, open(os.path.join(cfg["out_dir"], "annotations.json"), "w", encoding="utf8"), ensure_ascii=False, indent=1)
     by_type = collections.Counter(a["type"] for a in out)
     note_html = read_text(cfg["note_html"]) if cfg.get("note_html") else None
@@ -4570,8 +4638,10 @@ def _main(argv, lock):
     last = _last_write(cfg)
     rewritable = bool(listing) and (listing.get("backend") != "plugin" or listing.get("canUpdate") or args.backend == "js")
     plan = rewrite_plan(out, cfg, listing, last, note_html) if rewritable and (cfg.get("cleanup") or cfg.get("note_replace")) else None
-    js_path = os.path.join(cfg["out_dir"], "create_annotations.js")
-    open(js_path, "w", encoding="utf8").write(render_js(cfg, out, plan))
+    js_path = None
+    if listing or not replacing:   # a manual fallback must not remove items that were never checked
+        js_path = os.path.join(cfg["out_dir"], "create_annotations.js")
+        open(js_path, "w", encoding="utf8").write(render_js(cfg, out, plan))
     report = {"highlights": by_type.get("highlight", 0), "underlines": by_type.get("underline", 0),
               "margin_texts": by_type.get("text", 0), "sticky_notes": by_type.get("note", 0), "regions": by_type.get("image", 0),
               "colors": dict(collections.Counter(a["color"] for a in out if a["type"] in ("highlight", "underline"))),
@@ -4605,13 +4675,16 @@ def _main(argv, lock):
             blockers.append(refusal(kind, keys))
         if report["layout_warnings"] and not args.allow_warnings and "layout" not in accepted:
             blockers.append("layout warnings are reported; move, shorten or drop those notes, or pass --accept layout")
-        if args.ignore_existing and cfg.get("cleanup"):
-            blockers.append("--ignore-existing cannot be combined with cleanup: true; run without --ignore-existing")
+        if args.ignore_existing and replacing:
+            option = "cleanup" if cfg.get("cleanup") else "note_replace"
+            blockers.append(f"--ignore-existing cannot be combined with {option}: true; run without --ignore-existing")
         if unread == PLUGIN_MY_LIBRARY_ONLY:   # the plugin cannot write to this library either
             blockers.append(unread)
         elif unread:
+            if name == "js":
+                report.update(backend=name, backend_reason=why)
             blockers.append(f"the annotations already on the attachment could not be read ({unread}); run again when Zotero "
-                            "answers" + ("" if cfg.get("cleanup") else ", or pass --ignore-existing"))
+                            "answers" + ("" if replacing else ", or pass --ignore-existing"))
         if blockers:
             report["applied"] = False
             report["apply_error"] = "; ".join(blockers)
@@ -4620,12 +4693,16 @@ def _main(argv, lock):
             report["backend"] = name; report["backend_reason"] = why
             res, err = None, why
             try:
+                lock.check()
+                if name in ("api", "plugin") and not args.ignore_existing and source != connection(name, handle):
+                    raise RuntimeError("the Zotero connection changed since the attachment was read; run again")
                 if name == "api":
-                    res = api_apply(cfg, out, handle, plan)
+                    res = api_apply(dict(cfg, _apply_lock=lock), out, handle, plan)
                 elif name == "plugin":
-                    res, err = plugin_apply(cfg, out, plan)
+                    res, err = plugin_apply(dict(cfg, _apply_lock=lock, _plugin_token=handle), out, plan)
             except Exception as e:
                 res, err = None, str(e)
+            lock.check(res and any(res.get(k) for k in ("createdKeys", "updatedKeys", "noteKeys", "removed", "notesTrashed")))
             report["applied"] = False
             keys_path = os.path.join(cfg["out_dir"], "applied_keys.json")
             written = None   # the keys the write left, for the record of applied_keys.json
@@ -4637,16 +4714,18 @@ def _main(argv, lock):
                 # read-back gives them. A write that wrote nothing leaves the record as it was
                 tried = plan is not None and bool(plan["update"]) and "updatedKeys" in res   # changes the answer may not confirm
                 if res.get("ok") and (created or updated or unchanged or res.get("noteKeys") or res.get("removed") or tried):
+                    if name == "api" and plan and (res.get("removeError") or res.get("updateError")):
+                        plan = dict(plan, remove=plan["remove"][:res["removed"]])   # only the batches that landed
                     written = {"config": os.path.abspath(args.config), "printVersion": PRINT_VERSION,
                                "createdKeys": created, "updatedKeys": updated, "keptKeys": unchanged,
                                "replacedKeys": list(plan["remove"]) if plan and "updatedKeys" in res else [a["key"] for a in own_now] if cfg.get("cleanup") else [],
                                "noteKeys": res.get("noteKeys", [])}
                     _plan_prints(written, last, plan, listing, name)
-                    json.dump(written, open(keys_path, "w", encoding="utf8"), indent=1)
+                    lock.record(keys_path, written)
                 elif created:   # part of a failed write: the keys it created, the rest of the record as it was
                     same = last.get("config") == os.path.abspath(args.config)
-                    json.dump(dict(last if same else {}, config=os.path.abspath(args.config),
-                                   createdKeys=(last.get("createdKeys", []) if same else []) + created), open(keys_path, "w", encoding="utf8"), indent=1)
+                    lock.record(keys_path, dict(last if same else {}, config=os.path.abspath(args.config),
+                                                createdKeys=(last.get("createdKeys", []) if same else []) + created))
                 if created or updated or unchanged or res.get("noteKeys"):   # the report keeps counts
                     report["result"] = dict({k: v for k, v in res.items() if k not in ("createdKeys", "noteKeys", "updatedKeys", "keptKeys")},
                                             keys=keys_path)
@@ -4660,7 +4739,7 @@ def _main(argv, lock):
                     report["now_in_zotero"] = {"annotations": len(lst["annotations"]), "notes": [n["title"][:70] for n in lst["notes"]]}
                     if written is not None:
                         _record_prints(written, lst, last, note_html, plan, listing, name)
-                        json.dump(written, open(keys_path, "w", encoding="utf8"), indent=1)
+                        lock.record(keys_path, written)
                         if "rewrite" in report:   # the changes in place as read back
                             report["rewrite"]["updated"] = len(written["updatedKeys"])
                     if "createdKeys" in res:   # the local API and plugins from 0.1.9 on return the new keys
