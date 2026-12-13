@@ -334,6 +334,19 @@ def test_the_listing_names_the_tools_annotations_the_user_changed(paper, monkeyp
         assert sorted(listing["changed_by_user"], key=lambda c: c["key"]) == expect, args
 
 
+def test_list_checks_the_record_once(paper, monkeypatch, capsys):
+    api = written_twice(paper, monkeypatch, capsys)
+    check, calls = cli.changed_by_user, []
+
+    def count(listing, last):
+        calls.append(1)
+        return check(listing, last)
+
+    monkeypatch.setattr(cli, "changed_by_user", count)
+    run(paper, monkeypatch, capsys, {"highlights": FIXED}, "--list", api=api)
+    assert len(calls) == 1
+
+
 @node
 def test_plugin_lists_the_entire_text_and_comment_of_its_own_annotations():
     long = "x" * 1999 + "📖 after the old cut"

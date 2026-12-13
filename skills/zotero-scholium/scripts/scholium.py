@@ -2091,20 +2091,24 @@ def written_fields(a, label=None):
 
 
 def _written(last):
-    """The record's written_fields by key; {} for a record of another form."""
-    if (last or {}).get("printVersion") != PRINT_VERSION:
-        return {}
-    return {k: v for k, v in ((last or {}).get("written") or {}).items() if isinstance(v, dict)}
+    """The record's index by key, shared for lookups. Copy it before making changes."""
+    entries = last.get("written") if last and last.get("printVersion") == PRINT_VERSION else None
+    return entries if isinstance(entries, dict) else {}
+
+
+def _written_entry(last, key):
+    entry = _written(last).get(key)
+    return entry if isinstance(entry, dict) else None
 
 
 def _tool_label(key, last):
     """The page label the tool wrote on an annotation, as the output folder's last record keeps it; None without one."""
-    return (_written(last).get(key) or {}).get("pageLabel")
+    return (_written_entry(last, key) or {}).get("pageLabel")
 
 
 def _tool_tags(key, last):
     """The tags besides its own that the tool wrote on an annotation, as the output folder's last record keeps them."""
-    return list((_written(last).get(key) or {}).get("tags") or [])
+    return list((_written_entry(last, key) or {}).get("tags") or [])
 
 
 def _tags_after(had, fields):
@@ -2125,7 +2129,7 @@ def _user_changes(old, last):
     of written_fields that differ from the output folder's last record of it, and "tags" for tags of the user's (any but
     the tool's, which writes no other); {} for none. Without a record of it (none, one of another form, or one written
     elsewhere) its dates say whether it changed, not how: "other" stands for that."""
-    then = _written(last).get(old.get("key"))
+    then = _written_entry(last, old.get("key"))
     if then is not None:
         changes = {f: (then.get(f), v) for f, v in written_fields(old).items() if then.get(f) != v}
     else:
@@ -4218,7 +4222,7 @@ def _plan_prints(written, last, plan, listing, channel):
     """The fields a record holds until the read-back gives them (written_fields): the earlier record's, those of the
     annotations kept as the plan saw them, and those of the changed ones as the changes leave them."""
     old = {o["key"]: o for o in (listing or {}).get("annotations", [])}
-    prints = _written(last)
+    prints = dict(_written(last))
     for k in (plan or {}).get("remove", []):
         prints.pop(k, None)
     for k in written["keptKeys"]:
@@ -4628,8 +4632,13 @@ def _main(argv, lock):
         except Exception as e:
             res, err = None, str(e)
         if res:   # with the tool's annotations the user changed, which a request may name by a tag of theirs
-            changed = changed_by_user(res, _last_write(cfg))
-            res = dict(res, **({"changed_by_user": changed} if changed else {})) if args.full else compact_listing(res, _last_write(cfg))
+            last = _last_write(cfg)
+            if args.full:
+                changed = changed_by_user(res, last)
+                if changed:
+                    res = dict(res, changed_by_user=changed)
+            else:
+                res = compact_listing(res, last)
         print(json.dumps(res if res else {"error": err}, ensure_ascii=False, indent=1))
         sys.exit(0 if res else 1)
 
