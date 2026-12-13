@@ -68,6 +68,16 @@ def test_extraction_stores_the_pdf_fingerprint(tmp_path):
     assert data["pdf_sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
 
 
+def test_text_fingerprint_only_for_a_whole_paper(tmp_path):
+    pdf, cache, text = tmp_path / "p.pdf", tmp_path / "s.json", tmp_path / "s.txt"
+    make_pdf(pdf, ["The method improves the result."])
+    args = ["--pdf", str(pdf), "--sentences", str(cache), "--out", str(text)]
+    cli.extract_main(args)
+    assert json.loads(cache.read_text(encoding="utf8"))["text_sha256"] == hashlib.sha256(text.read_bytes()).hexdigest()
+    cli.extract_main(args + ["--pages", "1"])
+    assert not json.loads(cache.read_text(encoding="utf8")).get("text_sha256")
+
+
 @pytest.mark.parametrize("invalid_cache", ["changed_pdf", "legacy_cache"])
 def test_invalid_cache_blocks_ids_before_matching_or_applying(tmp_path, capsys, invalid_cache):
     pdf, cache = tmp_path / "paper.pdf", tmp_path / "sentences.json"

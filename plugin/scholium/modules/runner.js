@@ -128,8 +128,7 @@ var ScholiumRunner = {
   migrateDone: null,        // ends that wait
   maxRunsObserver: null,    // of the settings' runs at once
   paneID: null,
-  citations: new Map(),     // attachment key -> { at, size, map } the paper's numbered sentences, as sentences.json has them;
-                            // the 20 papers shown last
+  citations: new Map(),     // attachment key -> the last 20 papers' verified sentence and figure indexes
   codexMcp: null,           // the names of the user's MCP servers to switch off in a Codex thread (codexServerNames)
   codexListed: false,       // whether Codex listed them in this session, or the list after a run was tried
   codexRefresh: null,       // the Codex server listing them after a run

@@ -129,10 +129,10 @@ the Python found there. Before a new annotation's agent starts, the plugin runs 
 with that command, the agent's environment and the skill's script the agent finds (the section's live line says "Reading
 the PDF…", and ■ stops them); the prompt then gives their results, and a scanned PDF ends the run there with its card.
 When either fails or does not end in 60 s (`extract`: 180 s), no skill is found, or Codex uses another copy of the skill
-than the one they ran, the agent runs them. Before the agent of a conversation's first question starts, the plugin runs
-`extract` the same way for each of the question's papers whose output directory has no `sentences.txt` yet, the paper shown
-first, one after the other and within 180 s in all; the prompt says which `sentences.txt` are written, and which paper is
-a scan without a text layer (the agent then answers from its record and notes). `status` is left to the agent.
+than the one they ran, the agent runs them. For a question, the plugin checks the PDF and the full text against
+the SHA-256 hashes in `sentences.json`. It extracts missing text for a new session and refreshes stale text for
+both new questions and follow-ups. Extraction starts with the paper shown and has a total budget of 180 seconds.
+The prompt identifies scans so the agent can answer from the record and notes. The agent runs `status` as needed.
 A question is told to read the paper with the skill's `status` and `extract` and to write to Zotero only when it asks for that. A session
 that has not seen the paper's annotations of the tool is told how many there are and, when the plugin saw them
 written, the configuration that wrote them, the agent and the time (kept in `<out dir>/applied.json`: a write whose output says it was applied, also "partial", is kept whatever the exit

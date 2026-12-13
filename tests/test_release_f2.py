@@ -277,9 +277,10 @@ const L = o => JSON.stringify(o) + '\n';
   {
     const keys = Array.from({ length: 25 }, (_, i) => 'K' + String(i).padStart(3, '0'));
     const logs = {};
-    for (const k of keys) logs[`/data/scholium/papers/${k}/sentences.json`] = JSON.stringify({ sentences: [{ id: 1, page: 1, text: 'x' }] });
+    for (const k of keys) logs[`/data/scholium/papers/${k}/sentences.json`] = sentenceCache({ sentences: [{ id: 1, page: 1, text: 'x' }] });
     const h = harness({ logs });
     h.runner.start('x');
+    h.runner.attOf = () => h.att1;
     for (const k of keys.slice(0, 20)) await h.runner.loadCitations(k);
     await h.runner.loadCitations(keys[0]);   // shown again
     for (const k of keys.slice(20)) await h.runner.loadCitations(k);

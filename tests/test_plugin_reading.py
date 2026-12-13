@@ -356,7 +356,7 @@ SCENARIOS = r"""
   // and the sentence; an id it does not have stays text
   {
     const SPATH = '/data/scholium/papers/ATT1/sentences.json';
-    const sentences = JSON.stringify({ pdf: 'x.pdf', sentences: [{ id: 12, page: 4, para: 3, text: 'We propose a kernel that is invariant to rotations.',
+    const sentences = sentenceCache({ pdf: 'x.pdf', sentences: [{ id: 12, page: 4, para: 3, text: 'We propose a kernel that is invariant to rotations.',
                                                                   rects: [[72, 600, 300, 612]] }] });
     const reply = [ev({ type: 'system', subtype: 'init', apiKeySource: 'none', model: 'claude-opus-5-5', session_id: 'S1' }),
                    said('核在旋转下不变 [#12]，见附录 [#999]。'),
@@ -395,13 +395,13 @@ SCENARIOS = r"""
     const r0 = reads();
     await h.runner.showConversation(pane); await settle(20);
     const r1 = reads();
-    h.log.writes[SPATH] = JSON.stringify({ sentences: [{ id: 12, page: 5, para: 3, text: 'Changed.' }] });
+    h.log.writes[SPATH] = sentenceCache({ sentences: [{ id: 12, page: 5, para: 3, text: 'Changed.' }] });
     h.log.mtimes[SPATH] = h.log.clock + 1000;
     await h.runner.showConversation(pane); await settle(20);
     facts.cites.reads = [r0 > 0, r1 - r0, reads() - r1];
     facts.cites.again = chipOf(lastAnswer()).textContent;
     // the same time and another size is a changed file as well
-    h.log.writes[SPATH] = JSON.stringify({ sentences: [{ id: 12, page: 6, para: 3, text: 'Changed again, and longer.' }] });
+    h.log.writes[SPATH] = sentenceCache({ sentences: [{ id: 12, page: 6, para: 3, text: 'Changed again, and longer.' }] });
     await h.runner.showConversation(pane); await settle(20);
     facts.cites.bySize = chipOf(lastAnswer()).textContent;
     // a chip hovered while another layer is open leaves that layer alone
@@ -414,7 +414,7 @@ SCENARIOS = r"""
   {
     const DIR = '/data/scholium/papers/ATT1/conversations/';
     const SESSION = 'annotate-claude-20261030-101010';
-    const sentences = JSON.stringify({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] });
+    const sentences = sentenceCache({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] });
     const h = harness({ logs: {
       '/data/scholium/papers/ATT1/sentences.json': sentences,
       [DIR + SESSION + '.jsonl']: ev({ type: 'scholium', subtype: 'run', agent: 'claude', user: '问', at: Date.now() - 60000 })
@@ -440,17 +440,17 @@ SCENARIOS = r"""
     const p = await h.pane(h.item1);
     await settle(40);
     const pane = p.pane();
-    h.log.writes['/data/scholium/papers/ATT1/sentences.json'] = JSON.stringify({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] });
+    h.log.writes['/data/scholium/papers/ATT1/sentences.json'] = sentenceCache({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] });
     pane.input.type('q'); pane.send.click(); await settle(200);
     const all = n => [n, ...(n.children || []).flatMap(all)];
     facts.citeLive = [pane.live, all(pane.list).filter(n => n.className === 'scholium-cite').map(n => n.textContent)];
     // a live view shown anew while the sentences changed: drawn at once, then again with the new sentences
-    h.log.writes['/data/scholium/papers/ATT1/sentences.json'] = JSON.stringify({ sentences: [{ id: 12, page: 7, para: 3, text: 'S2 is longer.' }] });
+    h.log.writes['/data/scholium/papers/ATT1/sentences.json'] = sentenceCache({ sentences: [{ id: 12, page: 7, para: 3, text: 'S2 is longer.' }] });
     h.runner.showLive(pane, h.runner.job); await settle(30);
     facts.citeLive.push(all(pane.list).filter(n => n.className === 'scholium-cite').map(n => n.textContent));
     // the draft being written stays in the last run through that redraw, and keeps growing
     h.runner.growDraft(h.runner.job, '草稿', 0); h.runner.paintDraft(h.runner.job);
-    h.log.writes['/data/scholium/papers/ATT1/sentences.json'] = JSON.stringify({ sentences: [{ id: 12, page: 8, para: 3, text: 'S3 is longer still.' }] });
+    h.log.writes['/data/scholium/papers/ATT1/sentences.json'] = sentenceCache({ sentences: [{ id: 12, page: 8, para: 3, text: 'S3 is longer still.' }] });
     h.runner.showLive(pane, h.runner.job); await settle(30);
     const text = n => (n.children || []).map(text).join('') + (n.children && n.children.length ? '' : n.textContent || '');
     const atOnce = text(pane.list.children.at(-1)).includes('草稿');   // before anything paints it again
@@ -462,7 +462,7 @@ SCENARIOS = r"""
   // all; the chips keep the brackets and the punctuation around them on their line
   {
     const SPATH = '/data/scholium/papers/ATT1/sentences.json';
-    const sentences = JSON.stringify({ sentences: [
+    const sentences = sentenceCache({ sentences: [
       { id: 12, page: 4, text: 'First sentence.', rects: [[72, 600, 300, 612]] },
       { id: 13, page: 4, text: 'Second sentence.', rects: [[72, 588, 210, 600]] },
       { id: 20, page: 5, text: 'Third sentence.', rects: [[72, 500, 200, 512]] }] });
@@ -506,7 +506,7 @@ SCENARIOS = r"""
     await h.runner.showAnnotation(pane); await settle(10);
     const reads = () => h.log.reads.filter(r => r === SPATH).length;
     const first = reads();
-    h.log.writes[SPATH] = JSON.stringify({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] });
+    h.log.writes[SPATH] = sentenceCache({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] });
     h.log.mtimes[SPATH] = h.log.clock + 5000;
     await h.runner.showAnnotation(pane); await settle(10);
     const all = n => [n, ...(n.children || []).flatMap(all)];
@@ -519,7 +519,7 @@ SCENARIOS = r"""
     const SPATH = '/data/scholium/papers/ATT1/sentences.json';
     const unreadable = [SPATH];
     const h = harness({ unreadable, logs: {
-      [SPATH]: JSON.stringify({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] }),
+      [SPATH]: sentenceCache({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] }),
       [DIR + SESSION + '.jsonl']: ev({ type: 'scholium', subtype: 'run', agent: 'claude', user: '问', at: Date.now() - 60000 })
         + ev({ type: 'scholium', subtype: 'prompt', text: '问', question: true })
         + ev({ type: 'system', subtype: 'init', apiKeySource: 'none', model: 'claude-opus-5-5', session_id: 'A0' }) + said('见 [#12]')
@@ -553,7 +553,7 @@ SCENARIOS = r"""
   }
   // an answer drawn live gets its chips once the sentences are read; citations beside link-like brackets are chips, and none sits in a link
   {
-    const sentences = JSON.stringify({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] });
+    const sentences = sentenceCache({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] });
     const reply = [ev({ type: 'system', subtype: 'init', apiKeySource: 'none', model: 'claude-opus-5-5', session_id: 'S1' }),
                    said('见 [链接 [#12]](https://x.org) 与 [#12]'),
                    ev({ type: 'result', subtype: 'success', is_error: false, result: '…', session_id: 'S1' })];
@@ -605,7 +605,7 @@ SCENARIOS = r"""
   // page only
   {
     const SPATH = '/data/scholium/papers/ATT1/sentences.json';
-    const sentences = JSON.stringify({ sentences: [
+    const sentences = sentenceCache({ sentences: [
       { id: 1, page: 4, text: 'A.', rects: [[1, 2, 3, 4], [5.5, 6, 7, 8.25]] },
       { id: 2, page: 4, text: 'B.', rects: [[1, 2, 3], [1, 2, 3, 4, 5], 'x', null, [1, 2, 'x', 4], [1, 2, null, 4], [1, 2, 'INF', 4], { 0: 1, 1: 2, 2: 3, 3: 4 }] },
       { id: 3, page: 4, text: 'C.', rects: [[1, 2, 3, 4], [1, 2, 3]] },

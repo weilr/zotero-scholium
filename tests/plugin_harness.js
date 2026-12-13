@@ -283,6 +283,9 @@ const CONTENT = require('node:path').join(require('node:path').dirname(process.a
 // the plugin's folder as Zotero gives it to startup() (rootURI), for the modules bootstrap.js loads from it
 const ROOT_URI = require('node:url').pathToFileURL(require('node:path').dirname(process.argv[2])).href + '/';
 
+const sha256 = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+const sentenceCache = data => JSON.stringify({ pdf_sha256: sha256('PDF'), ...data });
+
 function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, exitCode = 0, script = null, claudeExists = true, gateFirst = false,
                    home = 'dirsvc', eraseFails = false, logs = {}, models = 'ok', claudeAt = CLAUDE, scripts = [], readFails = false,
                    writeFails = false, codex = {}, logTimes = {}, notes = [], secondPdf = false, failLogWrites = null, stdinFails = false, holdDirs = false,
@@ -710,6 +713,12 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
     }, parent: p => p.replace(/\/[^/]*$/, ''), filename: p => p.replace(/^.*[\\/]/, ''),
        toFileURI: p => 'file:///' + encodeURI(p.replace(/\\/g, '/').replace(/^\//, '')) },
     IOUtils: {
+      computeHexDigest: async (p, algorithm) => {
+        if (algorithm !== 'sha256') throw Error('unexpected hash');
+        if (p in log.writes) return sha256(log.writes[p]);
+        if (p.endsWith('/paper.pdf')) return sha256('PDF');
+        throw Error('NotFoundError');
+      },
       exists: async p => files.has(p) || p in log.writes || holds(p),
       // holdDirs: a run's output folder is made once log.releaseDir() is called
       makeDirectory: async p => { log.madeDirs.push(p); if (holdDirs && /\/scholium\/papers\/\w+$/.test(p)) await new Promise(r => { log.releaseDir = r; }); },
@@ -743,7 +752,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
       // a test's own files (existing) are there, not empty; written ones have their length
       stat: async p => {
         if (p in log.writes) return { type: 'regular', lastModified: log.mtimes[p] || 0, size: log.writes[p].length };
-        if (files.has(p)) return { type: 'regular', lastModified: log.mtimes[p] || 0, size: 1 };
+        if (files.has(p) || p.endsWith('/paper.pdf')) return { type: 'regular', lastModified: log.mtimes[p] || 0, size: 1 };
         if (holds(p)) return { type: 'directory', lastModified: 0, size: 0 };
         throw Error('NotFoundError');
       },

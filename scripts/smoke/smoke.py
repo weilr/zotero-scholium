@@ -538,6 +538,11 @@ def apply_step(run, port, cli, env, req):
     # a write Zotero rejects (an annotation's sort index it does not accept) with another note: nothing may stay of it
     out["run2"] = run_cli(run, port, cli, req, env, "run2", note("note2.html", "Second smoke note", "A rejected write."), second, bad=True)
     out["list"] = run_cli(run, port, cli, req, env, "list", None, first, extra=("--list",))
+    # Exercise the real PDF and text hashes, including the platform's line endings, in the reader's cache.
+    cache = os.path.join(run, "data", "scholium", "papers", req["attachment_key"])
+    subprocess.run([sys.executable, os.path.join(HERE, "cli_child.py"), "--cli", cli, "--port", str(port), "--",
+                    "extract", "--pdf", req["pdf"], "--sentences", os.path.join(cache, "sentences.json"),
+                    "--out", os.path.join(cache, "sentences.txt")], env=env, cwd=run, check=True, timeout=60)
     return out
 
 

@@ -22,7 +22,7 @@ Object.assign(ScholiumRunner, {
       const log = await this.readLog(key, id);
       if (!log) throw new Error(view.shownPath);
       const parent = att.parentID ? Zotero.Items.get(att.parentID) : null;
-      await this.loadCitations(key);
+      await this.loadCitations(key, att.libraryID);
       const html = this.withCites(key, () => this.noteHtml(pane.doc, (parent || att).getDisplayTitle(), log.entries));
       const note = new Zotero.Item("note");
       note.libraryID = att.libraryID;

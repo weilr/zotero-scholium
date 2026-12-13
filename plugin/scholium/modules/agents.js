@@ -112,7 +112,7 @@ Object.assign(ScholiumRunner, {
       const k = this.keyOf(other);
       await IOUtils.makeDirectory(this.outDir(k), { createAncestors: true, ignoreExisting: true });
       await this.writePaper(other, pdf, parent ? parent.key : "");
-      job.paperFiles.push({ key: k, path: this.paperPath(k), title: ref.title || (parent || other).getDisplayTitle() });
+      job.paperFiles.push({ key: k, pdf, path: this.paperPath(k), title: ref.title || (parent || other).getDisplayTitle() });
     }
     if (!this.alive(running) || running.stopAsked) return this.halted(job, running);   // the plugin stopped, or ■, meanwhile
     // The pending queue confirmation also keeps the previous session across an update during the first log write.
@@ -198,8 +198,8 @@ Object.assign(ScholiumRunner, {
     if (!this.alive(running)) return;   // the plugin stopped while the log was written
     // ■ meanwhile: the run ends as a cancel ends it, its words in the log
     // a new annotation's status and extract, run here before the agent starts (preRun); a question's extract of its
-    // papers without sentences.txt (preRunQuestion)
-    const question = (job.kind || "chat") === "chat" && !!job.say && !job.resume && !job.compact && !job.annotate;
+    // papers without a matching extraction (preRunQuestion)
+    const question = (job.kind || "chat") === "chat" && !!job.say && !job.compact && !job.annotate;
     job.pre = running.stopAsked ? null : job.annotate && !job.say && !job.compact ? await this.preRun(job, ctx)
       : question ? await this.preRunQuestion(job, ctx) : null;
     if (!this.alive(running)) return;   // the plugin stopped meanwhile

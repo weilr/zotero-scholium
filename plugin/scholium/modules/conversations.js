@@ -553,7 +553,7 @@ Object.assign(ScholiumRunner, {
       if (id) { shown = { key, id }; break; }
     }
     const log = shown ? await this.readLog(shown.key, shown.id) : null;
-    if (shown) await this.loadCitations(shown.key);
+    if (shown) await this.loadCitations(shown.key, pane.item.libraryID);
     if (this.panes.get(pane.body) !== pane || pane.showing !== seq) return;   // rendered or shown anew meanwhile
     if (liveRun()) { this.showLive(pane, liveRun()); await this.showAnnotation(pane); return; }   // a run started meanwhile
     const before = this.unsentKey(pane);
@@ -595,7 +595,7 @@ Object.assign(ScholiumRunner, {
     const log = id ? await this.readLog(key, id) : null;
     const own = key && pane.item ? this.ownCount(pane.item.libraryID, key) : 0;
     const intro = log && log.entries.length ? null : await this.annotIntroNode(pane, key, own);
-    if (id) await this.loadCitations(key);
+    if (id) await this.loadCitations(key, pane.item.libraryID);
     if (view.showing !== seq) return;   // shown anew meanwhile
     // the paper's annotation runs, or started meanwhile
     const annotating = key ? this.paperRuns(key).find(r => r.kind === "annotate") : null;

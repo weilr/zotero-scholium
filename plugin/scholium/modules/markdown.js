@@ -362,33 +362,48 @@ Object.assign(ScholiumRunner, {
     if (at < text.length) parent.append(doc.createTextNode(text.slice(at)));
   },
 
-  // the paper's numbered sentences, for the citations in answers, and its figures and tables (paperFigures): read again
-  // when the file changed; those of the 20 papers shown last are kept
-  async loadCitations(key) {
+  async fileHash(path) {
+    if (IOUtils.computeHexDigest) return IOUtils.computeHexDigest(path, "sha256");
+    const bytes = await IOUtils.read(path);
+    const hash = await Zotero.getMainWindow().crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+  },
+
+  // Keep the last 20 indexes. Redraws check the files' timestamps and sizes; a question about to reuse text
+  // passes the PDF path and verifies the contents even if a replacement kept its timestamp.
+  async loadCitations(key, libraryID = Zotero.Libraries.userLibraryID, pdf = null) {
     if (!key) return;
     const path = PathUtils.join(this.outDir(key), "sentences.json");
-    let stat = null;
-    try { stat = await IOUtils.stat(path); } catch (e) { this.citations.delete(key); return; }
-    const had = this.citations.get(key);
-    if (had && had.at === stat.lastModified && had.size === stat.size) {
-      this.citations.delete(key);
-      this.citations.set(key, had);   // the latest shown
-      return;
-    }
-    let raw;
-    try { raw = await IOUtils.readUTF8(path); } catch (e) { this.log("sentences not read: " + e); return; }   // tried again at the next draw
-    const map = new Map();
-    let figures = new Map();
     try {
-      const data = JSON.parse(raw);
-      for (const x of (data && data.sentences) || []) {
-        if (x && Number.isInteger(x.id) && x.page > 0) map.set(x.id, { page: x.page, text: String(x.text || ""), rects: this.positionRects(x.rects) });
+      const stat = await IOUtils.stat(path);
+      const file = pdf || await this.attOf(libraryID, key).getFilePathAsync();
+      const source = await IOUtils.stat(file);
+      const stamp = [file, source.lastModified, source.size, stat.lastModified, stat.size].join("|");
+      let entry = this.citations.get(key);
+      if (!entry || entry.stamp !== stamp) {
+        const raw = await IOUtils.readUTF8(path);
+        let data;
+        try { data = JSON.parse(raw); } catch (e) { this.log("sentences not parsed: " + e); }
+        const map = new Map();
+        if (data && Array.isArray(data.sentences) && data.pdf_sha256) {
+          for (const x of data.sentences) {
+            if (x && Number.isInteger(x.id) && x.page > 0) map.set(x.id, { page: x.page, text: String(x.text || ""), rects: this.positionRects(x.rects) });
+          }
+          entry = { stamp, map, figures: this.paperFigures(data.figures, map), pdfHash: data.pdf_sha256, textHash: data.text_sha256 };
+        } else entry = { stamp, map };   // a malformed index is retried when it changes
       }
-      figures = this.paperFigures(data && data.figures, map);
-    } catch (e) { map.clear(); figures = new Map(); this.log("sentences not parsed: " + e); }
-    this.citations.delete(key);
-    this.citations.set(key, { at: stat.lastModified, size: stat.size, map, figures });
-    if (this.citations.size > 20) this.citations.delete(this.citations.keys().next().value);   // the one shown longest ago
+      if (entry.pdfHash && (pdf || entry !== this.citations.get(key)) && entry.pdfHash !== await this.fileHash(file)) {
+        this.citations.delete(key);
+        return;
+      }
+      this.citations.delete(key);
+      this.citations.set(key, entry);
+      if (this.citations.size > 20) this.citations.delete(this.citations.keys().next().value);
+      return entry;
+    } catch (e) {
+      this.citations.delete(key);
+      if (e.name !== "NotFoundError") this.log("sentences not read: " + e);
+    }
   },
 
   // a sentence's position in sentences.json: its rectangles of four finite numbers, or null when it has none

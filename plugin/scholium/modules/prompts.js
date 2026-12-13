@@ -188,7 +188,11 @@ Object.assign(ScholiumRunner, {
                           + "record and notes (status); when the question needs the text, tell the user to run OCR on it first (e.g. ocrmypdf, "
                           + "or Acrobat's Recognize Text)."];
     }
-    if (!p || !(p.lines >= 0)) return [];
+    if (!p || !(p.lines >= 0)) {
+      if (!job.staleText) return [];
+      return [this.zh() ? "旧的提取结果已失效，请重新运行 extract 后再读正文。"
+                        : "The previous extraction is stale. Run extract again before reading the text."];
+    }
     const txt = PathUtils.join(this.outDir(this.keyOf(job.att)), "sentences.txt");
     return [this.zh() ? `插件已经运行了 extract，写好了 ${txt}（${p.lines} 行，开头几行是索引）和同一目录的 sentences.json：直接读 sentences.txt，`
                         + "不要再运行 extract；问题要用题录（作者、出处、笔记）时再运行 status。"
@@ -213,13 +217,13 @@ Object.assign(ScholiumRunner, {
       "这个问题同时涉及下面几篇论文。每个 paper.json 给出那篇论文的 PDF 路径、两个 key 和输出目录：按需对每篇用 --config 它的 paper.json 运行 extract，"
         + "读它自己输出目录里的 sentences.txt。句子编号 [#123] 只用于上面这篇，引用它的原句时每次都写成 [#123]，不要写成“第 29 句”；"
         + "引用其他论文时写论文标题和页码（可加“第 N 句”），不用 [#…]。",
-      ...files.map(f => `- ${f.path}（${f.title}${f.sentences ? "；sentences.txt 已写好" : f.scanned ? "；扫描件，没有文字层" : ""}）`),
+      ...files.map(f => `- ${f.path}（${f.title}${f.sentences ? "；sentences.txt 已写好" : f.scanned ? "；扫描件，没有文字层" : f.staleText ? "；旧提取已失效，重新运行 extract" : ""}）`),
     ] : [
       "The question is also about the papers below. Each paper.json gives that paper's PDF path, its two keys and its output directory: "
         + "run extract with --config and its paper.json as needed, and read the sentences.txt in its own output directory. Sentence numbers [#123] "
         + "are for the paper above only: quote its sentences with [#123] every time, never as “sentence 29”; for the others, name the paper and "
         + "the page (and, if you like, “sentence N”), without [#…].",
-      ...files.map(f => `- ${f.path} (${f.title}${f.sentences ? "; sentences.txt is there" : f.scanned ? "; a scan without a text layer" : ""})`),
+      ...files.map(f => `- ${f.path} (${f.title}${f.sentences ? "; sentences.txt is there" : f.scanned ? "; a scan without a text layer" : f.staleText ? "; stale text, run extract again" : ""})`),
     ];
   },
 
@@ -298,6 +302,7 @@ Object.assign(ScholiumRunner, {
     const outDir = this.outDir(this.keyOf(job.att));
     const paper = this.paperPath(this.keyOf(job.att));
     const later = !!(job.history && job.history.length);   // a message of a conversation that a new session goes on with
+    const reuse = job.staleText || (job.pre && job.pre.scanned) ? "" : this.zh() ? "（已有就直接读 sentences.txt）" : " (read sentences.txt when it is there)";
     return (this.zh() ? [
       "使用 zotero-scholium 技能读下面这篇论文（status 给出题录，extract 给出正文），回答用户在 Zotero 里提的问题。",
       "",
@@ -318,8 +323,8 @@ Object.assign(ScholiumRunner, {
       ...this.annotationLines(job, own),
       (job.paperFiles || []).length
         ? "引用上面这篇论文的原句时，每次都在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]），只有这种格式会显示为引用；"
-          + `编号来自 extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt（已有就直接读 sentences.txt）。`
-        : `引用论文原句时，在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]）；编号来自 extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt（已有就直接读 sentences.txt）。`,
+          + `编号来自 extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}。`
+        : `引用论文原句时，在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]）；编号来自 extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}。`,
       "回答里不提 sentences.txt、文件、脚本或命令，也不解释句子编号或为什么没有引用；不要另写“Sources:”之类的来源行，引用写 [#123] 即可。",
       "回答里的公式写成 LaTeX：行内用 $…$，单独成行用 $$…$$；写进 Zotero 的批注和笔记仍按技能的写法。",
       "",
@@ -348,8 +353,8 @@ Object.assign(ScholiumRunner, {
       ...this.annotationLines(job, own),
       (job.paperFiles || []).length
         ? "When you quote a sentence of the paper above, always put its sentence number after it as [#123] (several: [#12][#15]); only that form "
-          + `shows as a citation. The numbers come from extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt (read sentences.txt when it is there).`
-        : `When you quote a sentence of the paper, put its sentence number after it as [#123] (several: [#12][#15]); the numbers come from extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt (read sentences.txt when it is there).`,
+          + `shows as a citation. The numbers come from extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}.`
+        : `When you quote a sentence of the paper, put its sentence number after it as [#123] (several: [#12][#15]); the numbers come from extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}.`,
       "In the answer, never mention sentences.txt, files, scripts or commands, nor explain the sentence numbers or why something has none; "
         + "add no “Sources:” line: the [#123] citations are enough.",
       "Write the answer's formulas in LaTeX: $…$ inline, $$…$$ on a line of their own; annotations and notes written to Zotero "
@@ -426,6 +431,7 @@ Object.assign(ScholiumRunner, {
         ...this.languageLines(),
         ...changed,
         ...this.writeLines(job),
+        ...this.questionPreLines(job),
         ...this.papersLines(job),
         "",
         this.said(job),
@@ -437,6 +443,7 @@ Object.assign(ScholiumRunner, {
         ...this.languageLines(),
         ...changed,
         ...this.writeLines(job),
+        ...this.questionPreLines(job),
         ...this.papersLines(job),
         "",
         this.said(job),

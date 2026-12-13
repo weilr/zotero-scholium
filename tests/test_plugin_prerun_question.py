@@ -42,14 +42,49 @@ const askBoth = async (h, popup) => {
 };
 (async () => {
   const facts = {};
+  const valid = { [OUT + '/sentences.txt']: 'a\n', [OUT + '/sentences.json']: sentenceCache({
+    sentences: [{ id: 1, page: 15, text: 'Figure 1: old' }], text_sha256: sha256('a\n') }) };
   for (const [name, runs, locale, logs] of [['ok', { extract: ['412 sentences\n', 0] }, 'zh-CN', {}],
                                             ['okEnglish', { extract: ['412 sentences\n', 0] }, 'en-US', {}],
-                                            ['there', { extract: ['412 sentences\n', 0] }, 'zh-CN', { [OUT + '/sentences.txt']: 'a\n' }],
+                                            ['there', { extract: ['412 sentences\n', 0] }, 'zh-CN', valid],
+                                            ['missingJson', { extract: ['x', 0] }, 'zh-CN', { [OUT + '/sentences.txt']: 'a\n' }],
+                                            ['wrongText', { extract: ['x', 0] }, 'zh-CN', { ...valid, [OUT + '/sentences.txt']: 'b\n' }],
+                                            ['changed', { extract: ['', 1] }, 'zh-CN', { ...valid, 'D:/Zotero/storage/ATT1/paper.pdf': 'revision' }],
                                             ['fails', { extract: ['', 1] }, 'zh-CN', {}]]) {
     const h = harness(base({ locale, logs, scriptRuns: runs }));
     h.runner.start('x');
     await ask(h); await settle(600);
-    facts[name] = { calls: calls(h), agent: h.log.calls.length, prompt: h.log.stdin[0] || null };
+    facts[name] = { calls: calls(h), agent: h.log.calls.length, prompt: h.log.stdin[0] || null, cited: h.runner.citations.has('ATT1') };
+    h.runner.stop();
+  }
+  for (const exitCode of [1, 3]) {
+    const h = harness({ logs: valid });
+    let release;
+    const run = () => new Promise(done => { release = done; });
+    const one = h.runner.preExtract(run, {}, 'ATT1', 3000);
+    const two = h.runner.preExtract(run, {}, 'ATT1', 3000);
+    release({ exitCode });
+    facts['wait' + exitCode] = await Promise.all([one, two]);
+  }
+  {
+    const h = harness({ logs: valid });
+    await h.runner.loadCitations('ATT1');
+    const before = h.runner.citations.get('ATT1').figures.size;
+    h.log.writes['D:/Zotero/storage/ATT1/paper.pdf'] = 'new PDF';
+    await h.runner.loadCitations('ATT1');
+    facts.replaced = [before, h.runner.citations.has('ATT1')];
+  }
+  // A replacement with the same path, size and timestamps must also be noticed on a follow-up.
+  {
+    const pdf = 'D:/Zotero/storage/ATT1/paper.pdf';
+    const h = harness(base({ logs: { ...valid, [pdf]: 'PDF' }, scriptRuns: { extract: ['', 1] },
+                             scripts: [[init, ...ending('答。')], [init, ...ending('再答。')]] }));
+    h.runner.start('x');
+    await ask(h); await settle(600);
+    const first = calls(h).length;
+    h.log.writes[pdf] = 'NEW';
+    await ask(h, '再看一下'); await settle(600);
+    facts.newRevision = { first, after: calls(h).length, cited: h.runner.citations.has('ATT1'), prompt: h.log.stdin[1] };
     h.runner.stop();
   }
   // a scanned PDF: the agent is told the paper is a scan, and answers from its record and notes
@@ -121,7 +156,8 @@ const askBoth = async (h, popup) => {
   }
   // the other paper's sentences.txt is there already: only the paper shown is extracted
   {
-    const h = harness(base({ scriptRuns: { extract: ['x', 0] }, logs: { '/data/scholium/papers/ATT2/sentences.txt': 'a\n' } }));
+    const h = harness(base({ scriptRuns: { extract: ['x', 0] }, logs: {
+      '/data/scholium/papers/ATT2/sentences.txt': 'a\n', '/data/scholium/papers/ATT2/sentences.json': valid[OUT + '/sentences.json'] } }));
     const menu = withMenu(h);
     h.runner.start('x');
     await askBoth(h, menu); await settle(800);
@@ -177,6 +213,25 @@ def test_a_first_question_runs_extract_before_the_agent_and_says_so(facts):
 def test_status_is_left_to_the_agent(facts):
     assert not any("status" in c["args"] for c in facts["ok"]["calls"])
     assert "status 的输出" not in facts["ok"]["prompt"]
+
+
+def test_questions_only_reuse_complete_matching_files(facts):
+    for case in ("changed", "missingJson", "wrongText"):
+        assert len(facts[case]["calls"]) == 1, case
+    assert "已有就直接读" not in facts["changed"]["prompt"]
+    assert not facts["changed"]["cited"]
+    assert facts["replaced"] == [1, False]
+
+
+def test_a_waiter_never_uses_an_old_text_after_a_failed_extract(facts):
+    assert facts["wait1"] == [None, None]
+    assert facts["wait3"] == [{"scanned": True}] * 2
+
+
+def test_a_follow_up_revalidates_the_pdf_even_at_the_same_timestamp(facts):
+    r = facts["newRevision"]
+    assert (r["first"], r["after"], r["cited"]) == (0, 1, False)
+    assert "旧的提取结果已失效" in r["prompt"]
 
 
 @pytest.mark.parametrize("name, ran", [("there", 0), ("fails", 1)])

@@ -433,8 +433,13 @@ const CHECKS = {
     const a = anns(), n = notes();
     const lower = a.length > 0 && a.every(x => /^#[0-9a-f]{6}$/.test(x.color));
     const run1 = cli.run1 || {}, run2 = cli.run2 || {};
-    const pass = run1.applied === true && lower && n.length === 1 && a.length === 2 && run2.applied === false && /500|Invalid sortIndex/.test(String(run2.apply_error || ""));
-    result("apply", pass, { run1: { applied: run1.applied, backend: run1.backend, colors: run1.colors }, run2: { applied: run2.applied, error: run2.apply_error },
+    let cacheOK = null;
+    if (R().fileHash) {   // --git may name a version before extraction hashes
+      const index = await R().loadCitations(D.att.key, D.att.libraryID);
+      cacheOK = !!index?.map.size && index.textHash === await R().fileHash(PathUtils.join(R().outDir(D.att.key), "sentences.txt"));
+    }
+    const pass = cacheOK !== false && run1.applied === true && lower && n.length === 1 && a.length === 2 && run2.applied === false && /500|Invalid sortIndex/.test(String(run2.apply_error || ""));
+    result("apply", pass, { cacheOK, run1: { applied: run1.applied, backend: run1.backend, colors: run1.colors }, run2: { applied: run2.applied, error: run2.apply_error },
                             zotero: { annotations: a, notes: n.map(x => x.getNoteTitle()) }, cliError: cli.error || null });
     const box = await selectItem(D);
     await showTab(box, "annot");

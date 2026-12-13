@@ -150,7 +150,7 @@ const all = n => [n, ...((n && n.children) || []).filter(c => c && c.tagName).fl
   await step(async () => {
     const SPATH = '/data/scholium/papers/ATT1/sentences.json';
     const conv = 'chat-20261101-120000';
-    const h = harness({ locale: 'en-US', logs: { [SPATH]: JSON.stringify({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] }),
+    const h = harness({ locale: 'en-US', logs: { [SPATH]: sentenceCache({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] }),
                                                   [DIR + conv + '.jsonl']: claudeTurn(1, 'u1').replace('回答1', 'see [#12]'),
                                                   [DIR + 'index.json']: JSON.stringify({ chat: conv, titles: {}, annotation: {} }) } });
     h.runner.start('x');
@@ -242,7 +242,7 @@ const all = n => [n, ...((n && n.children) || []).filter(c => c && c.tagName).fl
   await step(async () => {
     const SPATH = '/data/scholium/papers/ATT1/sentences.json';
     const conv = 'chat-20261101-120000';
-    const h = harness({ locale: 'en-US', logs: { [SPATH]: JSON.stringify({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] }),
+    const h = harness({ locale: 'en-US', logs: { [SPATH]: sentenceCache({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] }),
                                                   [DIR + conv + '.jsonl']: claudeTurn(1, 'u1').replace('回答1', 'see [#12]'),
                                                   [DIR + 'index.json']: JSON.stringify({ chat: conv, titles: {}, annotation: {} }) } });
     h.runner.start('x');

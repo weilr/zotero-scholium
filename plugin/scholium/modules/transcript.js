@@ -15,7 +15,7 @@ Object.assign(ScholiumRunner, {
     } catch (e) {}
     // the sentences the answers cite, read now: drawn again with their chips
     const had = this.citations.get(key);
-    this.loadCitations(key).then(() => {
+    this.loadCitations(key, run.libraryID).then(() => {
       if (this.citations.get(key) === had || !view.live || this.runOfView(view) !== run) return;
       view.draft = null;   // the redraw detaches the draft's node
       this.renderTranscript(view, run.entries, true);

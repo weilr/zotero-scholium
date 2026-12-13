@@ -79,7 +79,7 @@ const SPATH = '/data/scholium/papers/ATT1/sentences.json';
   });
 
   await scenario('figures', async () => {
-    const sentences = JSON.stringify({ sentences: [
+    const sentences = sentenceCache({ sentences: [
       { id: 5, page: 7, para: 2, text: 'FIG. 3. Coordinate transformation from an irregular domain.', rects: [[55, 100, 557, 118]] },
       { id: 6, page: 7, para: 3, text: 'Figure 3 shows the grid we use.', rects: [[55, 90, 300, 98]] },
       { id: 9, page: 9, para: 4, text: 'TABLE II. Algorithm for flow prediction.', rects: [[55, 600, 557, 612]] },

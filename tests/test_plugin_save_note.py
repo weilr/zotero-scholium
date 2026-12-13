@@ -40,7 +40,7 @@ const choose = (pane, label) => { pane.popover.node.children.find(c => c.textCon
   const logs = { [DIR + conv + '.jsonl']: turn(1, 'claude', 'claude-opus-5-5', ANSWER, { text: 'A <quoted> passage.', page: '3' })
                                           + turn(2, 'codex', 'gpt-6-astra', '第二个回答。', null, AT + 5000),
                  [DIR + 'index.json']: JSON.stringify({ chat: conv, titles: {}, annotation: {} }),
-                 '/data/scholium/papers/ATT1/sentences.json': JSON.stringify({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] }) };
+                 '/data/scholium/papers/ATT1/sentences.json': sentenceCache({ sentences: [{ id: 12, page: 4, para: 3, text: 'S.' }] }) };
   // the chat's conversation
   for (const locale of ['zh-CN', 'en-US']) {
     const h = harness({ locale, logs });

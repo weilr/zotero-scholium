@@ -2823,17 +2823,13 @@ def extract_main(argv):
         # ids count over the whole document
         items = sentence_rects(pdf, extract_sentences(pdf, keep_references=args.keep_references))
         n = sum(1 for it in items if "id" in it)
-        if _sha256(pdf) != pdf_hash:
-            sys.exit("extract: PDF changed during extraction; run again")
         if not any("id" in it or "heading" in it for it in items):
             no_text_layer(total, scanned)
         with pymupdf.open(pdf) as fdoc:
             found = find_figures(fdoc)
             figures = figure_positions(fdoc, found)
-        os.makedirs(os.path.dirname(os.path.abspath(args.sentences)), exist_ok=True)
-        _replace_file(args.sentences, lambda f: json.dump({"pdf": pdf, "pdf_sha256": pdf_hash, "sentences": [it for it in items if "id" in it],
-                                                           "headings": [it for it in items if "id" not in it], "figures": figures},
-                                                          f, ensure_ascii=False, indent=0))
+        if _sha256(pdf) != pdf_hash:
+            sys.exit("extract: PDF changed during extraction; run again")
         text = render_sentences([it for it in items if not pages or it["page"] in pages])
         summary = f"{n} sentences -> {args.sentences}; "
     else:
@@ -2846,6 +2842,13 @@ def extract_main(argv):
     text = notice + text
     if args.sentences and args.out:
         text = indexed(text, figure_names(found, pages))
+    if args.sentences:
+        data = {"pdf": pdf, "pdf_sha256": pdf_hash, "sentences": [it for it in items if "id" in it],
+                "headings": [it for it in items if "id" not in it], "figures": figures}
+        if args.out and not pages:   # only a full text paired with this index can be reused for a question
+            data["text_sha256"] = hashlib.sha256(text.replace("\n", os.linesep).encode("utf8")).hexdigest()
+        os.makedirs(os.path.dirname(os.path.abspath(args.sentences)), exist_ok=True)
+        _replace_file(args.sentences, lambda f: json.dump(data, f, ensure_ascii=False, indent=0))
     summary += f"{text.count(chr(10))} lines, {len(text)} characters"
     if args.out:
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)

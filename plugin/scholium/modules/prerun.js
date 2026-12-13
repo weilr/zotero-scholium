@@ -61,14 +61,14 @@ Object.assign(ScholiumRunner, {
       const running = ctx.running || {};
       let timer = null;
       const waited = await Promise.race([
-        other.then(() => "done", () => "done"),
+        other.catch(() => null),
         new Promise(resolve => { running.onStopAsked = () => resolve("stopped"); if (running.stopAsked) resolve("stopped"); }),
         new Promise(resolve => { timer = setTimeout(() => resolve("late"), ms); })]);
       clearTimeout(timer);
       running.onStopAsked = null;
       if (waited === "stopped") return { cancelled: true };
-      if (waited === "late") return null;
-      if (await this.exists(txt)) return lines();
+      // An earlier text can survive a failed extract. Share the result, not whatever file was left behind.
+      return waited === "late" || (waited && waited.cancelled) ? null : waited;
     }
     const mine = (async () => {
       const extract = await run(["extract", "--config", this.paperPath(k), "--sentences", PathUtils.join(out, "sentences.json"), "--out", txt],
@@ -121,7 +121,7 @@ Object.assign(ScholiumRunner, {
   },
 
   // a question's first step, run by the plugin before the agent starts as preRun runs it: `extract` of each of its papers
-  // whose output folder has no sentences.txt yet, the paper shown first, one after the other, all within PRE_EXTRACT_MS.
+  // without a matching text and index, the paper shown first, one after the other, all within PRE_EXTRACT_MS.
   // `status` is left to the agent: a question needs the paper's record (authors, venue, notes) only now and then. { lines,
   // script } when the paper shown was extracted; { scanned } when it has no text layer (its other papers are extracted all
   // the same, and the agent is told it is a scan); { cancelled } after ■; null
@@ -129,12 +129,21 @@ Object.assign(ScholiumRunner, {
   // sentences.txt is there (sentences) or it has no text layer (scanned)
   async preRunQuestion(job, ctx) {
     const key = this.keyOf(job.att), running = ctx.running;
-    const there = k => this.exists(PathUtils.join(this.outDir(k), "sentences.txt"));
     const papers = [];
-    if (!(await there(key))) papers.push(null);
-    for (const f of job.paperFiles || []) {
-      if (await there(f.key)) f.sentences = true;
-      else papers.push(f);
+    job.staleText = false;
+    for (const f of [null, ...(job.paperFiles || [])]) {
+      const k = f ? f.key : key, txt = PathUtils.join(this.outDir(k), "sentences.txt");
+      const exists = await this.exists(txt);
+      if (job.resume && !exists && !this.extracting.has(k)) continue;
+      if (exists && !this.extracting.has(k)) {
+        const index = await this.loadCitations(k, null, f ? f.pdf : job.path);
+        if (index && index.textHash && index.textHash === await this.fileHash(txt).catch(() => null)) {
+          if (f) f.sentences = true;
+          continue;
+        }
+      }
+      (f || job).staleText = exists;
+      papers.push(f);
     }
     const script = papers.length && job.scriptRun && job.scriptRun.command ? await this.skillScript(job.agent) : null;
     if (!script || !this.alive(running)) return null;
