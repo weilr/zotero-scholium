@@ -22,12 +22,17 @@ Object.assign(ScholiumRunner, {
     catch (e) { return []; }
   },
 
+  busyAttachments() {
+    return this.queue.filter(j => !this.isHeld(j)).map(j => j.att)
+      .concat([...this.active].filter(j => !j.ended).map(j => j.att),
+              [...this.runs.values()].map(r => this.attOf(r.libraryID, r.key))).filter(Boolean);
+  },
+
   // the reading notes an annotation that replaces these PDFs' annotations moves to the trash: not those of a paper whose
   // other PDF is being annotated or waits, as a deletion leaves them
   clearedNotes(atts) {
     const keys = new Set(atts.map(a => this.keyOf(a)));
-    const busy = new Set(this.queue.filter(j => !this.isHeld(j)).map(j => j.att).concat([...this.runs.values()].map(r => this.attOf(r.libraryID, r.key)))
-      .filter(a => a && !keys.has(this.keyOf(a)) && a.parentID).map(a => a.parentID));
+    const busy = new Set(this.busyAttachments().filter(a => !keys.has(this.keyOf(a)) && a.parentID).map(a => a.parentID));
     return this.ownNotesOf(atts.filter(a => !busy.has(a.parentID)));
   },
 
@@ -115,17 +120,19 @@ Object.assign(ScholiumRunner, {
   // queued is left alone, notes included; messages held after a stop do not count. The outcome is the annotation tab's.
   async removeAnnotations(items) {
     const win = Zotero.getMainWindow();
-    const busy = new Set(this.queue.filter(j => !this.isHeld(j)).map(j => this.keyOf(j.att)).concat([...this.runs.values()].map(r => r.key)));
+    const busy = this.busyAttachments();
+    const busyKeys = new Set(busy.map(a => this.keyOf(a)));
+    const busyParents = new Set(busy.map(a => a.parentID).filter(Boolean));
     // a group's library the user cannot edit keeps its annotations
     const all = this.pdfAttachments(items), atts = all.filter(a => this.writable(a));
     if (all.length && !atts.length) { Services.prompt.alert(win, this.text("deleteTitle"), this.text("groupReadOnly")); return 0; }
-    const skipped = atts.filter(a => busy.has(this.keyOf(a))).length;
-    const busyParents = new Set(atts.filter(a => busy.has(this.keyOf(a)) && a.parentID).map(a => a.parentID));
+    const free = atts.filter(a => !busyKeys.has(this.keyOf(a)) && !busyParents.has(a.parentID));
+    const skipped = atts.length - free.length;
     const parents = new Set();
-    const targets = atts.filter(a => !busy.has(this.keyOf(a))).map(att => {
+    const targets = free.map(att => {
       const own = att.getAnnotations().filter(a => ScholiumToggle.isOwn(a));
       let notes = [];
-      if (att.parentID && !parents.has(att.parentID) && !busyParents.has(att.parentID)) {
+      if (att.parentID && !parents.has(att.parentID)) {
         parents.add(att.parentID);
         const parent = Zotero.Items.get(att.parentID);
         if (parent) notes = this.ownNotes(parent);

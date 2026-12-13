@@ -293,6 +293,15 @@ const scenario = async (name, fn) => {
 
   // Annotate again while another PDF of the paper runs or waits: its reading notes stay, and the question says so
   for (const how of ['running', 'queued']) {
+    await scenario('deleteOtherPdf_' + how, async () => {
+      const h = harness({ existing: [['zotero-scholium']], notes: [['zotero-scholium']], secondPdf: true, gateFirst: true });
+      h.runner.start('x');
+      if (how === 'queued') { await h.runner.annotate([h.item2]); await settle(100); }
+      await h.runner.annotate([h.zotero.Items.get('ATT3')]); await settle(100);
+      const removed = await h.runner.removeAnnotations([h.att1]);
+      h.runner.stop();
+      return { removed, erased: h.log.erased, trashed: h.log.trashed, asked: h.log.confirms };
+    });
     await scenario('redoOtherPdf_' + how, async () => {
       const h = harness({ existing: [['zotero-scholium']], notes: [['zotero-scholium']], secondPdf: true, gateFirst: true });
       h.runner.start('x');
@@ -751,6 +760,11 @@ def test_the_deletion_question_names_one_note_in_the_singular(facts):
 
 
 REDO_ANNOTATIONS_ONLY = "这篇论文已有 1 条 Scholium 批注。重新批注会先删除它们，你自己的批注和笔记不受影响。继续吗？"
+
+
+@pytest.mark.parametrize("how", ["running", "queued"])
+def test_delete_a_single_pdf_skips_the_whole_busy_paper(facts, how):
+    assert facts["deleteOtherPdf_" + how] == {"removed": 0, "erased": [], "trashed": [], "asked": []}
 
 
 @pytest.mark.parametrize("how", ["running", "queued"])
