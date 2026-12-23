@@ -187,9 +187,9 @@ def check_env(env, run, guard_dir, fake=False):
 
 
 FAKE_CODEX_PY = os.path.join(HERE, "fakecodex", "fake_codex.py")
-SLOW_FLAG = "SLOW_PRERUN"   # in <run>/codex-home: the skill copy's status waits while it is there (--stop-prerun)
+SLOW_FLAG = "SLOW_PRERUN"   # in <run>/codex-home: the skill copy's extract waits while it is there (--stop-prerun)
 SLOW_SHIM = ('import os as _fk_os, sys as _fk_sys, time as _fk_time\n'
-             'if _fk_sys.argv[1:2] == ["status"] and _fk_os.path.exists(_fk_os.path.join(_fk_os.path.dirname(_fk_os.path.dirname('
+             'if _fk_sys.argv[1:2] == ["extract"] and _fk_os.path.exists(_fk_os.path.join(_fk_os.path.dirname(_fk_os.path.dirname('
              '_fk_os.path.dirname(_fk_os.path.dirname(_fk_os.path.abspath(__file__))))), "%s")):\n'
              '    _fk_time.sleep(8)   # live.py --stop-prerun only: a pre-run slow enough for its stop button\n' % SLOW_FLAG)
 
@@ -213,7 +213,7 @@ def setup_fake_codex(exe, run):
 
 def install_codex_skill(export, run, slow=False):
     """The export's skill as a Codex user has it installed: <run>/codex-home/skills/zotero-scholium (CODEX_HOME is the
-    run's). With slow, its copy's status waits while <run>/codex-home/SLOW_PRERUN is there, for the stop-button check."""
+    run's). With slow, its copy's extract waits while <run>/codex-home/SLOW_PRERUN is there, for the stop-button check."""
     home = os.path.join(run, "codex-home")
     dst = os.path.join(home, "skills", "zotero-scholium")
     shutil.copytree(os.path.join(export, "skills", "zotero-scholium"), dst)
@@ -911,7 +911,7 @@ def main(argv=None):
         if a.fake_codex and not a.fake:
             raise ValueError("--fake-codex is a rehearsal: give the fake claude too (--fake), so that no real agent is started")
         if a.stop_prerun and not a.fake_codex:
-            raise ValueError("--stop-prerun slows the Codex skill copy's status: it needs --fake-codex")
+            raise ValueError("--stop-prerun slows the Codex skill copy's extract: it needs --fake-codex")
     except ValueError as e:
         ap.error(str(e))
     if not WINDOWS:

@@ -1,8 +1,10 @@
-"""An annotation's first steps run by the plugin before the agent starts: status and extract, with the command the prompt
-names, the agent's environment and the paper's output folder, the skill's script being the one the agent finds. On success
-the prompt gives their results; a scanned PDF ends the run before any agent with its card; a failure or a timeout leaves
-them to the agent; ■ stops them; the section's live line says the PDF is being read."""
+"""An annotation's first steps taken by the plugin before the agent starts: the paper's record read from Zotero, and extract
+(with a profile also samples) with the command the prompt names, the agent's environment and the paper's output folder, the
+skill's script being the one the agent finds. On success the prompt gives their results, and with the skill's own files at
+hand everything there is to read; a scanned PDF ends the run before any agent with its card; a failure or a timeout leaves
+them to the agent and is in the run's log; ■ stops them; the section's live line says the PDF is being read."""
 import json
+import re
 
 import pytest
 
@@ -13,8 +15,6 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="Node.js is required for pl
 SCENARIOS = r"""
 const SKILL = '/home/u/.claude/skills/zotero-scholium';
 const SCRIPT_PY = SKILL + '/scripts/scholium.py';
-const STATUS = '{\n "item": {\n  "key": "ITEM1",\n  "title": "Paper ITEM1"\n },\n "attachments": []\n}\n';
-const STATUS_RAW = STATUS;
 const init = ev({ type: 'system', subtype: 'init', model: 'claude-opus-5-5', session_id: 'S1', skills: ['zotero-scholium'] });
 const ending = text => [said(text), ev({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: 'S1', num_turns: 3 })];
 const has = (n, cls) => typeof n.className === 'string' && n.className.split(' ').includes(cls);
@@ -30,6 +30,9 @@ const annotate = async (h, item = h.item1) => {
   pane.annotGo.click();
   return { p, pane };
 };
+// what the run's log keeps of a step the plugin took and that failed
+const failures = h => Object.entries(h.log.writes).filter(([p]) => /conversations.*\.jsonl$/.test(p)).flatMap(([, s]) => String(s).split('\n'))
+  .filter(l => l.includes('"prefailed"')).map(l => JSON.parse(l)).map(({ step, exit, late, said }) => ({ step, exit, late, said }));
 const card = pane => {
   const c = pane.annot.list.children.at(-1) && pane.annot.list.children.at(-1).children.find(n => typeof n.className === 'string' && n.className.startsWith('scholium-card'));
   return c ? c.children[0].textContent : null;
@@ -40,43 +43,39 @@ const APPENDIX = 'Index (line numbers of this file)\nmain text: lines 8-660\nref
 const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nreferences: line 1601 (p.20)\n' + ('y'.repeat(100) + '\n').repeat(1700);
 (async () => {
   const facts = {};
-  for (const [name, runs, locale] of [['ok', { status: [STATUS, 0], extract: ['412 sentences -> s.json\n', 0] }, 'zh-CN'],
-                                      ['okEnglish', { status: [STATUS, 0], extract: ['412 sentences -> s.json\n', 0] }, 'en-US'],
-                                      ['appendix', { status: [STATUS, 0], extract: ['x', 0], text: APPENDIX }, 'zh-CN'],
-                                      ['appendixEnglish', { status: [STATUS, 0], extract: ['x', 0], text: APPENDIX }, 'en-US'],
-                                      ['long', { status: [STATUS, 0], extract: ['x', 0], text: LONG }, 'zh-CN'],
-                                      ['statusFails', { status: ['', 1], extract: ['412 sentences -> s.json\n', 0] }, 'zh-CN'],
-                                      ['extractFails', { status: [STATUS, 0], extract: ['', 1] }, 'zh-CN'],
-                                      ['scanned', { status: [STATUS, 0], extract: ['{"error": "no text layer"}', 3] }, 'zh-CN']]) {
+  for (const [name, runs, locale] of [['ok', { extract: ['412 sentences -> s.json\n', 0] }, 'zh-CN'],
+                                      ['okEnglish', { extract: ['412 sentences -> s.json\n', 0] }, 'en-US'],
+                                      ['appendix', { extract: ['x', 0], text: APPENDIX }, 'zh-CN'],
+                                      ['appendixEnglish', { extract: ['x', 0], text: APPENDIX }, 'en-US'],
+                                      ['long', { extract: ['x', 0], text: LONG }, 'zh-CN'],
+                                      ['extractFails', { extract: ['Traceback\nOSError: no such file\n', 1] }, 'zh-CN'],
+                                      ['scanned', { extract: ['{"error": "no text layer"}', 3] }, 'zh-CN']]) {
     const h = harness(base({ locale, scriptRuns: runs }));
     h.runner.start('x');
     const { pane } = await annotate(h); await settle(600);
     facts[name] = { calls: calls(h), agent: h.log.calls.length, prompt: h.log.stdin[0] || null, card: card(pane), job: !!h.runner.job,
+                    failed: failures(h),
                     noText: h.runner.text('annotNoneWarn', h.runner.text('noTextLayer')) };
     h.runner.stop();
   }
-  // a status that never ends: after its 60 s the agent does it
+  // an extract that never ends: after its 180 s the agent does it
   {
-    const h = harness(base({ scriptRuns: { status: 'OPEN', extract: ['x', 0] } }));
+    const h = harness(base({ scriptRuns: { extract: 'OPEN' } }));
     h.runner.start('x');
     const { pane } = await annotate(h); await settle(100);
     const head = find(pane.annot.list.children.at(-1), 'scholium-fold-head');
     const during = { agent: h.log.calls.length, timers: h.live(), live: head ? head.textContent : null, reading: h.runner.text('preRun') };
     h.fire(); await settle(600);
-    facts.timeout = { during, agent: h.log.calls.length, prompt: h.log.stdin[0] || null, calls: h.log.scriptCalls.length };
+    facts.timeout = { during, agent: h.log.calls.length, prompt: h.log.stdin[0] || null, calls: h.log.scriptCalls.length, failed: failures(h) };
     h.runner.stop();
   }
-  // the tooltip while status runs, then while extract runs, then once the agent goes on from them
+  // the tooltip while extract runs, then once the agent goes on from it
   {
-    const h = harness(base({ scriptRuns: { status: 'HOLD', extract: 'HOLD' },
+    const h = harness(base({ scriptRuns: { extract: 'HOLD' },
                              scripts: [[init, tool('Read', { file_path: '/data/scholium/papers/ATT1/sentences.txt' }, 'r1'), answer('x', false, 'r1'), 'WAIT']] }));
     h.runner.start('x');
     const { p } = await annotate(h); await settle(100);
     const steps = [p.view().stateTitle];
-    h.log.scriptCalls.length;   // status holds: release it as if it answered
-    const statusProc = h.runner.current.proc;
-    statusProc.out = [STATUS_RAW]; statusProc.exit = 0; if (statusProc.gate) statusProc.gate(); await settle(100);
-    steps.push(p.view().stateTitle);
     const extractProc = h.runner.current.proc;
     extractProc.out = ['412 sentences\n']; extractProc.exit = 0; if (extractProc.gate) extractProc.gate();
     h.log.writes['/data/scholium/papers/ATT1/sentences.txt'] = 'a\nb\n';
@@ -86,18 +85,19 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
     h.runner.cancel(); await settle(200);
     h.runner.stop();
   }
-  // ■ while status runs: it is killed and no agent starts
+  // ■ while extract runs: it is killed and no agent starts
   {
-    const h = harness(base({ scriptRuns: { status: 'HOLD' } }));
+    const h = harness(base({ scriptRuns: { extract: 'HOLD' } }));
     h.runner.start('x');
     await annotate(h); await settle(100);
     const stopped = h.runner.cancel(); await settle(300);
     facts.stopped = { stopped, kills: h.log.scriptKills, agent: h.log.calls.length, job: !!h.runner.job, calls: h.log.scriptCalls.length };
     h.runner.stop();
   }
-  // a paper in a group library: status names the group
+  // a paper in a group library: samples names the group
   {
-    const h = harness(base({ groups: { 2: { groupID: 777 } }, scriptRuns: { status: [STATUS, 0], extract: ['x', 0] } }));
+    const h = harness(base({ groups: { 2: { groupID: 777 } }, scriptRuns: { samples: ['[]', 0], extract: ['x', 0] } }));
+    h.log.writes[PROFILE_PATH] = '# Profile\n';
     h.runner.start('x');
     const g = h.groupPaper(2);
     await annotate(h, g.item); await settle(600);
@@ -106,7 +106,7 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
   }
   // a question runs only extract (test_plugin_prerun_question.py), and an annotation without the skill's script nothing
   {
-    const h = harness(base({ scriptRuns: { status: [STATUS, 0], extract: ['x', 0] }, scripts: [[init, ...ending('答。')]] }));
+    const h = harness(base({ scriptRuns: { extract: ['x', 0] }, scripts: [[init, ...ending('答。')]] }));
     h.runner.start('x');
     const p = await h.pane(h.item1); await settle(40);
     p.pane().input.type('这篇讲什么？'); p.pane().send.click(); await settle(400);
@@ -114,15 +114,15 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
     h.runner.stop();
   }
   {
-    const h = harness(base({ present: ['/w/bin/uv.exe'], scriptRuns: { status: [STATUS, 0], extract: ['x', 0] } }));
+    const h = harness(base({ present: ['/w/bin/uv.exe'], scriptRuns: { extract: ['x', 0] } }));
     h.runner.start('x');
     await annotate(h); await settle(600);
     facts.noSkill = { calls: h.log.scriptCalls.length, agent: h.log.calls.length };
     h.runner.stop();
   }
-  // ■ while the status process is being created: it is killed once it is there, and the run ends at once
+  // ■ while the extract's process is being created: it is killed once it is there, and the run ends at once
   {
-    const h = harness(base({ scriptRuns: { status: 'HOLD', extract: ['x', 0] } }));
+    const h = harness(base({ scriptRuns: { extract: 'HOLD' } }));
     h.runner.start('x');
     const S = h.runner.subprocess(), call = S.call;
     let release = null;
@@ -139,16 +139,16 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
   }
   // a scanned PDF's notice is the whole message, as an error
   {
-    const h = harness(base({ scriptRuns: { status: [STATUS, 0], extract: ['{"error": "no text layer"}', 3] } }));
+    const h = harness(base({ scriptRuns: { extract: ['{"error": "no text layer"}', 3] } }));
     h.runner.start('x');
     await annotate(h); await settle(600);
     const n = h.log.notices.at(-1);
     facts.scannedNotice = { descriptions: n.descriptions, errors: n.errors, text: h.runner.text('noTextLayer') };
     h.runner.stop();
   }
-  // a PDF without a parent item: status is given its attachment key
+  // a PDF without a parent item: its record has no item
   {
-    const h = harness(base({ scriptRuns: { status: [STATUS, 0], extract: ['x', 0] } }));
+    const h = harness(base({ scriptRuns: { extract: ['x', 0] } }));
     h.runner.start('x');
     h.att1.parentID = null; h.att1.parentItemKey = undefined;
     await annotate(h, h.att1); await settle(600);
@@ -159,7 +159,7 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
   for (const [name, dir] of [['codexOther', '/home/u/.agents/skills/zotero-scholium'], ['codexSame', '/home/u/.codex/skills/zotero-scholium']]) {
     const h = harness({ env: { PATH: '/w/bin' }, present: ['/w/bin/uv.exe', dir + '/SKILL.md', dir + '/scripts/scholium.py'],
                         prefs: { 'extensions.scholium.agent': 'codex' }, codex: { skillAt: 'workdir' },
-                        scriptRuns: { status: [STATUS, 0], extract: ['x', 0] } });
+                        scriptRuns: { extract: ['x', 0] } });
     h.runner.start('x');
     await annotate(h); await settle(800);
     const start = h.log.codexProcs.flatMap(pr => pr.sent).find(m => m.method === 'turn/start');
@@ -224,14 +224,82 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
     facts.waitDone = await c.second;
     h.runner.stop();
   }
+  // the skill's own files at hand: the prompt has all there is to read, for each agent and language; a profile brings samples
+  const FILES = { 'SKILL.md': '---\nname: zotero-scholium\n---\n\n# The skill\nRun it.\n', 'examples/config.template.json': '{"highlights": []}\n',
+                  'examples/reading_note.template.html': '<h1>T</h1>\n', 'references/style-zh.md': '# 文风\n' };
+  const material = async (name, { extra = '', agent = 'claude', locale = 'zh-CN', profile = false, runs = {}, text, skillAt = SKILL } = {}) => {
+    const h = harness(Object.assign(base({ locale, scriptRuns: Object.assign({ extract: ['x', 0], text: text || APPENDIX }, runs) }),
+                                    agent === 'codex' ? { prefs: { 'extensions.scholium.agent': 'codex' }, codex: { skillAt: 'workdir' } } : {},
+                                    { present: ['/w/bin/uv.exe'].concat(Object.keys(FILES).map(f => `${skillAt}/${f}`), skillAt + '/scripts/scholium.py') }));
+    for (const [f, s] of Object.entries(FILES)) h.log.writes[`${skillAt}/${f}`] = s;
+    if (profile) h.log.writes[PROFILE_PATH] = '# Profile\n- follow the earlier annotations\n';
+    h.runner.start('x');
+    const p = await h.pane(h.item1); await settle(40);
+    h.runner.annotateFromPane(p.pane(), { extra }); await settle(800);
+    const start = h.log.codexProcs.flatMap(pr => pr.sent).find(m => m.method === 'turn/start');
+    facts[name] = { calls: calls(h).map(c => c.args.slice(2)), failed: failures(h), prompt: agent === 'codex' ? start && start.params.input[0].text : h.log.stdin[0] || null,
+                    inputs: start ? start.params.input.map(i => i.type) : null };
+    h.runner.stop();
+  };
+  await material('whole'); await material('wholeEnglish', { locale: 'en-US' });
+  await material('wholeCodex', { agent: 'codex', skillAt: '/home/u/.codex/skills/zotero-scholium' });
+  // what a failed step said is kept to its end, without the user's folders and the PDF's name
+  {
+    const h = harness(); h.runner.start('x');
+    const home = h.runner.home(), said = [];
+    h.runner.appendLog = async (ctx, l) => { said.push(...l); return true; };
+    await h.runner.preFailed({ logPath: 'x' }, 'extract', { exitCode: 1, out: 'Traceback\n' + 'y'.repeat(200) + "\nFileDataError: Failed to open file '" + home + '/Zotero/storage/K/A SECRET TITLE ' + 'of a long paper '.repeat(20) + ".pdf' as type pdf." });
+    facts.said = JSON.parse(said[0]).said;
+    h.runner.stop();
+  }
+  // ■ before the extract's process is asked for is no failure; a run that waited for another's extract, which failed, says so
+  {
+    const h = harness(); h.runner.start('x');
+    const said = []; h.runner.appendLog = async (ctx, l) => { said.push(...l.map(x => JSON.parse(x))); return true; };
+    const stopped = await h.runner.preExtract(async () => null, { current: null, logPath: 'x' }, 'ATT1', 60000);
+    let release; const gate = new Promise(r => { release = r; });
+    const first = h.runner.preExtract(async () => { await gate; return { exitCode: 1, out: 'boom' }; }, { current: null, logPath: 'first' }, 'ATT1', 60000);
+    const second = h.runner.preExtract(async () => null, { current: null, logPath: 'second', running: {} }, 'ATT1', 60000);
+    release();
+    facts.quiet = { stopped, first: await first, second: await second, said: said.map(m => [m.step, m.said]) };
+    h.runner.stop();
+  }
+  await material('styled', { profile: true, runs: { samples: ['[{"title": "Earlier"}]\n', 0] } });
+  await material('samplesFail', { profile: true, runs: { samples: ['', 2] } });
+  await material('tooLong', { text: 'Index (line numbers of this file)\nmain text: lines 8-1800\nreferences: line 1801 (p.20)\n' + ('y'.repeat(100) + '\n').repeat(1900) });
+  // the paper's record as `status` prints it
+  {
+    const h = harness({ existing: [['zotero-scholium'], ['zotero-scholium'], []], notes: [['zotero-scholium'], []] });
+    Object.assign(h.item1, { getField: f => ({ title: 'A Title', date: '2017-06-12 June 2017', proceedingsTitle: 'Proc', DOI: '10.1/x' })[f] || '',
+                             getCreators: () => [{ firstName: 'Ada', lastName: 'Ampère', creatorTypeID: 1 }, { lastName: 'A Group', fieldMode: 1, creatorTypeID: 1 },
+                                                 { firstName: 'Ed', lastName: 'Itor', creatorTypeID: 2 }] });
+    h.runner.start('x');
+    const job = await h.runner.resolve(h.item1);
+    facts.record = h.runner.paperRecord(Object.assign(job, { profile: PROFILE_PATH }));
+    h.runner.stop();
+  }
+  // the paper's language against the user's, from its letters; the prompt then says whether each highlight has a translation
+  {
+    const EN = 'The model reads the whole sequence at once and keeps it. '.repeat(20), ZH = '该模型一次读入整个序列并保留它，SAA 方法。'.repeat(20);
+    const JA = 'このモデルは系列全体を一度に読み込みます。'.repeat(20), RU = 'Модель читает всю последовательность сразу. '.repeat(20);
+    facts.foreign = {};
+    for (const locale of ['zh-CN', 'zh-TW', 'ja-JP', 'ru-RU', 'en-US', 'de']) {
+      const h = harness({ locale });
+      facts.foreign[locale] = [EN, ZH, JA, RU, 'short'].map(s => h.runner.foreignText(s));
+      if (['en-US', 'de'].includes(locale)) (facts.foreignLatin = facts.foreignLatin || {})[locale] = h.runner.foreignText('Das Modell liest die ganze Folge auf einmal und behält sie. '.repeat(20));
+    }
+  }
+  await material('foreign_', { text: 'Index\nmain text: lines 3-40\n' + '12 The model reads the whole sequence at once and keeps it.\n'.repeat(38) });
+  await material('native', { text: 'Index\nmain text: lines 3-40\n' + '12 该模型一次读入整个序列并把它保留下来。\n'.repeat(38) });
+  await material('foreignEnglish', { locale: 'en-US', text: 'Index\nmain text: lines 3-40\n' + '12 该模型一次读入整个序列并把它保留下来。\n'.repeat(38) });
   process.stdout.write(JSON.stringify(facts));
 })().catch(e => { process.stderr.write(String(e.stack || e)); process.exit(1); });
 """
 
 OUT = "/data/scholium/papers/ATT1"
 SCRIPT_PY = "/home/u/.claude/skills/zotero-scholium/scripts/scholium.py"
-STATUS = '{"item":{"key":"ITEM1","title":"Paper ITEM1"},"attachments":[]}'
-STATUS_ARGS = ["run", SCRIPT_PY, "status", "ITEM1"]
+STATUS = ('{"item":{"key":"ITEM1","title":"Paper ITEM1","year":"","authors":[],"date":"","venue":"","doi":"","url":""},'
+          '"pdfs":[{"key":"ATT1","this_paper":true,"own":0,"others":0,"own_by_type":{},"own_by_color":{}}],"notes":[],"profile":null}')
 EXTRACT_ARGS = ["run", SCRIPT_PY, "extract", "--config", OUT + "/paper.json", "--sentences", OUT + "/sentences.json", "--out", OUT + "/sentences.txt"]
 ZH_LINES = ("插件已经运行了 status（第 1 步）和 extract（第 2 步），不要再运行它们（用户的附加要求需要 extract 的其他选项时除外）：\n"
             f"- status 的输出：{STATUS}\n"
@@ -246,10 +314,10 @@ def facts(tmp_path_factory):
     return run_scenarios(SCENARIOS, tmp_path_factory)
 
 
-def test_status_and_extract_run_before_the_agent_with_its_command_and_environment(facts):
+def test_extract_runs_before_the_agent_with_its_command_and_environment(facts):
     f = facts["ok"]
     assert [(c["command"], c["args"], c["workdir"], c["port"]) for c in f["calls"]] == [
-        ("/w/bin/uv.exe", STATUS_ARGS, OUT, "23119"), ("/w/bin/uv.exe", EXTRACT_ARGS, OUT, "23119")]
+        ("/w/bin/uv.exe", EXTRACT_ARGS, OUT, "23119")], "the record comes from Zotero itself, and samples needs a profile"
     assert f["agent"] == 1 and ZH_LINES in f["prompt"]
     assert ZH_LINES.split("\n")[0] in f["prompt"] and f["prompt"].count("status") >= 2
     assert EN_LINES in facts["okEnglish"]["prompt"]
@@ -265,24 +333,26 @@ def test_the_prompt_says_where_the_main_text_ends_when_an_appendix_follows(facts
             ) in facts["appendixEnglish"]["prompt"]
 
 
-@pytest.mark.parametrize("name, ran", [("statusFails", 1), ("extractFails", 2)])
-def test_a_failure_leaves_them_to_the_agent(facts, name, ran):
-    f = facts[name]
-    assert len(f["calls"]) == ran and f["agent"] == 1
+def test_a_failure_leaves_it_to_the_agent_and_is_in_the_runs_log(facts):
+    f = facts["extractFails"]
+    assert len(f["calls"]) == 1 and f["agent"] == 1
     assert "插件已经运行了 status" not in f["prompt"]
+    assert f["failed"] == [{"step": "extract", "exit": 1, "late": False, "said": "Traceback\nOSError: no such file"}]
+    assert facts["ok"]["failed"] == []
 
 
 def test_a_scanned_pdf_ends_the_run_before_any_agent(facts):
     f = facts["scanned"]
-    assert len(f["calls"]) == 2 and f["agent"] == 0 and f["prompt"] is None
+    assert len(f["calls"]) == 1 and f["agent"] == 0 and f["prompt"] is None
     assert f["card"] == f["noText"] and f["job"] is False
 
 
-def test_a_status_that_never_ends_is_given_up_and_left_to_the_agent(facts):
+def test_an_extract_that_never_ends_is_given_up_and_left_to_the_agent(facts):
     t = facts["timeout"]
-    assert t["during"]["agent"] == 0 and 60000 in t["during"]["timers"]
+    assert t["during"]["agent"] == 0 and 180000 in t["during"]["timers"]
     assert t["during"]["live"] and t["during"]["reading"] in t["during"]["live"], "the live line says the PDF is being read"
     assert t["agent"] == 1 and t["calls"] == 1 and "插件已经运行了 status" not in t["prompt"]
+    assert [(f["step"], f["late"]) for f in t["failed"]] == [("extract", True)]
 
 
 def test_stop_during_the_pre_run_starts_no_agent(facts):
@@ -290,10 +360,10 @@ def test_stop_during_the_pre_run_starts_no_agent(facts):
     assert s == {"stopped": True, "kills": 1, "agent": 0, "job": False, "calls": 1}
 
 
-def test_a_group_paper_gives_status_its_group(facts):
+def test_a_group_paper_gives_samples_its_group(facts):
     g = facts["group"]
-    assert g["calls"][0]["args"] == ["run", SCRIPT_PY, "status", "ITEM1", "--group", "777"] and g["agent"] == 1
-    assert g["calls"][1]["workdir"] == "/data/scholium/papers/ATT1_g777"
+    assert g["calls"][1]["args"] == ["run", SCRIPT_PY, "samples", "--exclude", "ITEM1", "--group", "777"] and g["agent"] == 1
+    assert [c["workdir"] for c in g["calls"]] == ["/data/scholium/papers/ATT1_g777"] * 2
 
 
 def test_a_question_runs_only_extract_and_a_missing_skill_nothing_before_the_agent(facts):
@@ -303,16 +373,15 @@ def test_a_question_runs_only_extract_and_a_missing_skill_nothing_before_the_age
 
 def test_the_live_lines_steps_follow_the_pre_run(facts):
     s = facts["steps"]
-    during_status, during_extract, agent = s["steps"]
-    assert during_status.startswith(s["reading"] + " · 已用 "), "status: what is happening, not the agent's start"
+    during_extract, agent = s["steps"]
     assert during_extract.startswith("第 1/4 步 提取句子 · 已用 ")
-    assert s["agent"] == 1 and agent.startswith("第 2/4 步 通读论文 · 已用 "), "the agent goes on after status and extract"
+    assert s["agent"] == 1 and agent.startswith("第 2/4 步 通读论文 · 已用 "), "the agent goes on after extract"
 
 
 def test_stop_while_the_pre_runs_process_is_created_kills_it_and_ends_the_run(facts):
     s = facts["stopWhileCreated"]
     assert s["pending"] and s["stopped"]
-    assert s == dict(s, kills=1, job=False, agent=0) and 60000 not in s["timers"], "no wait for the status deadline"
+    assert s == dict(s, kills=1, job=False, agent=0) and 180000 not in s["timers"], "no wait for the extract's deadline"
 
 
 def test_a_scanned_pdfs_notice_is_its_whole_message_as_an_error(facts):
@@ -320,9 +389,9 @@ def test_a_scanned_pdfs_notice_is_its_whole_message_as_an_error(facts):
     assert n["descriptions"] == [n["text"]] and n["errors"] == 1
 
 
-def test_a_pdf_without_a_parent_gives_status_its_attachment_key(facts):
+def test_a_pdf_without_a_parent_has_a_record_without_an_item(facts):
     s = facts["standalone"]
-    assert s["calls"][0]["args"] == ["run", SCRIPT_PY, "status", "ATT1"] and len(s["calls"]) == 2
+    assert '- status 的输出：{"item":null,"pdfs":[{"key":"ATT1","this_paper":true,' in s["prompt"] and len(s["calls"]) == 1
     assert s["agent"] == 1 and "插件已经运行了 status" in s["prompt"]
 
 
@@ -377,3 +446,81 @@ def test_a_wait_for_another_runs_extract_ends_at_a_stop_or_in_time(facts):
     assert facts["waitStop"] == {"stopped": True, "during": {"cancelled": True}}, "■ ends the wait at once"
     assert facts["waitLate"] is None, "out of time: the agent extracts itself"
     assert facts["waitDone"] == {"lines": 3}, "otherwise what the other run wrote"
+
+
+def blocks(prompt):
+    """{ name or path: text } of the marks in a prompt."""
+    return {m[2] or m[1]: m[4] for m in re.finditer(r'<([a-z-]+)-([a-z0-9]{4,8})(?: path="([^"]*)")?>\n(.*?)\n</\1-\2>', prompt, re.S)
+            for m in [(m[0], m[1], m[3], m[2], m[4])]}
+
+
+def test_the_prompt_has_all_there_is_to_read(facts):
+    skill = "/home/u/.claude/skills/zotero-scholium"
+    prompt = facts["whole"]["prompt"]
+    b = blocks(prompt)
+    assert b[skill + "/SKILL.md"] == "# The skill\nRun it.", "without its front matter"
+    assert b[skill + "/examples/config.template.json"] == '{"highlights": []}' and b[skill + "/references/style-zh.md"] == "# 文风"
+    assert b[skill + "/examples/reading_note.template.html"] == "<h1>T</h1>" and '"attachment_key": "ATT1"' in b[OUT + "/paper.json"]
+    assert b["status"] == STATUS and "samples" not in b
+    text = b["paper-text"].split("\n")
+    assert text[0] == "Index (line numbers of this file)" and len(text) == 660, "the main text; the appendix stays in its file"
+    assert f"论文正文到 {OUT}/sentences.txt 的第 660 行为止；后面的参考文献和附录（到第 1695 行）在这个文件里，只读正文点名的必要部分和用户要求的部分。" in prompt
+    assert prompt.startswith("按 zotero-scholium 技能的说明，为下面这篇论文标注") and "插件已经运行了 status" not in prompt
+    assert "不要再调用技能，不要再读这些文件，也不要再运行 status、extract（" in prompt
+    assert prompt.index("</paper-text-") < prompt.index("- 条目 key：ITEM1") < prompt.index("最后的回复只写一行中文")
+    english = facts["wholeEnglish"]["prompt"]
+    assert english.startswith("Follow the zotero-scholium skill's description below to annotate the paper below")
+    assert "Do not call the skill, read these files or run status or extract again" in english
+    assert skill + "/references/style-zh.md" not in blocks(english) and len(blocks(english)["paper-text"].split("\n")) == 660
+
+
+def test_codex_gets_the_material_in_place_of_the_skill_item(facts):
+    c = facts["wholeCodex"]
+    assert c["inputs"] == ["text"] and "# The skill" in c["prompt"] and "apply_patch" in c["prompt"]
+    assert facts["codexSame"]["skill"], "without the material the skill goes along as before"
+
+
+def test_a_failed_steps_words_are_kept_to_their_end_without_the_papers_name(facts):
+    assert facts["said"].endswith("\nFileDataError: Failed to open file '~/Zotero/storage/K/<PDF>' as type pdf.")
+    assert "SECRET" not in facts["said"] and len(facts["said"]) <= 300
+
+
+def test_only_an_extract_that_failed_is_noted(facts):
+    assert facts["quiet"] == {"stopped": None, "first": None, "second": None,
+                              "said": [["extract", "boom"], ["extract", "another run's extract of the paper gave nothing"]]}
+
+
+def test_a_text_too_long_for_the_prompt_is_read_in_parts(facts):
+    p = facts["tooLong"]["prompt"]
+    assert "paper-text" not in blocks(p) and "论文正文太长，没有附上：\n- extract 写好了 " in p and "这几段在同一次回复里一起读" in p
+
+
+def test_a_profile_brings_the_earlier_annotations_samples(facts):
+    s = facts["styled"]
+    assert [c[0] for c in s["calls"]] == ["extract", "samples"] and s["calls"][1] == ["samples", "--exclude", "ITEM1"]
+    assert blocks(s["prompt"])["samples"] == '[{"title":"Earlier"}]' and "# Profile" in blocks(s["prompt"])["/data/scholium/profile.md"]
+    assert "也不要再运行 status、extract、samples（" in s["prompt"]
+    f = facts["samplesFail"]
+    assert "samples" not in blocks(f["prompt"]) and "samples" not in f["prompt"].split("（用户的附加要求")[0].split("也不要再运行")[1]
+    assert f["failed"] == [{"step": "samples", "exit": 2, "late": False, "said": ""}]
+
+
+def test_the_record_is_what_status_prints(facts):
+    r = facts["record"]
+    assert r["item"] == {"key": "ITEM1", "title": "A Title", "year": "2017", "authors": ["Ada Ampère", "A Group"], "date": "2017-06-12 June 2017",
+                         "venue": "Proc", "doi": "10.1/x", "url": ""}
+    assert r["pdfs"][0] == {"key": "ATT1", "this_paper": True, "own": 2, "others": 1, "own_by_type": {"highlight": 2}, "own_by_color": {"#ffd400": 2}}
+    assert [(n["key"], n["own"]) for n in r["notes"]] == [("N0", True), ("N1", False)] and r["profile"] == "/data/scholium/profile.md"
+
+
+def test_the_prompt_says_whether_the_highlights_are_translated(facts):
+    #                                 English Chinese Japanese Russian too short
+    assert facts["foreign"] == {"zh-CN": [True, False, True, True, None], "zh-TW": [True, False, True, True, None],
+                                "ja-JP": [True, True, False, True, None], "ru-RU": [True, True, True, False, None],
+                                "en-US": [False, True, True, True, None], "de": [True, True, True, True, None]}
+    assert facts["foreignLatin"] == {"en-US": True, "de": None}, "a German paper"
+    assert "默认做重点句高亮（论文不是中文，每条高亮都要有评论 comment，只写这句的中文译文）、页边批注和阅读笔记；" in facts["foreign_"]["prompt"]
+    assert "默认做重点句高亮（论文本身是中文，不加评论）、页边批注和阅读笔记；" in facts["native"]["prompt"]
+    assert ("by default key-sentence highlights (the paper is not in the user's language: every highlight has a comment, which is only the "
+            "sentence's translation), margin notes") in facts["foreignEnglish"]["prompt"]
+    assert "默认做重点句高亮（评论只写译文，论文本身是中文时不加评论）、页边批注和阅读笔记；" in facts["ok"]["prompt"], "a text that does not tell"

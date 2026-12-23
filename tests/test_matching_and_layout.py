@@ -1391,3 +1391,28 @@ def test_the_sort_index_follows_the_reading_order_across_columns(pdf_path, tmp_p
     w = pi.words[0]
     pi.starts[tuple(w[5:8])] = 1234567
     assert pi.offset(w) == 999999, "six digits at most"
+
+
+def test_highlights_without_the_translation_the_notes_call_for_are_reported():
+    at = {"pageIndex": 0, "rects": [[0, 0, 1, 1]]}
+    mark = lambda i, comment="", text="The model reads the whole sequence at once and keeps every state.": {
+        "type": "highlight", "text": text, "comment": comment, "color": "#ffd400", "position": {"pageIndex": i, "rects": [[0, 0, 1, 1]]}}
+    margin = lambda comment: {"type": "text", "comment": comment, "position": at}
+    zh, en = margin("作者把误差的上界归结为锚点的覆盖半径，读实验时要对照这一点。"), margin("The bound rests on the covering radius of the anchors, which the experiments should confirm.")
+    kinds = lambda anns, cfg=None, note=None: [w["kind"] for w in cli.check_style(anns, dict(cli.DEFAULTS, **(cfg or {})), None, note)
+                                               if w["kind"] == "no_translation"]
+    bare, done = [mark(i) for i in range(4)], [mark(i, "模型一次读入整个序列。") for i in range(4)]
+    assert kinds(bare + [zh]) == ["no_translation"] and kinds(bare, note="<h1>T</h1><p>" + "这篇论文提出一种线性注意力，值得细读。" * 3 + "</p>") == ["no_translation"]
+    w = [w for w in cli.check_style(bare + [zh], dict(cli.DEFAULTS), None, None) if w["kind"] == "no_translation"][0]
+    assert w["reason"].startswith("4 of 4 highlights have no comment") and "comments: false" in w["reason"] and w["page"] == "1"
+    assert kinds(bare + [en]) == [], "notes in the paper's language"
+    de = margin("Die Schranke beruht auf dem Radius der Anker, und das ist nicht für alle Signale mit kurzen Spitzen gut genug.")
+    assert kinds(bare + [de]) == ["no_translation"], "German notes on an English paper"
+    own = [mark(i, text="该模型一次读入整个序列并保留每个状态，因此开销较大。") for i in range(3)]
+    assert kinds(own + done[:3] + [zh]) == [], "a Chinese paper whose English abstract is translated"
+    assert kinds(bare) == [], "highlights alone: nothing to tell by"
+    assert kinds([mark(i, text="该模型一次读入整个序列并保留每个状态，因此开销较大。") for i in range(4)] + [zh]) == [], "a paper in the user's language"
+    assert kinds(done[:3] + bare[3:]) == ["no_translation"], "one forgotten among translated ones"
+    assert kinds(done[:1] + bare[1:]) == [], "a few comments among many highlights are the user's way"
+    assert kinds(done + [zh]) == [] and kinds(bare + [zh], {"comments": False}) == []
+    assert "no_translation" not in cli.ADVISORY_STYLE, "it holds back the write"

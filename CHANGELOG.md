@@ -14,6 +14,8 @@
 - The configuration's name on the chip, under its answers and in the usage limit's line.
 - **Report a problem** on the settings page copies the setup check, the versions and the last errors and opens the bug
   report's form on GitHub.
+- Highlights without their translation are reported (`no_translation`) and hold back the write when most others have one or
+  the notes are in another language than the paper; `comments: false` in the configuration says that none are wanted.
 - A search box in the history finds words in the conversations of all papers and opens them; what runs or waits for other
   papers is listed there first. A click on the system's notification goes to its paper.
 
@@ -22,8 +24,14 @@
 - The first question of a conversation carries the paper's text (up to 160,000 characters, of a longer paper the main
   text), so that the agent answers at once instead of reading the skill, the profile and the text piece by piece first.
   Questions are answered also with a configuration that has no skill installed.
+- An annotation's prompt holds what the agent read first in several steps: the skill's description, the templates, the
+  profile, the paper's record, earlier annotations' samples and the main text. It says whether the highlights need a
+  translation.
+- The paper's record in that prompt is read from Zotero directly instead of through the skill's `status`. A first step
+  that fails is in the run's log with its reason.
 - The setup check's copied text has `~` and `<Zotero data>` in place of the user's folders, and no PDF file names, mail
   addresses or keys.
+- When entries of a configuration cannot be located, the tool says to correct them or leave them out.
 - A saved note's page citations and figures are links that open the PDF at that page. A copied answer has its citations
   as pages (`[p.4]`) instead of sentence numbers.
 - A conversation is shown where it was left, and a message that starts from the queue leaves the reader's place alone.

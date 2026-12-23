@@ -21,6 +21,7 @@
 | `summary_kind` | | `text` (default: visible margin text) or `note` (sticky notes) |
 | `preview_pages` | | pages rendered as PNG previews (default `[]`: none) |
 | `snap` | | accept phrases matching at similarity ≥ 0.95 and report them under `snapped` (default false) |
+| `comments` | true | `false`: the user wants highlights without translations; otherwise highlights without a `comment` are reported (`no_translation`) when most others have one or the notes are in another language than the paper |
 | `core_range` | | `[low, high]`: expected number of highlights in `core_color`; a count outside it is reported (`core_count`) without blocking `--apply` |
 | `banned_phrases` | | strings that must not occur in comments, margin texts or the note; each occurrence is a style warning |
 | `data_dir` | | Zotero data directory (inferred from the PDF path or Zotero's preferences by default); holds the profile and the plugin's token |

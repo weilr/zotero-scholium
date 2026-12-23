@@ -410,7 +410,7 @@ SCENARIOS = r"""
     const lines = h.log.writes[logPath].trim().split('\n').map(l => JSON.parse(l));
     facts.followUp = { calls: h.log.calls.length, resume: args[args.indexOf('--resume') + 1], prompt: h.log.stdin[1], prevented,
                        cleared: p.pane().input.value, prompts: entries.filter(e => e[0] === 'scholium-entry prompt').map(e => e[1]),
-                       entries: entries.length, markers: lines.filter(l => l.type === 'scholium' && !['run', 'time', 'counts'].includes(l.subtype)).map(l => l.text),
+                       entries: entries.length, markers: lines.filter(l => l.type === 'scholium' && !['run', 'time', 'counts', 'prefailed'].includes(l.subtype)).map(l => l.text),
                        inits: lines.filter(l => l.type === 'system' && l.subtype === 'init').length, state: p.view().state,
                        conversations: convs(h).length, times: entries.filter(e => e[0] === 'scholium-meta').length,
                        cards: entries.filter(e => e[0].startsWith('scholium-card')).length, counts: lines.filter(l => l.subtype === 'counts').length };
@@ -1702,7 +1702,7 @@ SCENARIOS = r"""
     const ANSWER = [ev({ type: 'system', subtype: 'init', apiKeySource: 'none', model: 'claude-opus-5-5', session_id: 'Q1' }),
                     tool('Skill', { skill: 'zotero-scholium' }), answer('Launching skill: zotero-scholium'), said(reply), 'HOLD',
                     ev({ type: 'result', subtype: 'success', is_error: false, result: reply, session_id: 'Q1' })];
-    const marks = () => convLines(h).filter(l => l.type === 'scholium' && !['run', 'time', 'counts'].includes(l.subtype));
+    const marks = () => convLines(h).filter(l => l.type === 'scholium' && !['run', 'time', 'counts', 'prefailed'].includes(l.subtype));
     const h = harness({ scripts: [ANSWER, SCRIPT.concat([LAST, RESULT]), SCRIPT.concat([LAST, RESULT])] });
     h.runner.start('x');
     const p = await h.pane(h.item1);
@@ -1813,7 +1813,7 @@ SCENARIOS = r"""
     const turn = sent.find(m => m.method === 'turn/start');
     const injected = sent.find(m => m.method === 'thread/inject_items');
     facts[inject ? 'goneCodex' : 'goneCodexText'] = {
-      methods, marks: lines.filter(l => l.type === 'scholium' && !['run', 'time', 'counts'].includes(l.subtype)).map(l => Object.assign({}, l, { text: l.text && l.text.slice(0, 40) })),
+      methods, marks: lines.filter(l => l.type === 'scholium' && !['run', 'time', 'counts', 'prefailed'].includes(l.subtype)).map(l => Object.assign({}, l, { text: l.text && l.text.slice(0, 40) })),
       runs: lines.filter(l => l.subtype === 'run').map(l => l.user), items: injected && injected.params.items,
       prompt: turn && turn.params.input[0].text, skill: !!(turn && turn.params.input.some(i => i.type === 'skill')),
       entries: p.view().flat.slice(-5).map(e => [e[0], e[1].slice(0, 60)]), state: noteOf(h),
@@ -2966,7 +2966,7 @@ def test_section_shows_the_transcript_like_claude_code(facts):
     o = facts["otherAfter"]
     assert o["flat"] == []
     assert o["state"] is None and o["stateKind"] == "scholium-state info", "nothing of another paper's run"
-    assert facts["logLines"] == 19, "the run's own line, the Annotate line, Claude Code's events, the numbers counted, when it ended"
+    assert facts["logLines"] == 20, "the run's own line, the Annotate line, that no Python was found for extract, Claude Code's events, the numbers counted, when it ended"
     assert re.fullmatch(r"/data/scholium/papers/ATT1/conversations/annotate-claude-\d{8}-\d{6}\.jsonl", facts["revealed"][0])
     c = facts["firstConversation"]
     assert c["files"] == ["/data/scholium/papers/ATT1/conversations/annotate-claude-TIME.jsonl"]
@@ -3491,7 +3491,7 @@ def test_usage_limit_pauses_the_queue_and_continues_after_the_reset(facts):
     r = facts["limitResumed"]
     assert r["calls"] == 3 and r["resume"] == "S1" and r["order"] == ["ATT1", "continue", "ATT2"]
     assert r["prompt"] == "额度已恢复。请从中断的地方继续完成上面的任务，规则不变。"
-    assert "额度已恢复，接着中断的地方继续" in r["entries"] and r["markers"] == ["prompt", "continue", "counts", "time"] and r["inits"] == 2
+    assert "额度已恢复，接着中断的地方继续" in r["entries"] and r["markers"] == ["prompt", "prefailed", "continue", "counts", "time"] and r["inits"] == 2
     assert r["runs"] == [["claude", "批注这篇"], ["claude", None]], "the continuation is the same turn"
     assert run_time(r["cards"]) == [CARD], "the annotation's card, once it went on to its end"
     assert r["state1"] is None and r["paused"] is None and r["waits"] == []
@@ -3593,7 +3593,7 @@ def test_codex_transcript_state_and_log_read_like_claude_codes(facts):
     assert r["stateTitle"] == "输入 190k · 缓存写入 0 · 缓存读取 2,410k · 输出 47k"
     # deltas and start-up chatter stay out of the log; the run starts and ends as Claude Code's does
     assert not any(m.endswith("Delta") or m.endswith("delta") or "startupStatus" in m for m in r["logged"])
-    assert r["logged"][:2] == ["scholium", "system"] and r["logged"][-3:] == ["result", "scholium", "scholium"]   # the numbers counted, the end
+    assert r["logged"][:3] == ["scholium", "scholium", "system"] and r["logged"][-3:] == ["result", "scholium", "scholium"]   # the numbers counted, the end
     assert "item/commandExecution/requestApproval" in r["logged"] and r["userMessages"] == 0, "the user's message is the plugin's own line"
     assert r["init"] == {"type": "system", "subtype": "init", "agent": "codex", "model": "gpt-6-luna", "session_id": "T1"}
     assert r["result"] == {"type": "result", "agent": "codex", "subtype": "success", "is_error": False, "result": "Done.\n" + SUMMARY,
@@ -3732,7 +3732,7 @@ def test_a_failed_connection_gets_one_more_try(facts):
     assert ok["turns"] == 2 and ok["queue"] == 0 and ok["state"] is None
     assert run_time(ok["cards"]) == [CODEX_CARD], "the second try is the annotation's: its card, and no red card"
     # one log, the first try kept: two starts, the retry line between them
-    assert ok["marks"] == ["prompt", "retry", "counts"] and ok["inits"] == 2   # the extra instructions are logged once
+    assert ok["marks"] == ["prompt", "prefailed", "retry", "prefailed", "counts"] and ok["inits"] == 2   # the extra instructions are logged once
     assert ok["runs"] == [["codex", "批注这篇\n附加要求：只标注方法部分"], ["codex", None]], "the second try is the same turn"
     assert ok["entries"][:4] == [["scholium-entry prompt", "批注这篇\n附加要求：只标注方法部分"],
                                  ["scholium-entry final error", "workspace routing discovery timed out"],
@@ -3741,7 +3741,7 @@ def test_a_failed_connection_gets_one_more_try(facts):
     again = r["again"]
     assert again["turns"] == 2 and again["queue"] == 0 and again["state"] is None
     assert again["cards"] == [["scholium-card failed", "workspace routing discovery timed out重试"]], "the last try's card, with Retry"
-    assert again["marks"] == ["prompt", "retry"] and again["notifications"] == []
+    assert again["marks"] == ["prompt", "prefailed", "retry", "prefailed"] and again["notifications"] == []
     assert again["waiting"]["last"][0] == ["scholium-entry final error", "stream disconnected before completion"]
     assert r["cancelled"] == {"queue": 0, "turns": 1, "last": ["scholium-card failed", "已取消重试"], "active": 0}
     assert r["refused"] == {"turns": 1, "queue": 0}
@@ -4202,7 +4202,7 @@ def test_cancel_ends_a_paused_paper_in_its_log_and_section(facts):
 def test_a_second_try_paused_by_the_limit_continues_as_any_run(facts):
     p = facts["pauseAfterRetry"]
     assert p["waiting"] == [False, 0] and p["calls"] == 3
-    assert p["marks"] == ["run", "prompt", "retry", "run", "run", "continue", "counts", "time"], "the annotation's end, counted"
+    assert p["marks"] == ["run", "prompt", "prefailed", "retry", "run", "prefailed", "run", "continue", "counts", "time"], "the annotation's end, counted"
 
 
 def test_the_state_line_is_the_conversation_shown(facts):

@@ -873,7 +873,7 @@ def test_the_runner_sets_the_plugin_to_the_fake_codex(tmp_path):
     assert open(os.path.join(folder, "fake_codex.py"), "rb").read() == open(live.FAKE_CODEX_PY, "rb").read()
 
 
-def test_the_codex_skill_copy_and_its_slow_status(tmp_path):
+def test_the_codex_skill_copy_and_its_slow_extract(tmp_path):
     export = tmp_path / "export"
     write(export / "skills" / "zotero-scholium" / "SKILL.md", "---\nname: zotero-scholium\n---\n")
     write(export / "skills" / "zotero-scholium" / "scripts" / "scholium.py", "import sys\n\ndef main():\n    return 0\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n")

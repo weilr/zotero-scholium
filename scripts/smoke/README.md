@@ -253,7 +253,7 @@ turn/interrupt, …) and plays the one-click annotation: it reads `sentences.txt
 placeholder comments, and runs the skill's own `scholium.py --apply` against the throwaway's port (refused when the
 port is missing or 23119), and ends with the closing line the prompt asks for: in the user's language it names, with
 its label for the warnings left and its word for none; any other turn gets one sentence. `--stop-prerun` first presses
-■ during an Annotate's pre-run (the skill copy's `status` waits while `<run>\codex-home\SLOW_PRERUN` is there).
+■ during an Annotate's pre-run (the skill copy's `extract` waits while `<run>\codex-home\SLOW_PRERUN` is there).
 `shots\facts.json` records each process the plugin starts, with its port and `UV_CACHE_DIR`, and the live line's words
 and step.
 

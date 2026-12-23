@@ -141,8 +141,8 @@ var ScholiumRunner = {
   CODEX_LIST_MS: 10000,     // the longest a run waits for the servers' list, when Codex never listed them
   CHECK_MS: 10000,          // the longest the setup check waits for a program's answer
   MAX_OUTPUT_TOKENS: 32000, // one turn's output, thinking included, in an annotation's Claude Code runs (runClaude)
-  PRE_STATUS_MS: 60000,     // the longest the pre-run's status is waited for (preRun)
-  PRE_EXTRACT_MS: 180000,   // and its extract
+  PRE_EXTRACT_MS: 180000,   // the longest the pre-run's extract is waited for (preRun)
+  PRE_SAMPLES_MS: 20000,    // and its samples
   LOGIN_PATH_MS: 5000,      // the longest the login shell is waited for when its PATH is read (loginPath)
   loginPathRead: null,      // the promise of the login shell's PATH, read once a session; "" when there is none
   cites: null,              // { key, map, figures } the sentences and figures of the paper whose transcript is being drawn

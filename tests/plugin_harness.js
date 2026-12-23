@@ -629,6 +629,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
     setTimeout: laterTimeout, clearTimeout: clearLater,
     Zotero: {
       debug() {}, locale, DataDirectory: { dir: '/data' },
+      CreatorTypes: { getName: id => ({ 1: 'author', 2: 'editor' })[id] },
       Libraries: { userLibraryID: 1,
                    get: id => (id === 1 ? { libraryID: 1, libraryType: 'user', editable: true, filesEditable: true }
                      : groups[id] ? Object.assign({ libraryID: id, libraryType: 'group', editable: true, filesEditable: true }, groups[id]) : false) },

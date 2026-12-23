@@ -106,6 +106,7 @@ DEFAULTS = {
     "band_min_font_size": 8,    # a top or bottom band without room at its font size is set smaller, down to this size;
                                 # without room even then it becomes a sticky note
     "core_range": None,         # [low, high]: expected number of highlights in core_color; outside it an advisory style warning
+    "comments": True,           # False: highlights without comments are meant so (no `no_translation` warning)
     "banned_phrases": [],       # strings that must not occur in comments, margin texts or the note (reported as style warnings)
     "sentences": None,          # sentences.json written by `extract --sentences` (default: <out_dir>/sentences.json)
 }
@@ -1931,6 +1932,40 @@ def _text_defects(s, page=False):
     return found
 
 
+def _letters(text):
+    """The letters most of a text is written in: "kana", "hangul", "han", "cyrillic" or "latin", and how much there is of
+    it. A word of Latin letters weighs about as much as a character; Japanese is written with Chinese characters as well."""
+    text = TAG_RE.sub(" ", MATH_RE.sub(" ", text or ""))
+    n = {"kana": len(KANA_RE.findall(text)), "hangul": len(re.findall(r"[\uac00-\ud7af]", text)), "han": len(re.findall(r"[\u3400-\u9fff]", text)),
+         "cyrillic": len(CYRILLIC_RE.findall(text)), "latin": len(re.findall(r"[A-Za-z]", text)) / 4}
+    total = sum(n.values())
+    return ("kana" if n["kana"] > 0.1 * total else max(n, key=n.get)), total
+
+
+def _script(text):
+    """A text's letters (_letters), or for Latin ones "english" or "local" by the commonest words (_number_convention); None
+    for a short text, or when these do not tell."""
+    letters, total = _letters(text)
+    if total < 20:
+        return None
+    return _number_convention(TAG_RE.sub(" ", text), None) if letters == "latin" else letters
+
+
+def _untranslated(marks, annotations, note_html):
+    """The highlights without a comment where a translation is expected: most of those in the same letters have one (a Chinese
+    paper's own sentences need none beside its translated English abstract), or none has and the
+    margin notes and the reading note are written in another language than the highlighted text, as far as _script tells."""
+    bare = [a for a in marks if not (a.get("comment") or "").strip()]
+    if len(bare) < len(marks):
+        letters = _letters(" ".join(a.get("text") or "" for a in marks if a not in bare))[0]
+        alike = [a for a in marks if _letters(a.get("text"))[0] == letters]
+        bare = [a for a in alike if a in bare]
+        return bare if 2 * len(bare) <= len(alike) else []
+    own = _script(" ".join([a.get("comment") or "" for a in annotations if a["type"] in ("text", "note")] + [note_html or ""]))
+    paper = _script(" ".join(a.get("text") or "" for a in marks))
+    return bare if own and paper and own != paper else []
+
+
 def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
     """Mechanical style checks on the generated annotations and the note; each finding is a warning.
 
@@ -1940,7 +1975,8 @@ def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
     own earlier ones excepted unless `cleanup` is false), text the tool already wrote on the same page when `cleanup` is
     false (`duplicate_existing`), the tool's annotations that the user changed in Zotero and a rewrite with `cleanup` would
     delete, or change in what the user changed (`user_edit`; `plan`: the rewrite in place, else they are deleted and
-    written again), the number of core-coloured highlights against `core_range` (advisory: it does not
+    written again), highlights without the translation the others or the notes' language call for (`no_translation`,
+    unless `comments` is false), the number of core-coloured highlights against `core_range` (advisory: it does not
     block --apply), a reading note without its <h1> title (`note_title`), and mathematics in the note (a double
     backslash inside a math node, LaTeX outside one).
     """
@@ -2013,6 +2049,11 @@ def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
                                  "reason": f"the user changed the tool's reading note ({n['key']}) in Zotero after the tool wrote it, and "
                                            "note_replace would replace it (their version would go to Zotero's trash): keep their changes "
                                            f"in note_html, or {USER_EDIT_ASK}"})
+    bare = _untranslated(marks, annotations, note_html) if cfg.get("comments", True) else []
+    if bare:
+        warnings.append({"kind": "no_translation", "page": page_number(bare[0]), "text": (bare[0].get("text") or "")[:60],
+                         "reason": f"{len(bare)} of {len(marks)} highlights have no comment, the translation of their sentence: add it to each; "
+                                   "only when the user wants highlights without translations, set comments: false"})
     if cfg.get("core_range"):
         lo, hi = cfg["core_range"]
         core = cfg["core_color"].lower()
@@ -4363,7 +4404,7 @@ def config_problems(raw):
         v = raw.get(k)
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 4 <= v <= 36):
             problems.append(f"{k} must be a number between 4 and 36")
-    for k in ("cleanup", "cleanup_external", "note_replace", "snap"):
+    for k in ("cleanup", "cleanup_external", "note_replace", "snap", "comments"):
         if raw.get(k) is not None and not isinstance(raw[k], bool):
             problems.append(f"{k} must be true or false")
 
@@ -4751,7 +4792,7 @@ def _main(argv, lock):
         blocking = [w for w in report["style_warnings"] if w["kind"] not in accepted | ADVISORY_STYLE]
         blockers = []
         if missed and not args.allow_missed:
-            blockers.append("some phrases could not be located; correct them or pass --allow-missed")
+            blockers.append("some entries could not be located (missed); correct them or leave them out, then apply again")
         if blocking and not args.allow_warnings:
             blockers.append("style warnings are reported (" + ", ".join(sorted({w["kind"] for w in blocking})) +
                             "); correct them, or accept a deliberate exception with --accept KIND")

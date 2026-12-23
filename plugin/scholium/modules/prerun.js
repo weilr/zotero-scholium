@@ -7,10 +7,10 @@ Object.assign(ScholiumRunner, {
   // the run's current one, which ■ kills. null after ■ or a stop, and once one came while the process was being created
   preRunner(job, ctx, script, env) {
     const runner = job.scriptRun || {}, running = ctx.running, key = ctx.key;
-    return async (args, ms, workdir) => {
+    return async (args, ms, workdir, more = {}) => {
       if (running.stopAsked || !this.alive(running)) return null;
       const proc = await this.subprocess().call(Object.assign({ command: runner.command, arguments: runner.prefix.concat([script], args),
-                                                                 workdir }, env));
+                                                                 workdir }, env, more));
       if (running.stopAsked || !this.alive(running)) {   // the plugin stopped, or ■, while the process was being created
         try { proc.kill(); } catch (e) {}
         ctx.current = { key, proc, cancelled: true };
@@ -28,15 +28,18 @@ Object.assign(ScholiumRunner, {
   // the text of the paper shown for the prompt of a question that starts a session, so that the agent answers from it instead
   // of reading the skill's files and the text piece by piece: { text, lines }; of a longer paper its main text, with
   // the lines it takes and what the file has after it: { text, lines, last }. null when neither fits, or without a
-  // text that is the PDF's of now
-  async questionText(job) {
+  // text that is the PDF's of now. `main`: the main text alone also of a shorter paper, when more than the references'
+  // heading follows it
+  async questionText(job, main = false) {
     if (job.resume || !(job.textReady || (job.pre && job.pre.lines >= 0))) return null;
     try {
       const all = (await IOUtils.readUTF8(PathUtils.join(this.outDir(this.keyOf(job.att)), "sentences.txt"))).replace(/\r\n?/g, "\n");
       const lines = all.replace(/\n$/, "").split("\n");
       if (!all.trim()) return null;
-      if (this.textSize(all) <= this.QUESTION_TEXT_CHARS) return { text: all.trimEnd(), lines: lines.length };
-      const main = /^main text: lines (\d+)-(\d+)$/m.exec(all.slice(0, 4000)), last = main ? Number(main[2]) : 0;
+      const index = /^main text: lines (\d+)-(\d+)$/m.exec(all.slice(0, 4000)), last = index ? Number(index[2]) : 0;
+      if (this.textSize(all) <= this.QUESTION_TEXT_CHARS && !(main && last > 0 && last + 3 < lines.length)) {
+        return { text: all.trimEnd(), lines: lines.length };
+      }
       const text = last > 0 && last < lines.length ? lines.slice(0, last).join("\n") : "";
       return text && this.textSize(text) <= this.QUESTION_TEXT_CHARS ? { text, lines: lines.length, last } : null;
     } catch (e) { this.log("text not read: " + e); return null; }
@@ -63,7 +66,25 @@ Object.assign(ScholiumRunner, {
     return parts.length > 1 ? parts : null;
   },
 
-  // `extract` of a paper (its key of keyOf) into its output folder by a preRunner: { lines (of sentences.txt), main (its
+  // whether a paper is in another language than the user's, by the letters of its text and, among Latin ones, by English's
+  // commonest words: true, false, or null when they do not tell (a German user and a French paper)
+  foreignText(text) {
+    const count = re => (String(text).slice(0, 60000).match(re) || []).length;
+    const n = { han: count(/[\u3400-\u9fff]/g), kana: count(/[\u3040-\u30ff]/g), hangul: count(/[\uac00-\ud7af]/g), cyrillic: count(/[\u0400-\u04ff]/g),
+                latin: count(/[A-Za-z]/g) / 4 };   // a word of Latin letters weighs about as much as a character
+    const all = Object.values(n).reduce((a, b) => a + b, 0);
+    if (all < 50) return null;
+    const is = n.kana > 0.1 * all ? "ja" : n.hangul > 0.3 * all ? "ko" : n.cyrillic > 0.3 * all ? "ru" : n.han > 0.3 * all ? "zh" : "latin";
+    const own = String(this.lang()).slice(0, 2), user = ["ja", "ko", "ru", "zh"].includes(own) ? own : "latin";
+    if (is !== "latin" || user !== "latin") return is !== user;
+    // both in Latin letters: English is told by its commonest words; two other languages are not told apart
+    const words = String(text).slice(0, 60000).match(/[A-Za-z\u00c0-\u024f]+/g) || [];
+    const english = words.filter(w => /^(?:the|of|and|is|are|that|with|we|this|from|by|which)$/i.test(w)).length > 0.08 * words.length;
+    return english ? own !== "en" : own === "en" ? true : null;
+  },
+
+  // `extract` of a paper (its key of keyOf) into its output folder by a preRunner: { lines (of sentences.txt), foreign
+  // (foreignText, when the letters tell), main (its
   // index's main text lines [first, last], when the index gives them), parts (readParts of lines 1 to the main text's
   // last, when one read does not take them) }; { scanned } for a PDF without a text layer (exit code 3); { cancelled }
   // after ■; null when it failed or did not end in time
@@ -75,7 +96,8 @@ Object.assign(ScholiumRunner, {
       const all = text.split(/\r?\n/);
       const main = /^main text: lines (\d+)-(\d+)\r?$/m.exec(text.slice(0, 4000));
       const parts = main ? this.readParts(all, Number(main[2])) : null;
-      return Object.assign({ lines: all.length - (/\n$/.test(text) ? 1 : 0) },
+      const foreign = this.foreignText(text);
+      return Object.assign({ lines: all.length - (/\n$/.test(text) ? 1 : 0) }, foreign === null ? {} : { foreign },
                            main ? { main: [Number(main[1]), Number(main[2])] } : {}, parts ? { parts } : {});
     };
     const other = this.extracting.get(k);
@@ -91,15 +113,20 @@ Object.assign(ScholiumRunner, {
       running.onStopAsked = null;
       if (waited === "stopped") return { cancelled: true };
       // An earlier text can survive a failed extract. Share the result, not whatever file was left behind.
-      return waited === "late" || (waited && waited.cancelled) ? null : waited;
+      if (waited && waited !== "late" && !waited.cancelled) return waited;
+      await this.preFailed(ctx, "extract", { late: waited === "late", out: "another run's extract of the paper gave nothing" });
+      return null;
     }
     const mine = (async () => {
       const extract = await run(["extract", "--config", this.paperPath(k), "--sentences", PathUtils.join(out, "sentences.json"), "--out", txt],
-                                ms, out);
+                                ms, out, { stderr: "stdout" });   // what it says when it fails (preFailed)
       if (ctx.current && ctx.current.cancelled) return { cancelled: true };
-      if (!extract || extract.late) return null;
-      if (extract.exitCode === 3) return { scanned: true };
-      if (extract.exitCode !== 0) return null;
+      if (!extract) return null;   // ■ or a stop before the process was there
+      if (!extract.late && extract.exitCode === 3) return { scanned: true };
+      if (extract.late || extract.exitCode !== 0) {
+        await this.preFailed(ctx, "extract", extract);
+        return null;
+      }
       return lines();
     })();
     this.extracting.set(k, mine);
@@ -107,34 +134,109 @@ Object.assign(ScholiumRunner, {
     finally { if (this.extracting.get(k) === mine) this.extracting.delete(k); }
   },
 
-  // an annotation's first steps, run by the plugin before the agent starts, by the skill's script the agent runs
-  // (skillScript, preRunner): `status <item key> [--group ID]` within PRE_STATUS_MS, then `extract` within PRE_EXTRACT_MS.
-  // { status (its JSON, minified), lines (of sentences.txt), main, script } when both ran; { scanned } for a PDF without a text
-  // layer; { cancelled } after ■; null otherwise, and the agent runs them itself. The live line says the PDF is read
+  // a step of the pre-run that failed: the run's log keeps which one and why (the end of what it said, where the reason
+  // stands, without the user's folders), since the agent then does it without a word
+  async preFailed(ctx, step, result) {
+    const r = result || {};
+    const mark = { type: "scholium", subtype: "prefailed", step, exit: typeof r.exitCode === "number" ? r.exitCode : null, late: !!r.late,
+                   said: this.redacted(r.out).trim().slice(-300) };
+    this.log("pre-run failed: " + JSON.stringify(mark));
+    try { if (ctx.logPath) await this.appendLog(ctx, [JSON.stringify(mark)]); } catch (e) { this.log("pre-run's failure not logged: " + e); }
+  },
+
+  // `samples` of the papers annotated before this one, as JSON, by a preRunner; null when it failed: the agent asks for them
+  // itself where the profile wants them
+  async preSamples(run, job, ctx) {
+    const group = this.groupOf(job.att.libraryID);
+    const r = await run(["samples", "--exclude", job.parentKey || job.att.key].concat(group ? ["--group", String(group)] : []),
+                        this.PRE_SAMPLES_MS, this.outDir(this.keyOf(job.att)));
+    if (!r || (ctx.current && ctx.current.cancelled)) return null;
+    try { if (!r.late && r.exitCode === 0) return JSON.stringify(JSON.parse(r.out)); } catch (e) {}
+    await this.preFailed(ctx, "samples", r);
+    return null;
+  },
+
+  // what the skill's `status` prints of the paper, read from Zotero itself: the item's citation, its PDFs with the
+  // annotations on each (the tool's by type and colour, the others' number), its notes, and the profile
+  paperRecord(job) {
+    const VENUES = ["publicationTitle", "proceedingsTitle", "conferenceName", "bookTitle", "university", "repository", "publisher"];
+    const safe = (read, other) => { try { const v = read(); return v === undefined || v === null || v === false ? other : v; } catch (e) { return other; } };
+    const parent = job.att.parentID ? safe(() => Zotero.Items.get(job.att.parentID), null) : null;
+    const field = name => String(safe(() => parent.getField(name), "") || "");
+    const tally = list => list.reduce((n, k) => { n[k] = (n[k] || 0) + 1; return n; }, {});
+    const pdf = att => {
+      const all = safe(() => att.getAnnotations(), []), own = all.filter(a => ScholiumToggle.isOwn(a));
+      return { key: att.key, this_paper: att === job.att || undefined, own: own.length, others: all.length - own.length,
+               own_by_type: tally(own.map(a => a.annotationType)), own_by_color: tally(own.map(a => a.annotationColor)) };
+    };
+    const people = safe(() => parent.getCreators(), []).filter(c => safe(() => Zotero.CreatorTypes.getName(c.creatorTypeID), "author") === "author")
+      .map(c => [c.firstName, c.lastName].filter(Boolean).join(" "));
+    const date = field("date");
+    const item = parent ? { key: parent.key, title: (field("title") || safe(() => parent.getDisplayTitle(), "")).slice(0, 200),
+                            year: (/\d{4}/.exec(date) || [""])[0],
+                            authors: people.slice(0, 12).concat(people.length > 12 ? [`… ${people.length - 12} more`] : []),
+                            date, venue: VENUES.map(field).find(Boolean) || "", doi: field("DOI"), url: field("url") } : null;
+    const ids = parent ? safe(() => parent.getAttachments(), []) : [];
+    const pdfs = [...new Set([job.att].concat(safe(() => Zotero.Items.get(ids), []).filter(a => a && a.attachmentContentType === "application/pdf")))];
+    const notes = parent ? safe(() => Zotero.Items.get(parent.getNotes()), []).filter(n => safe(() => n.isNote(), false)) : [];
+    const plain = html => String(html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    return { item, pdfs: pdfs.map(pdf),
+             notes: notes.map(n => ({ key: n.key, title: String(safe(() => n.getNoteTitle(), "")).slice(0, 100),
+                                      own: safe(() => n.getTags(), []).some(t => t.tag === ScholiumToggle.tag),
+                                      characters: plain(safe(() => n.getNote(), "")).length, modified: String(n.dateModified || "").slice(0, 10) })),
+             profile: job.profile || null };
+  },
+
+  // what an annotation's agent reads before it writes, for its prompt (materialLines), so that it writes in its first
+  // answers: { files: [{ path, text }] (the skill's description, the profile, paper.json and the templates), skill (its
+  // folder), text (the main text, questionText; null when it is too long) }. null without the skill's own files: the agent
+  // then reads them as the skill says
+  async annotationMaterial(job) {
+    const p = job.pre;
+    if (!p || !p.status || !p.script || job.resume) return null;
+    const skill = PathUtils.parent(PathUtils.parent(p.script)), at = (...parts) => PathUtils.join(skill, ...parts);
+    const paths = [at("SKILL.md"), at("examples", "config.template.json"), at("examples", "reading_note.template.html"),
+                   this.zh() ? at("references", "style-zh.md") : null, this.paperPath(this.keyOf(job.att)), job.profile];
+    const files = [];
+    for (const path of paths.filter(Boolean)) {
+      try {
+        const text = (await IOUtils.readUTF8(path)).replace(/\r\n?/g, "\n").trimEnd();
+        files.push({ path, text: files.length ? text : text.replace(/^---\n[\s\S]*?\n---\n+/, "") });   // SKILL.md without its front matter
+      } catch (e) {
+        this.log("not read for the prompt: " + path + ": " + e);
+        if (!files.length) return null;
+      }
+    }
+    return { files, skill, text: await this.questionText(job, true) };
+  },
+
+  // an annotation's first steps, taken by the plugin before the agent starts: the paper's record, read from Zotero
+  // (paperRecord); `extract` within PRE_EXTRACT_MS and, when there is a profile, which may ask to follow earlier
+  // annotations, `samples` within PRE_SAMPLES_MS, by the skill's script the agent runs (skillScript, preRunner).
+  // { status (the record as JSON), samples (JSON), lines (of sentences.txt), main, parts, script }; { scanned } for a PDF
+  // without a text layer; { cancelled } after ■; null when extract failed, and the agent runs it itself. The live line says
+  // the PDF is read
   async preRun(job, ctx) {
     const script = job.scriptRun && job.scriptRun.command ? await this.skillScript(job.agent, job.home) : null;
-    if (!script) return null;
+    if (!script) {
+      await this.preFailed(ctx, job.scriptRun && job.scriptRun.command ? "skill" : "python", null);
+      return null;
+    }
     const key = this.keyOf(job.att), running = ctx.running;
     const run = this.preRunner(job, ctx, script, await this.agentEnv(job.agent === "codex", job.home));
-    const group = this.groupOf(job.att.libraryID);
     running.preRun = true;
     this.refresh();
     this.settleRun(running);
     try {
-      // a PDF without a parent item is named by its own key, which status takes too
-      const status = await run(["status", job.parentKey || job.att.key].concat(group ? ["--group", String(group)] : []), this.PRE_STATUS_MS,
-                               this.outDir(key));
-      if (ctx.current && ctx.current.cancelled) return { cancelled: true };
-      let json = null;
-      try { json = status && !status.late && status.exitCode === 0 ? JSON.stringify(JSON.parse(status.out)) : null; } catch (e) {}
-      if (!json) return null;
       this.advance(ctx, "extract");   // the agent's steps go on after it
       const extract = await this.preExtract(run, ctx, key, this.PRE_EXTRACT_MS);
       if (!extract || extract.cancelled || extract.scanned) return extract;
-      return Object.assign({ status: json, lines: extract.lines, script }, extract.main ? { main: extract.main } : {},
-                           extract.parts ? { parts: extract.parts } : {});
+      const samples = job.profile ? await this.preSamples(run, job, ctx) : null;
+      if (ctx.current && ctx.current.cancelled) return { cancelled: true };
+      return Object.assign({ status: JSON.stringify(this.paperRecord(job)), lines: extract.lines, script },
+                           "foreign" in extract ? { foreign: extract.foreign } : {}, extract.main ? { main: extract.main } : {}, extract.parts ? { parts: extract.parts } : {}, samples ? { samples } : {});
     } catch (e) {
-      this.log("pre-run failed: " + e);
+      await this.preFailed(ctx, "extract", { out: String(e) });
       return null;
     } finally {
       running.preRun = false;
@@ -190,7 +292,7 @@ Object.assign(ScholiumRunner, {
       }
       return pre;
     } catch (e) {
-      this.log("pre-run failed: " + e);
+      await this.preFailed(ctx, "extract", { out: String(e) });
       return pre;
     } finally {
       running.preRun = false;

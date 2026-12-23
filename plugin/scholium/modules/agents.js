@@ -221,12 +221,13 @@ Object.assign(ScholiumRunner, {
                   exitCode: null, stderr: "", current: null, applies: {}, commands: {}, missing: null, gone: false };
     if (!this.alive(running)) return;   // the plugin stopped while the log was written
     // ■ meanwhile: the run ends as a cancel ends it, its words in the log
-    // a new annotation's status and extract, run here before the agent starts (preRun); a question's extract of its
+    // a new annotation's first steps, taken here before the agent starts (preRun); a question's extract of its
     // papers without a matching extraction (preRunQuestion)
     const question = (job.kind || "chat") === "chat" && !!job.say && !job.compact && !job.annotate;
     job.pre = running.stopAsked ? null : job.annotate && !job.say && !job.compact ? await this.preRun(job, ctx)
       : question ? await this.preRunQuestion(job, ctx) : null;
     job.paperText = question && !running.stopAsked ? await this.questionText(job) : null;
+    job.material = job.annotate && !running.stopAsked ? await this.annotationMaterial(job) : null;
     if (!this.alive(running)) return;   // the plugin stopped meanwhile
     if (job.pre && job.pre.status && !running.stopAsked) this.advance(ctx, "reading");   // the agent reads the sentences next
     // what the user confirmed of what a run before held back (confirmedFor), once for the message, also for its second try;

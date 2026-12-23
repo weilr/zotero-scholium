@@ -487,7 +487,7 @@ Object.assign(ScholiumRunner, {
         throw new Error(this.text("noSkill", "codex"));
       }
       // the pre-run's results are the agent's only when they came from the skill copy Codex uses; else it runs them itself
-      if (skill && job.pre && job.pre.script && !this.sameDir(PathUtils.parent(PathUtils.parent(job.pre.script)), PathUtils.parent(skill.path))) job.pre = null;
+      if (skill && job.pre && job.pre.script && !this.sameDir(PathUtils.parent(PathUtils.parent(job.pre.script)), PathUtils.parent(skill.path))) job.pre = job.material = null;
       let opened = null;
       needAccount();
       if (job.resume) {
@@ -535,7 +535,7 @@ Object.assign(ScholiumRunner, {
         }
       } else {
         const input = [{ type: "text", text: this.prompt(job, job.own, asText), text_elements: [] }];
-        if (skill && !job.paperText) input.push({ type: "skill", name: skill.name, path: skill.path });
+        if (skill && !job.paperText && !job.material) input.push({ type: "skill", name: skill.name, path: skill.path });
         const params = { threadId: thread, input, sandboxPolicy: { type: "workspaceWrite", writableRoots: roots, networkAccess: true,
                                                                    excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
         if (model) params.model = model;

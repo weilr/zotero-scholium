@@ -126,11 +126,15 @@ and no profile is created), and are told not to ask questions or start sub-agent
 PDF's path. It is the plugin's and read-only: only `extract` (in place of `--pdf`) and `--list` take it with
 `--config`, and the agent writes its own configuration to another file in the output directory. The annotation's and a
 question's prompts say how the script runs on this computer: with `uv run` when uv is on the agents' PATH, else with
-the Python found there. Before a new annotation's agent starts, the plugin runs the skill's `status` and `extract` itself
-with that command, the agent's environment and the skill's script the agent finds (the section's live line says "Reading
-the PDF…", and ■ stops them); the prompt then gives their results, and a scanned PDF ends the run there with its card.
-When either fails or does not end in 60 s (`extract`: 180 s), no skill is found, or Codex uses another copy of the skill
-than the one they ran, the agent runs them. For a question, the plugin checks the PDF and the full text against
+the Python found there. Before a new annotation's agent starts, the plugin reads the paper's record (what `status` prints)
+from Zotero and runs the skill's `extract`, and with a profile its `samples`, with that command, the agent's environment
+and the skill's script the agent finds (■ stops them); a scanned PDF ends the run there with its card. The prompt then
+holds all there is to read before writing: `SKILL.md`, the templates, the Chinese style guide for Chinese, `paper.json`,
+the profile, the record, the samples and the main text (up to 160,000 characters; of a longer one only where to read
+it). It also says whether the paper is in the user's language, that is, whether each highlight needs a translation, as
+far as its letters and English's commonest words tell. When `extract` fails or does not end in 180 s, no skill or Python is
+found, or Codex uses another copy of the skill than the one that ran, the agent takes these steps itself, and the run's
+log keeps the step that failed and why (`prefailed`). For a question, the plugin checks the PDF and the full text against
 the SHA-256 hashes in `sentences.json`. It extracts missing text for a new session and refreshes stale text for
 both new questions and follow-ups. Extraction starts with the paper shown and has a total budget of 180 seconds.
 The prompt identifies scans so the agent can answer from the record and notes. The agent runs `status` as needed.
@@ -193,7 +197,7 @@ history and the annotation sessions are those of that PDF.
 
   The choices apply to the runs started afterwards, are saved for each agent, and are shared by all panes.
 - Beside the chip, one line of state for the tab shown: while a run goes on, only its dot; the tooltip gives the step
-  ("step 2/4 reading the paper", 「第 2/4 步 通读论文」; "Reading the PDF…" while the plugin runs status before the agent starts) and the time. The line also shows the attempt while the
+  ("step 2/4 reading the paper", 「第 2/4 步 通读论文」; "Reading the PDF…" while the plugin looks for the skill before `extract`) and the time. The line also shows the attempt while the
   agent's connection is tried again, the place in the queue and a pause for the usage limit with **Continue now** and, once another agent
   or configuration is chosen, **Use <its name>**.
   Otherwise, on the Chat tab, the latest outcome of the conversation shown with its turns and tokens (the tooltip
@@ -576,7 +580,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `edit.js` | editing a question, undoing an edit |
 | `runs.js` | starting runs, the pauses for usage limits, the end of a run |
 | `agents.js` | a run and its log, Claude Code, cancelling |
-| `prerun.js` | the plugin's own first steps of a run (the skill's extract), what the skill's script held back and the user confirmed |
+| `prerun.js` | the plugin's own first steps of a run (the paper's record, the skill's extract and samples) and what an annotation's prompt holds, what the skill's script held back and the user confirmed |
 | `report.js` | Report a problem: the last failures, a text without the user's folders, the bug report's form |
 | `codex.js` | Codex: its app-server, threads and their archiving, the skill, MCP servers, usage limits and a run |
 | `annotations.js` | a paper's PDF attachments, the tool's annotations and notes and deleting them, the core colour, the warnings a run names |

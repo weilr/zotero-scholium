@@ -214,7 +214,7 @@ async function main() {
     await delay(1500);
   });
 
-  // --stop-prerun: Annotate, then ■ while the plugin's pre-run reads the PDF (the skill copy's status waits while
+  // --stop-prerun: Annotate, then ■ while the plugin's pre-run reads the PDF (the skill copy's extract waits while
   // CFG.slowFlag is there); the run must stop without starting the agent
   if (CFG.stopPreRun) await step("stop-prerun", async () => {
     const box = await selectItem(D);
