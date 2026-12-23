@@ -122,6 +122,8 @@ SUP_CHARS = dict(zip("0123456789+-−=()abcdefghijklmnoprstuvwxyzβγδθφχ", 
 SCRIPT_RE = re.compile(r"<(sub|sup)\b[^<>]*>(.*?)</\1\s*>", re.S | re.I)
 FORMAT_TAG_RE = re.compile(r"</?(?:b|i|u|em|strong|span|br)\b[^<>]*>", re.I)   # not "p<q and q>r"
 SCRIPT_TAG_RE = re.compile(r"</?su[bp]\b[^<>]*>", re.I)
+SCRIPTS_RE = re.compile(r"</su[bp]>\s*<su[bp]>", re.I)                       # one script after another: <sub>i=1</sub><sup>N</sup>
+SCRIPT_PAIR_RE = re.compile(r"(?<![A-Za-z])([A-Za-z]{1,3})<su[bp]>([A-Za-z0-9]+)</su[bp]>", re.I)   # a letter and its script
 
 
 def page_text(s):
@@ -1566,6 +1568,8 @@ def _covered(tok, text_tokens, text_words=(), acronyms=(), prefix=True):
         return True
     if any(_stem(tok) == _stem(u) for u in text_tokens):
         return True
+    if len(tok) >= 7 and tok.endswith("ing") and tok[:-3] + "e" in text_tokens:   # finetuning: finetune
+        return True
     if any(len(tok) >= 4 and (u.startswith(tok) or tok.startswith(u)) and min(len(u), len(tok)) >= 4 for u in text_tokens):
         return True
     # a three-letter abbreviation of a word of the text (dim: dimension), or a word the extraction joined to the number of
@@ -1592,6 +1596,10 @@ NUMBER_WORDS = dict(zip("zero one two three four five six seven eight nine ten e
                         "seventeen eighteen nineteen twenty".split(), range(21)),
                     thirty=30, forty=40, fifty=50, sixty=60, seventy=70, eighty=80, ninety=90)
 NUMBER_WORD_RE = re.compile(r"\b(" + "|".join(NUMBER_WORDS) + r")(?:e?s)?\b", re.I)   # threes, sixes: the digit
+SECOND_UNITS = {"": "s", "milli": "ms", "micro": "us", "nano": "ns"}
+SECONDS_RE = re.compile(r"(\d[KMB]?)(?:\s*-\s*|\s+)(milli|micro|nano)?sec(?:ond)?s?\b(?![- ](?:order|stage|derivative))", re.I)
+SHARED_UNIT_RE = re.compile(r"(?<![A-Za-z0-9_.,])(\d+(?:\.\d+)?[KMB]?)\s*(?:to|and|or|[-–−])\s*(\d+(?:\.\d+)?[KMB]?)\s*([nmuμ]?s)(?![A-Za-z0-9])")
+SHARED_PERCENT_RE = re.compile(r"(?<![\w.,])((?:\d+(?:\.\d+)?,\s+)*\d+(?:\.\d+)?,?\s*(?:to|and|or|versus|vs\.?|[-–−])\s*)(\d+(?:\.\d+)?\s*%)", re.I)
 FACTOR_RE = re.compile(r"\d\s?[x×](?![A-Za-z0-9])|\b(?:times|fold)\b", re.I)
 POINTS_RE = re.compile(r"(\d)\s*(?:个|個)?(?:百分点|百分點|ポイント|퍼센트\s?포인트)")   # percentage points
 FRACTION_RE = re.compile(r"(?<=\d)\s*(?=[千万萬亿億]+分之|[천만억]+분의)")                  # before 千分之一, 천분의 일
@@ -1624,6 +1632,23 @@ def _text_variants(text, comment=""):
     alt = re.sub(r"(?<![A-Za-z0-9_.\-])(\d+(?:\.\d+)?)(?=[a-z]{3,})", r"\1 ", alt)
     alt = re.sub(r"\barg\s*(max|min)(?![A-Za-z])", r"arg\1", alt)
     alt = re.sub(r"(\d)\s*per\s?cent\b", r"\1%", alt, flags=re.I)
+    # seconds written out, as their sign (136.9 seconds, the 64K-second budget: 136.9 s, 64K s), and the unit two numbers
+    # share, with each (from 5.6 to 64 s, 1K–8K s)
+    # (more: these readings are added to the text, whose own numbers stay)
+    seconds = SECONDS_RE.sub(lambda m: f"{m[1]} {SECOND_UNITS[(m[2] or '').lower()]}", alt)
+    more = [seconds] if seconds != alt else []
+    more += [f"{m[1]} {m[3]}" for m in SHARED_UNIT_RE.finditer(seconds)]
+    # the percent sign a list shares, with each of its numbers (82.7, 82.9 and 80.3 percent)
+    more += [n + "%" for m in SHARED_PERCENT_RE.finditer(alt) for n in re.findall(r"\d+(?:\.\d+)?", m[1])]
+    # a range whose dash the extraction set as a minus sign (k = 1 −8): two whole numbers, the second one larger
+    more += [m[2] for m in re.finditer(r"(?<![\d.,])(\d+)\s+[−-](\d+)(?![\d.,]*\d)", alt) if int(m[1]) < int(m[2])]
+    # the citations after a sentence that ends in a number (no more than 30.15,16): a list of rising numbers, not 1.5-2
+    more += [m[1] for m in re.finditer(r"(?<![\d.,])(\d+)\.(\d{1,3}(?:,\d{1,3})+)(?=\s|$)", alt)
+             if (c := [int(n) for n in m[2].split(",")]) == sorted(set(c))]
+    # a plus-minus sign that some fonts' text has as a 6 (60.05 for ±0.05), where the comment has the sign; with one digit
+    # it is as likely another number (65%)
+    more += [n + p for n, p in dict.fromkeys(re.findall(r"±\s*(\d+(?:\.\d+)?)\s*(%?)", comment))
+             if len(n) > 1 and re.search(rf"(?<![\d.,])6{re.escape(n)}\s*{p}(?![\d]|[.,]\d)", alt)]
     alt = re.sub(r"\bunit(?=[- ](?:scale|variance|norm|length|vector|sphere|ball|cube|interval|circle|square|magnitude)s?\b)", "1", alt,
                  flags=re.I)
     # Only a matching unit declared separately (以千 A100-hours 计, 单位：百万) allows a bare number.
@@ -1642,7 +1667,7 @@ def _text_variants(text, comment=""):
     # a name and its version: GPT 3.5, GPT-3.5. "The 6 billion" must not add "The-6" and an unscaled 6.
     versions = re.findall(rf"(?<![A-Za-z0-9_.\-])([A-Z][A-Za-z]*) (\d+(?:\.\d+)?)(?![\d%A-Za-z]|\.\d|\s+(?i:{SCALE_WORD})\b)", text)
     # and two numbers sharing their magnitude, each with it: 15.3/19.6 billion is 15.3 billion and 19.6 billion
-    return (alt + "".join(f" {name}-{size} {name} {size}" for name, size in sized)
+    return (alt + "".join(f" ; {r} ;" for r in more) + "".join(f" {name}-{size} {name} {size}" for name, size in sized)
             + "".join(f" {name}-{number}" for name, number in versions)
             + "".join(f" {a} {scale} , {b} {scale}" for a, b, scale in SHARED_SCALE_RE.findall(text)))
 
@@ -1722,7 +1747,14 @@ def check_translations(annotations):
         # a compound the extraction joined, losing its hyphen (CrowSPairs): the comment's CrowS-Pairs is that word
         glued = lambda p: re.sub(r"(?<!{0})({0}{{2,}})-({0}{{2,}})(?!{0})".format(r"[^\W\d_぀-ヿ㐀-鿿가-힯]"),
                                  lambda m: m[1] + m[2] if (m[1] + m[2]).lower() in text_tokens else m[0], p)
+        # a base and its script that the extraction set apart (V 2 for V²), beside others it joined (P0)
+        for word, script in SCRIPT_PAIR_RE.findall(base):
+            script = unicodedata.normalize("NFKC", script)
+            if re.search(rf"(?<![A-Za-z]){re.escape(word)}\s+{re.escape(script)}(?![A-Za-z0-9])", text):
+                sides = [(way, known | {(word + script).lower()}) for way, known in sides]
         readings = [glued(joined), glued(plain)]
+        if SCRIPTS_RE.search(base):   # a sum's lower and upper limit: two scripts, not one word (i=1 and N)
+            readings.append(glued(TAG_RE.sub(" ", SCRIPT_TAG_RE.sub("", SCRIPTS_RE.sub(" ", base)))))
         if POINTS_RE.search(plain):   # "about 2% shy": "约 2 个百分点"
             readings += [POINTS_RE.sub(r"\1%", p) for p in readings]
         if DIGIT_NOUN_RE.search(plain):   # Test-3er: the test 3s

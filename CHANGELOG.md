@@ -30,6 +30,9 @@
 
 ### Fixed
 
+- No false translation warnings for seconds written out (136.9 seconds, 64K-second), a unit or percent sign that several
+  numbers share (5.6 to 64 s; 82.7, 82.9 and 80.3 percent), a range with a minus sign (1 −8), the citations after a number
+  at a sentence's end (30.15,16), a ± that the PDF's text has as a 6, and mixed subscripts and superscripts.
 - **Continue now** after another configuration was chosen runs with the model and the effort of the configuration that
   holds the session, not with those of the other one.
 - An answer that stopped or failed after its first words has ↻ (**Retry**).

@@ -317,3 +317,70 @@ def test_a_name_and_its_size_with_a_hyphen_or_a_space_are_one_name(source, trans
 def test_another_size_of_the_name_still_warns():
     assert translation_warnings("We fine-tune Llama-7B.", "我们微调 Llama 13B。")
     assert translation_warnings("We fine-tune Llama 7B.", "我们微调 Llama-13B。")
+
+
+# false warnings of real runs, each with a sentence of the same form and a wrong number that still warns
+@pytest.mark.parametrize(("source", "translated", "wrong"), [
+    # seconds written out, with a magnitude, before a hyphen, and one unit for two numbers
+    ("The mean simulation time is 136.9045 seconds.", "平均模拟耗时为 136.9045 秒。", "平均模拟耗时为 136.9054 秒。"),
+    ("For budgets of 1K–8K seconds we search all settings.", "预算为 1K–8K 秒时，我们搜索全部设置。", "预算为 1K–9K 秒时，我们搜索全部设置。"),
+    ("The 64K-second allocation was predicted from smaller runs.", "64K 秒的分配方案由较小的运行预测得到。", "46K 秒的分配方案由较小的运行预测得到。"),
+    ("One step takes 20 milliseconds on this machine.", "在这台机器上一步耗时 20 毫秒。", "在这台机器上一步耗时 20 秒。"),
+    ("The solve takes from 5.6 to 64 s across all meshes.", "在所有网格上，求解耗时从 5.6 s 到 64 s 不等。", "在所有网格上，求解耗时从 6.5 s 到 64 s 不等。"),
+    # a percent sign a list or a range shares
+    ("The three models reach 82.7, 82.9 and 80.3 percent on it.", "三个模型在其上分别达到 82.7%、82.9% 和 80.3%。", "三个模型在其上分别达到 82.7%、82.5% 和 80.3%。"),
+    ("The gain is 3 to 5% on every one of the tasks.", "在每个任务上，提升为 3% 到 5%。", "在每个任务上，提升为 2% 到 5%。"),
+    # a range the extraction set as a minus sign after a space
+    ("The low error is the mean over k = 1 −8 of the spectrum.", "低波数误差是频谱在 k = 1–8 范围内的均值。", "低波数误差是频谱在 k = 1–9 范围内的均值。"),
+    # the citations after a sentence that ends in a number
+    ("Such models take few variables, typically no more than 30.15,16", "这类模型只能处理少量变量，通常不超过 30 个。", "这类模型只能处理少量变量，通常不超过 31 个。"),
+    # a plus-minus sign the extraction gives as a 6
+    ("Samples are drawn within a 630% range of each parameter.", "样本在每个参数 ±30% 的范围内抽取。", "样本在每个参数 ±35% 的范围内抽取。"),
+    ("The error is within 60.05 at most of the grid nodes.", "大多数网格节点上的误差在 ±0.05 以内。", "大多数网格节点上的误差在 ±0.5 以内。"),
+    # scripts, one set apart by the extraction and one joined
+    ("The pressure is Cp = P −P0 0.5ρV 2 , with the velocity V.", "压力为 C<sub>p</sub> = (P − P<sub>0</sub>)/(0.5ρV<sup>2</sup>)，V 为速度。",
+     "压力为 C<sub>p</sub> = (P − P<sub>0</sub>)/(0.5ρV<sup>3</sup>)，V 为速度。"),
+    ("Each input is a cloud P = {pi ∈R3}N i=1 with a condition.", "每个输入是带条件的点云 P = {p<sub>i</sub> ∈ ℝ<sup>3</sup>}<sub>i=1</sub><sup>N</sup>。",
+     "每个输入是带条件的点云 P = {p<sub>i</sub> ∈ ℝ<sup>4</sup>}<sub>i=1</sub><sup>N</sup>。"),
+])
+def test_what_the_extraction_changes_in_a_number_is_no_warning(source, translated, wrong):
+    assert translation_warnings(source, translated) == []
+    assert translation_warnings(source, wrong), "a wrong number still warns"
+
+
+def test_a_plus_minus_the_sentence_does_not_have_still_warns():
+    assert translation_warnings("The error is within 0.05 at most of the grid nodes.", "大多数网格节点上的误差在 ±0.5 以内。")
+    assert translation_warnings("We draw 630 samples from each of the sets.", "我们从每个集合抽取 30 个样本。"), "30 without the sign is not 630"
+
+
+@pytest.mark.parametrize(("source", "translated"), [
+    ("The method gives a speedup of 1.5-2 times over the best baseline.", "该方法比最好的基线快 1–2 倍。"),
+    ("Training takes 2.5–3 hours on a single GPU for each model.", "每个模型在单个 GPU 上训练需要 2–3 小时。"),
+    ("The error stays at 0.5-1 mm in all of the experiments.", "在所有实验中，误差保持在 5 mm。"),
+    ("The temperature falls from 5 −3 degrees at the end.", "模拟结束时温度降到 3 度。"),
+    ("The score of the change is 12 −0.4 for the second group.", "第二组的变化得分为 12 和 0.4。"),
+    ("The accuracy of the model is 65% on the held-out set.", "模型在留出集上的准确率为 ±5%。"),
+])
+def test_a_wrong_number_in_a_range_or_with_a_sign_still_warns(source, translated):
+    assert translation_warnings(source, translated)
+
+
+@pytest.mark.parametrize(("source", "translated"), [
+    ("It lowers the error by ten to twenty percent on all of the tasks.", "它在所有任务上把误差降低 10–20%。"),
+    ("It lowers the error by ten to twenty percent on all of the tasks.", "Es senkt den Fehler bei allen Aufgaben um 10 bis 20 %."),
+    ("Each of the calls takes about five seconds on a single GPU.", "每次调用在单个 GPU 上约需 5 秒。"),
+    ("Each of the calls takes about five seconds on a single GPU.", "Jeder Aufruf dauert auf einer einzelnen GPU etwa 5 Sekunden."),
+    ("Each of the calls takes about five seconds on a single GPU.", "Каждый вызов занимает около 5 секунд на одном GPU."),
+    ("Each of the calls takes about ten milliseconds on a single GPU.", "각 호출은 단일 GPU에서 약 10밀리초가 걸린다."),
+    ("We use two second-order methods for all of the experiments.", "我们在所有实验中使用 2 种二阶方法。"),
+])
+def test_a_number_written_as_a_word_keeps_its_digits(source, translated):
+    assert translation_warnings(source, translated) == []
+
+
+def test_a_verb_kept_in_english_may_take_another_ending():
+    assert translation_warnings("We finetune each model with a budget of 400 steps.", "我们对每个模型进行 finetuning，预算为 400 步。") == []
+
+
+def test_seconds_in_another_language_keep_their_number():
+    assert translation_warnings("The mean simulation time is 30 seconds per case.", "Die mittlere Simulationszeit beträgt 30 Sekunden pro Fall.") == []
