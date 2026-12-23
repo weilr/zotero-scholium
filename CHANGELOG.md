@@ -19,6 +19,7 @@
   about the picture in an area (Zotero's *Select area* tool), which goes with the question and is shown in the
   conversation.
 - `scholium.py figures` writes the figures and tables that `extract` found as images.
+- A conversation or an answer saved as a note keeps its pictures.
 - The annotations of a longer paper appear in the PDF while the agent writes the rest: it writes them in parts, and the
   plugin shows each as soon as it is there. The line of the run says how many are shown. The agent's own `--apply` at the end checks
   the whole set, keeps what is there and corrects it; what a chat wrote or you deleted meanwhile stays as it is. After ■

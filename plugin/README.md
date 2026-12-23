@@ -306,7 +306,9 @@ history and the annotation sessions are those of that PDF.
   the conversation's own folder, where its agent works. A click shows it over the Zotero window, fitted to it; a
   click on it there toggles its own size, and Esc, × or a click beside it closes it. A file that cannot be shown
   leaves its text; a web image is not loaded (its address stays a link), nor a file of a shared folder (`\\server\…`).
-  A saved note keeps the picture's text.
+  A saved note gets the pictures too (up to 20, each up to 15 MB), as Zotero keeps those pasted into a note; one that
+  cannot be read, or in a group library whose files you cannot edit, is there by its name; so is, in a group library, one
+  from outside `<data dir>/scholium/`.
 
 **Annotations tab**
 

@@ -81,12 +81,19 @@ Object.assign(ScholiumRunner, {
   },
 
   // ![text](address): a local image file as a picture that opens larger on a click (openImageViewer), its text and name
-  // in its place when it cannot be shown; any other address (a web image is not loaded) as a link with the text. In a
-  // note, the text
+  // in its place when it cannot be shown; any other address (a web image is not loaded) as a link with the text. For a
+  // note, a mark with the file's path (noteMarkup)
   imageNode(doc, alt, src) {
     const label = String(alt || "").trim() || String(src || "").split(/[\\/]/).pop() || String(src || "");
-    if (this.noteTex) return doc.createTextNode(this.text("imageInNote", label));
     const file = this.imageFile(src);
+    if (this.noteTex) {   // for a note, which gets the picture itself (noteMarkup, embedImages)
+      if (!file) return doc.createTextNode(this.text("imageInNote", label));
+      const span = doc.createElement("span");
+      span.className = "scholium-note-image";
+      span.setAttribute("data-path", file.path);
+      span.textContent = label;
+      return span;
+    }
     if (!file) return this.linkNode(doc, src, label);
     const img = doc.createElement("img");
     img.className = "scholium-image";

@@ -70,12 +70,12 @@ const SPATH = '/data/scholium/papers/ATT1/sentences.json';
     // a file that cannot be shown: its text in its place, its path as tooltip
     imgs[0].fire('error');
     const missing = all(answer).find(n => n.className === 'scholium-image-missing');
-    // saved as a note: the picture's text
+    // as a note's HTML: the picture's place is marked for noteWithImages, and its file is not named
     const note = h.runner.withCites('ATT1', () => h.runner.noteHtml(h.paneDoc, 'T', [{ kind: 'prompt', text: '问题' }, { kind: 'text', text }]));
     h.runner.stop();
     return { shown, folder, links, opened, actual, fitted, escClosed, xClosed, stays, besideClosed, one,
              missing: missing ? [missing.textContent, missing.title] : null, gone: imgs[0].removed,
-             note: [note.includes('〔图片：示意图〕'), note.includes('<img'), note.includes('file:')] };
+             note: [/\uE000[a-z0-9]+-\d+\uE001/.test(note), note.includes('<img'), note.includes('file:')] };
   });
 
   await scenario('figures', async () => {
@@ -145,7 +145,7 @@ def test_a_picture_opens_larger_over_the_window(facts):
 def test_a_picture_that_cannot_be_shown_leaves_its_text(facts):
     f = facts["images"]
     assert f["missing"] == ["〔图片无法显示：示意图〕", "D:\\Zotero\\scholium\\papers\\ATT1\\a b.png"] and f["gone"] is True
-    assert f["note"] == [True, False, False], "a note keeps the picture's text, not the file"
+    assert f["note"] == [True, False, False], "a note marks the picture's place, and does not name the file"
 
 
 def test_the_papers_figures_named_in_an_answer_open_in_the_reader(facts):

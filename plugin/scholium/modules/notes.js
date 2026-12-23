@@ -23,13 +23,22 @@ Object.assign(ScholiumRunner, {
       if (!log) throw new Error(view.shownPath);
       const parent = att.parentID ? Zotero.Items.get(att.parentID) : null;
       await this.loadCitations(key, att.libraryID);
-      const html = this.withCites(key, () => this.noteHtml(pane.doc, (parent || att).getDisplayTitle(), log.entries, { run, pdf: this.pdfAddress(att) }), null, !!(run && run.multi));
+      const images = [];
+      const html = this.withCites(key, () => this.noteHtml(pane.doc, (parent || att).getDisplayTitle(), log.entries, { run, pdf: this.pdfAddress(att), images }), this.shownFolder(view), !!(run && run.multi));
       const note = new Zotero.Item("note");
       note.libraryID = att.libraryID;
       if (parent) note.parentID = parent.id;
-      note.setNote(html);
+      note.setNote(this.noteWithImages(html, images));
       note.setTags([{ tag: this.NOTE_TAG }]);
       await note.saveTx();
+      // a group's members get the note: only pictures of the plugin's own folder go into it, others stay by their names
+      const own = this.groupOf(att.libraryID) ? images.filter(i => this.inside(this.root(), i.path)) : images;
+      try {
+        if (!(library && library.filesEditable === false) && (await this.embedImages(note, own, pane.doc.defaultView))) {
+          note.setNote(this.noteWithImages(html, images));
+          await note.saveTx();
+        }
+      } catch (e) { this.log("note saved without its pictures: " + e); }
       this.noteNotice(att);   // the paper stays selected, with its conversation
       return note;
     } catch (e) {
@@ -37,6 +46,54 @@ Object.assign(ScholiumRunner, {
       this.sayUnderBox(pane, this.text("noteNotSaved", String((e && e.message) || e)));
       return null;
     }
+  },
+
+  NOTE_IMAGES: 20,                    // the pictures a note takes
+  NOTE_IMAGE_BYTES: 15 * 1024 * 1024,   // and the largest one
+
+  // a saved conversation's HTML with its pictures: each one the note has (key, embedImages), the others by their names
+  noteWithImages(html, images) {
+    return html.replace(new RegExp(`\uE000${images.mark}-(\\d+)\uE001`, "g"), (all, i) => {
+      const image = images[Number(i)];
+      if (!image || !image.key) return this.escapeHtml(this.text("imageInNote", image ? image.label : ""));
+      const size = image.width ? ` width="${image.width}" height="${image.height}"` : "";
+      return `<img alt="${this.escapeHtml(image.label)}" data-attachment-key="${image.key}"${size}>`;
+    });
+  },
+
+  // the pictures put into a saved note, as Zotero keeps those pasted into one; how many it took
+  async embedImages(note, images, win) {
+    const types = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", svg: "image/svg+xml", avif: "image/avif" };
+    const saved = new Map();
+    for (const image of images) {
+      if (saved.has(image.path)) { Object.assign(image, saved.get(image.path)); continue; }   // shown twice, kept once
+      if (saved.size >= this.NOTE_IMAGES) continue;
+      try {
+        const type = types[String(image.path).split(".").pop().toLowerCase()];
+        if (!type || (await IOUtils.stat(image.path)).size > this.NOTE_IMAGE_BYTES) continue;
+        const bytes = await IOUtils.read(image.path);
+        const blob = new win.Blob([bytes], { type });
+        const item = await Zotero.Attachments.importEmbeddedImage({ blob, parentItemID: note.id });
+        const kept = Object.assign({ key: item.key }, await this.imageSize(bytes, blob, win));
+        saved.set(image.path, kept);
+        Object.assign(image, kept);
+      } catch (e) { this.log("picture not saved with the note: " + e); }
+    }
+    return saved.size;
+  },
+
+  // a picture's width and height as a note shows it, at most 640 wide and 480 high: a PNG's header gives its own, another
+  // one's the window; {} for one it cannot read (SVG)
+  async imageSize(bytes, blob, win) {
+    const at = i => ((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0;
+    let w = 0, h = 0;
+    if (bytes.length >= 24 && at(0) === 0x89504e47 && at(4) === 0x0d0a1a0a) { w = at(16); h = at(20); }
+    else {
+      try { const b = await win.createImageBitmap(blob); w = b.width; h = b.height; b.close(); } catch (e) { return {}; }
+    }
+    if (!w || !h) return {};
+    const scale = Math.min(1, 640 / w, 480 / h);
+    return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
   },
 
   noteNotice(att) {
@@ -59,8 +116,8 @@ Object.assign(ScholiumRunner, {
   // a conversation as a note's HTML: a heading with the paper's title (noteHeading) and the date it started, then each
   // question with its quoted passage, and each answer with the agent and model that gave it, its Markdown set as the
   // transcript sets it, its citations as links to their page of the PDF (pdf: pdfAddress). run: that one alone, under its
-  // question
-  noteHtml(doc, title, entries, { run = null, pdf = "" } = {}) {
+  // question. images: gets the pictures, { path, label }, whose places in the HTML are marked (noteWithImages)
+  noteHtml(doc, title, entries, { run = null, pdf = "", images = [] } = {}) {
     const esc = s => this.escapeHtml(s);
     const runs = run ? [Object.assign({}, run, { prompt: run.turn || run.prompt })] : this.runsOf(entries).filter(r => !r.compact);
     const first = runs.find(r => r.start > 0);
@@ -68,13 +125,15 @@ Object.assign(ScholiumRunner, {
     const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const asked = run && runs[0].prompt ? this.cut(String(runs[0].prompt.text).trim().split("\n")[0], 80) : "";
     const out = [`<h1>${esc(asked || this.text("noteHeading", title))}</h1>`, `<p>${date}</p>`];
-    const was = this.noteTex, wasPdf = this.notePdf;
+    const was = this.noteTex, wasPdf = this.notePdf, wasImages = this.noteImages;
     this.noteTex = true;
     this.notePdf = pdf;
+    this.noteImages = images;
+    images.mark = Math.random().toString(36).slice(2);   // no text has it by itself
     try {
       for (const r of runs) {
         if (r.prompt) {
-          if (r.prompt.quote) out.push(`<blockquote><p>${esc(this.quoteLabel(r.prompt.quote))}</p></blockquote>`);
+          if (r.prompt.quote) out.push(`<blockquote><p>${esc(this.quoteLabel(r.prompt.quote))}</p>${r.prompt.quote.image ? `<p>${this.noteMarkup(this.imageNode(doc, this.quoteLabel(r.prompt.quote), r.prompt.quote.image))}</p>` : ""}</blockquote>`);
           out.push(`<p><strong>${esc(this.text("noteQuestion"))}</strong> ${esc(r.prompt.text).replace(/\n/g, "<br>")}</p>`);
         }
         if (!r.answer.length) continue;
@@ -85,7 +144,7 @@ Object.assign(ScholiumRunner, {
           out.push(nodes ? nodes.map(n => this.noteMarkup(n)).join("") : `<p>${esc(e.text)}</p>`);
         }
       }
-    } finally { this.noteTex = was; this.notePdf = wasPdf; }
+    } finally { this.noteTex = was; this.notePdf = wasPdf; this.noteImages = wasImages; }
     return out.join("\n");
   },
 
@@ -107,6 +166,11 @@ Object.assign(ScholiumRunner, {
       return tag === "div" ? `<pre class="math">$$${this.escapeHtml(t)}$$</pre>` : `<span class="math">$\\displaystyle ${this.escapeHtml(t)}$</span>`;
     }
     if (cls === "scholium-swatch") return "";
+    if (cls === "scholium-note-image") {
+      if (!this.noteImages) return this.escapeHtml(this.text("imageInNote", n.textContent || ""));
+      this.noteImages.push({ path: n.getAttribute("data-path"), label: n.textContent || "" });
+      return `\uE000${this.noteImages.mark}-${this.noteImages.length - 1}\uE001`;
+    }
     if (cls === "scholium-cite" || cls === "scholium-figref") {
       const page = n.getAttribute("data-page"), words = this.escapeHtml(n.textContent || "");
       const link = this.notePdf && page ? `<a href="${this.escapeHtml(`${this.notePdf}?page=${page}`)}">${words}</a>` : words;

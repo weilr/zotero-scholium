@@ -865,6 +865,13 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
            live: () => timers.filter(t => t.live).map(t => t.ms), toolbarItems: () => mainDoc.bar.children.length,
            // a right click on a text selection in the reader: the items its listener appends to the context menu, as
            // { textContent: label, click: command }; the reader keeps the selection as its selection popup's annotation
+           // files with bytes (IOUtils.read), for as long as fn runs
+           withFiles: async (given, fn) => {
+             const io = context.IOUtils, was = { read: io.read, stat: io.stat }, at = p => given[String(p).replace(/\\/g, '/')];
+             io.read = async p => { if (!at(p)) throw Error('NotFoundError'); return at(p); };
+             io.stat = async p => (at(p) ? { type: 'regular', size: at(p).length, lastModified: 0 } : was.stat(p));
+             try { return await fn(); } finally { io.read = was.read; io.stat = was.stat; }
+           },
            selection: (text, pageIndex, pageLabel, tabID = undefined) => {
              const l = log.listeners.find(x => x.type === 'createViewContextMenu');
              const appended = [];
