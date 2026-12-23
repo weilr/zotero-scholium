@@ -340,8 +340,7 @@ Object.assign(ScholiumRunner, {
       const m = list.find(o => o.value === name);
       if (m) return m.label;
     }
-    const c = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(name);
-    return c ? `${c[1][0].toUpperCase()}${c[1].slice(1)} ${c[2]}.${c[3]}` : name;
+    return this.claudeName(name) || name;
   },
 
   // "Claude Code · Opus 5.5" for the start of a run "Claude Code · claude-opus-5-5": the agent and the model's label

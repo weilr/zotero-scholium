@@ -16,6 +16,7 @@
 
 - A message to Codex is sent sooner: whether Codex has an account is asked without waiting for the answer, which took
   1 to 3 seconds before every message.
+- The model lists last shown are there at once when Zotero starts, until the agent answers with its own.
 - When the paper's index names where the main text ends and references or an appendix follow, the annotation prompt
   gives those lines: a whole-paper annotation reads up to the end of the main text first, and of the appendix only
   what the main text calls essential. A main text longer than one read of Claude Code takes (25,000 tokens) is given
@@ -39,6 +40,8 @@
 
 ### Fixed
 
+- Claude Code's models are named with their version (Opus 5.6) also when Claude Code lists the family alone (Opus), as it
+  does with an endpoint of the user's own in its settings.
 - A Codex turn that ends after its last reconnection attempt is tried once more also when Codex gives the error no kind
   (workspace routing discovery failed).
 - Codex finds the search program (rg) that comes with it.

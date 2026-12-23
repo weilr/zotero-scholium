@@ -342,12 +342,13 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
     async wait() { return { exitCode: this.killed ? 1 : this.exit === null ? exitCode : this.exit }; }
     kill() { log.kills++; this.killed = true; if (this.gate) this.gate(); }
   }
-  // the model list request: 'ok' answers, 'silent' ends without an answer (an older Claude Code), 'open' gives no answer
+  // the model list request: 'ok' answers, a list answers with that list, 'silent' ends without an answer (an older Claude Code), 'open' gives no answer
   // and its output never ends, not even when it is killed (a child it started holds it)
   class ModelProc {
     constructor() {
       this.chunks = [];
-      for (const e of (models === 'ok' ? MODEL_ANSWER : MODEL_ANSWER.slice(0, 2))) for (let i = 0; i < e.length; i += 97) this.chunks.push(e.slice(i, i + 97));
+      const own = Array.isArray(models) && MODEL_ANSWER.slice(0, 2).concat(ev({ type: 'control_response', response: { subtype: 'success', request_id: 'scholium-models', response: { models } } }));
+      for (const e of own || (models === 'ok' ? MODEL_ANSWER : MODEL_ANSWER.slice(0, 2))) for (let i = 0; i < e.length; i += 97) this.chunks.push(e.slice(i, i + 97));
       this.killed = false;
     }
     get stdin() { return { write: async s => { log.modelStdin.push(s); }, close: async () => { log.modelStdinClosed = true; } }; }

@@ -176,7 +176,9 @@ history and the annotation sessions are those of that PDF.
   - **Model**: the models the chosen agent reports, asked without calling a model when a section is drawn or
     this layer opens, and again once the list is ten minutes old, so a model released while Zotero runs is offered:
     Claude Code through the initialize request of its stream-json protocol, Codex through `model/list`
-    (every page; hidden models are left out). For Claude Code, the latest Opus (`opus`) is used until another model is
+    (every page; hidden models are left out). A Claude Code model is named with its version, taken from the model an
+    alias stands for when Claude Code gives the family alone. The last lists are kept (the preference `modelLists`) and
+    shown until the agent answers. For Claude Code, the latest Opus (`opus`) is used until another model is
     chosen, and *Claude Code's default* passes no `--model`. For Codex, *Codex's default* is used until
     another model is chosen; it shows no model name until a run with it shows which model that is.
   - **Effort**: the levels the chosen model accepts. It starts at `medium` and keeps the last choice; a model

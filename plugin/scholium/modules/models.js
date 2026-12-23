@@ -3,11 +3,12 @@
 Object.assign(ScholiumRunner, {
   // the models the agent offers, with the effort levels of each: asked when a section is drawn, its settings open or the
   // agent changes, and asked again once the list is MODELS_FRESH_MS old, so a model released while Zotero runs is offered;
-  // the list shown stays until another arrives
+  // the list shown stays until another arrives, and is kept for the next start of Zotero (savedModels)
   async loadModels(agent = this.agent()) {
     const now = Date.now();
     if (this.modelsLoading[agent] || now - (this.modelsAsked[agent] || 0) < 60000) return;
     if (this.models[agent] && now - (this.modelsAt[agent] || 0) < this.MODELS_FRESH_MS) return;
+    this.savedModels(agent);
     this.modelsAsked[agent] = now;
     this.modelsLoading[agent] = true;
     try {
@@ -16,10 +17,34 @@ Object.assign(ScholiumRunner, {
         const changed = JSON.stringify(models) !== JSON.stringify(this.models[agent] || null);
         this.models[agent] = models;
         this.modelsAt[agent] = Date.now();
-        if (changed) for (const pane of this.panes.values()) this.fillSelects(pane);
+        if (changed) {
+          this.saveModels();
+          for (const pane of this.panes.values()) this.fillSelects(pane);
+        }
       }
     } catch (e) { this.log("model list failed: " + ((e && e.message) || JSON.stringify(e))); }
     finally { this.modelsLoading[agent] = false; }
+  },
+
+  // the list an agent gave last, in this session or an earlier one: shown until it answers. The preference modelLists
+  // holds, for each agent, what the selects show of each model and nothing else
+  savedModels(agent) {
+    if (this.models[agent]) return this.models[agent];
+    try {
+      const list = (JSON.parse(String(this.getPref("modelLists") || "{}")) || {})[agent];
+      const text = v => typeof v === "string";
+      if (Array.isArray(list) && list.length && list.every(m => m && text(m.value) && text(m.label) && text(m.title) && Array.isArray(m.efforts) && m.efforts.every(text))
+          && list.some(m => m.value === "")) this.models[agent] = list;
+    } catch (e) { this.log("saved model lists not read: " + e); }
+    return this.models[agent] || null;
+  },
+
+  saveModels() {
+    try {
+      let kept = {};
+      try { kept = JSON.parse(String(this.getPref("modelLists") || "{}")) || {}; } catch (e) {}
+      Zotero.Prefs.set(this.pref + "modelLists", JSON.stringify(Object.assign({}, kept, this.models)), true);
+    } catch (e) { this.log("preference not saved: " + e); }
   },
 
   // Claude Code's models: the initialize request of its stream-json protocol answers without calling
@@ -62,6 +87,20 @@ Object.assign(ScholiumRunner, {
     }
   },
 
+  // "Opus 5.6" for claude-opus-5-6, "Sonnet 5" for claude-sonnet-5, "Haiku 4.5" for claude-haiku-4-5-20251001; "" for any
+  // other name
+  claudeName(id) {
+    const m = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?![\da-z])/.exec(String(id || ""));
+    return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? "." + m[3] : ""}` : "";
+  },
+
+  // a model's name as Claude Code gives it, with its version when it gives the family alone: with an endpoint of the
+  // user's own in Claude Code's settings the list has "Opus", not "Opus 5.6"
+  claudeLabel(m) {
+    const label = String(m.displayName || m.value), full = this.claudeName(m.resolvedModel);
+    return full && full.toLowerCase().startsWith(label.toLowerCase() + " ") ? full : label;
+  },
+
   // Claude Code's model list as options; its "default" entry is the empty value, which passes no --model
   modelOptions(list) {
     if (!Array.isArray(list)) return null;
@@ -72,10 +111,10 @@ Object.assign(ScholiumRunner, {
       if (out.some(o => o.value === value)) continue;
       const efforts = Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.map(String)
         : m.supportsEffort ? this.EFFORTS : [];
-      let label = String(m.displayName || m.value);
+      let label = this.claudeLabel(m);
       if (!value) {
         const twin = list.find(o => o && o !== m && o.value !== "default" && o.resolvedModel && o.resolvedModel === m.resolvedModel);
-        const name = (twin && twin.displayName) || m.resolvedModel || "";
+        const name = (twin && this.claudeLabel(twin)) || this.claudeName(m.resolvedModel) || m.resolvedModel || "";
         label = name ? this.text("paneClaudeDefaultModel", name) : this.text("paneClaudeDefault");
       }
       out.push({ value, label, title: String(m.description || ""), efforts });
@@ -144,7 +183,7 @@ Object.assign(ScholiumRunner, {
   // the agent's model options: its list once it answered, and the chosen model in any case
   modelChoices(agent = this.agent()) {
     const saved = this.modelPref(agent), efforts = agent === "codex" ? this.CODEX_EFFORTS : this.EFFORTS;
-    const list = this.models[agent]
+    const list = this.savedModels(agent)
       || [{ value: "", label: this.text(agent === "codex" ? "paneCodexDefault" : "paneClaudeDefault"), title: "", efforts }];
     return list.some(m => m.value === saved) ? list : list.concat([{ value: saved, label: saved, title: "", efforts }]);
   },
