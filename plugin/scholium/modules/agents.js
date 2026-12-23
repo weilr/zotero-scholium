@@ -81,7 +81,7 @@ Object.assign(ScholiumRunner, {
     if (!this.alive(running)) return;   // the plugin stopped meanwhile
     // the run is one of the transcript's from its start; its line goes into the log once the log is there. One that goes
     // on with the turn before is an annotation's when that turn is: its state line counts the steps its list names
-    running.entries = (log ? log.entries : []).concat(this.entries({ type: "scholium", subtype: "run", at: started, compact: !!job.compact,
+    running.entries = (log ? log.entries : []).concat(this.entries({ type: "scholium", subtype: "run", at: started, compact: !!job.compact, home,
                                                                                        user: job.compact || again || continuation ? null : "" }));
     const runs = this.runsOf(running.entries), turn = runs[runs.length - 1].turn;
     running.annotation = !!job.annotate || !!(turn && turn.annotate);

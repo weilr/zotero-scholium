@@ -1,5 +1,5 @@
 """Questions and answers: the Markdown of answers; the paper's text in a question's prompt; several conversations of a paper at once, the passage and the
-papers of a question kept with their item."""
+papers of a question kept with their item; a run that waits for a usage limit given to another agent or configuration."""
 import re
 
 import pytest
@@ -134,6 +134,68 @@ const flag = (h, i, name) => { const a = h.log.calls[i].opts.arguments, r = a.in
     return r;
   });
 
+  // ---- a run that waits for a limit given to the configuration or the agent chosen now
+  const CONFIGS = { [P + 'configs']: JSON.stringify({ claude: [{ id: '1', name: 'Work', dir: B }], codex: [] }) }, FOLDER = { [B + '/settings.json']: '{}' };
+  await scenario('handConfig', async () => {
+    const { h, p } = await start({ prefs: { ...CONFIGS, [P + 'claudeModel']: 'model-of-own', [P + 'claudeEffort']: 'high' }, logs: FOLDER, scripts: [ok('零', 'S1'), limited('S1'), ok('甲', 'S2'), ok('乙', 'S2')] });
+    await say(p, '问零'); await say(p, '问一');
+    const none = { hidden: p.pane().handOver.hidden, state: p.pane().state.textContent, agent: p.pane().agent.disabled };
+    h.runner.chooseConfig('claude', '1'); h.runner.choose('claudeModel', 'model-of-work'); await settle(100);
+    p.pane().input.type('问二'); p.pane().send.click(); await settle(60);
+    const offer = { label: p.pane().handOver.textContent, hidden: p.pane().handOver.hidden, waits: h.runner.queue.length };
+    p.pane().handOver.click(); await settle(900);
+    const s = h.log.stdin[2] || '';
+    const r = { none, offer, dirs: h.log.calls.map(c => c.opts.environment.CLAUDE_CONFIG_DIR || ''), models: h.log.calls.map((c, i) => flag(h, i, '--model')),
+                resumed: h.log.calls.map((c, i) => resumed(h, i)), has: ['问零', '零', '问一'].map(w => s.split(w).length - 1), paused: h.runner.paused, left: h.runner.queue.length,
+                turns: (await h.runner.readLog('ATT1', p.pane().shownConv)).turns.map(t => [t.user, t.reply]) };
+    h.runner.stop();
+    return r;
+  });
+  // Continue now: in the configuration that holds the session, with its model and effort
+  await scenario('continueOwn', async () => {
+    const { h, p } = await start({ prefs: { ...CONFIGS, [P + 'claudeModel']: 'model-of-own', [P + 'claudeEffort']: 'high' }, logs: FOLDER, scripts: [limited('S1'), ok('甲', 'S1')] });
+    await say(p, '问一');
+    h.runner.chooseConfig('claude', '1'); h.runner.choose('claudeModel', 'model-of-work'); h.runner.choose('claudeEffort', 'low'); await settle(60);
+    p.pane().resume.click(); await settle(500);
+    const r = [h.log.calls[1].opts.environment.CLAUDE_CONFIG_DIR || '', flag(h, 1, '--model'), flag(h, 1, '--effort'), resumed(h, 1)];
+    h.runner.stop();
+    return r;
+  });
+  await scenario('handAgent', async () => {
+    const { h, p } = await start({ scripts: [limited('S1')], codex: { scripts: [CODEX_FOLLOW], newThreads: true } });
+    await say(p, '问一');
+    p.pane().agent.change('codex'); await settle(100);
+    const offer = p.pane().handOver.textContent;
+    p.pane().handOver.click(); await settle(900);
+    const turn = h.log.codexProcs.flatMap(x => x.sent).find(m => m.method === 'turn/start');
+    const r = { offer, asked: !!turn && turn.params.input[0].text.includes('问一'), claude: h.log.calls.length, left: h.runner.queue.length, paused: h.runner.paused };
+    h.runner.stop();
+    return r;
+  });
+  await scenario('handAnnotation', async () => {
+    const { h, p } = await start({ prefs: CONFIGS, logs: FOLDER, scripts: [limited('S1'), ok('高亮 1 条（核心 1 条），页边批注 0 条，剩余警告：无', 'S2')] });
+    p.pane().tabAnnotate.click(); await settle(20);
+    p.pane().input.type('只批注第一页'); p.pane().annotGo.click(); await settle(500);
+    h.runner.chooseConfig('claude', '1'); await settle(100);
+    const offer = [p.pane().handOver.hidden, p.pane().handOver.textContent];
+    p.pane().handOver.click(); await settle(900);
+    const r = { offer, dir: h.log.calls[1] && h.log.calls[1].opts.environment.CLAUDE_CONFIG_DIR, wishes: (h.log.stdin[1] || '').includes('只批注第一页'), resumed: h.log.calls[1] ? resumed(h, 1) : 'x',
+                sessions: Object.keys(h.log.writes).filter(f => /annotate-claude-[^/]*\.jsonl$/.test(f)).length, left: h.runner.queue.length };
+    h.runner.stop();
+    return r;
+  });
+  await scenario('names', async () => {
+    const { h, p } = await start({ prefs: { ...CONFIGS, [P + 'claudeConfig']: '1' }, logs: FOLDER, scripts: [ok('甲', 'S1'), limited('S1')] });
+    const chip = textOf(p.pane().chip);
+    await say(p, '问一'); const meta = find(p.pane().list, 'scholium-meta').children[0].textContent;
+    await say(p, '问二');
+    const r = { chip, meta, state: p.pane().state.textContent };
+    h.runner.removeConfig('claude', '1'); await settle(100);
+    r.after = textOf(p.pane().chip);
+    h.runner.stop();
+    return r;
+  });
+
   // ---- the passage and the other papers of a question stay with their item
   await scenario('kept', async () => {
     const h = harness({ scripts: [ok('甲', 'S1')] });
@@ -250,6 +312,38 @@ def test_the_first_words_of_a_new_conversation_stay_its_own(facts):
 
 def test_stop_ends_the_conversation_shown_only(facts):
     assert facts["stopOne"]["runs"] == [True] and "已取消" in facts["stopOne"]["shown"]
+
+
+def test_a_question_that_waits_for_a_limit_goes_to_another_configuration(facts):
+    c = facts["handConfig"]
+    assert c["none"]["hidden"] is True and "Claude Code 额度已用完" in c["none"]["state"], "nothing to give it to yet"
+    assert c["offer"] == {"label": "改用 Work", "hidden": False, "waits": 2}
+    assert c["dirs"] == ["", "", B, B] and c["models"] == ["model-of-own", "model-of-own", "model-of-work", "model-of-work"]
+    assert c["resumed"] == [None, "S1", None, "S2"], "a session of its own, which the message behind it goes on in"
+    assert c["has"][0] == 1 and c["has"][2] == 1, "given the conversation before the question, and the question once"
+    assert c["paused"] is None and c["left"] == 0
+    assert c["turns"] == [["问零", "零"], ["问一", "甲"], ["问二", "乙"]], "answered in its place"
+
+
+def test_continue_now_uses_the_model_and_effort_of_its_configuration(facts):
+    assert facts["continueOwn"] == ["", "model-of-own", "high", "S1"]
+
+
+def test_a_question_that_waits_for_a_limit_goes_to_the_other_agent(facts):
+    a = facts["handAgent"]
+    assert a == {"offer": "改用 Codex", "asked": True, "claude": 1, "left": 0, "paused": None}
+
+
+def test_an_annotation_that_waits_for_a_limit_starts_anew_there(facts):
+    a = facts["handAnnotation"]
+    assert a["offer"] == [False, "改用 Work"] and a["dir"] == B and a["wishes"] is True and a["resumed"] is None
+    assert a["sessions"] == 2 and a["left"] == 0
+
+
+def test_the_configuration_is_named_where_it_matters(facts):
+    n = facts["names"]
+    assert "· Work" in n["chip"] and n["meta"].startswith("Claude Code · Work · Opus 5.5") and n["state"].startswith("Claude Code · Work 额度已用完")
+    assert "Work" not in n["after"], "gone with the configuration"
 
 
 def test_the_passage_and_the_papers_of_a_question_wait_for_their_item(facts):

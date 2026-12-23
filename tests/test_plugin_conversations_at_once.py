@@ -99,6 +99,57 @@ await scenario('otherSection', async () => {
   h.runner.stop();
   return { shown, running, end };
 });
+await scenario('handAnnotOwn', async () => {
+  const { h, p } = await start({ prefs: CONFIGS, logs: FOLDER, scripts: [limited('S1'), ok('高亮 1 条（核心 1 条），页边批注 0 条，剩余警告：无', 'S2')] });
+  p.pane().tabAnnotate.click(); await settle(20);
+  const before = h.att1.getAnnotations().length;
+  h.att1.getAnnotations = () => [];
+  p.pane().annotGo.click(); await settle(500);
+  const paused = !!h.runner.paused;
+  // what the first agent had written before the limit
+  h.att1.getAnnotations = () => [h.ann('K1', 'highlight', '#ff6666'), h.ann('K2', 'highlight', '#ffd400')];
+  h.runner.chooseConfig('claude', '1'); await settle(100);
+  p.pane().handOver.click(); await settle(900);
+  const s = h.log.stdin[1] || '';
+  const r = { before, paused, says: s.split('\n').filter(l => /本工具的注释/.test(l)), confirmed: h.log.calls[1] && h.log.calls[1].opts.environment.SCHOLIUM_CONFIRMED, confirms: h.log.confirms.length };
+  h.runner.stop();
+  return r;
+});
+await scenario('handAnnotQueue', async () => {
+  const { h, p } = await start({ scripts: [limited('S1')], codex: { scripts: [CODEX_FOLLOW, CODEX_FOLLOW], newThreads: true } });
+  h.att1.getAnnotations = () => [];
+  p.pane().tabAnnotate.click(); await settle(20);
+  p.pane().agent.change('codex'); await settle(60);
+  p.pane().annotGo.click(); await settle(700);
+  const codexConv = p.pane().annot.shownConv;
+  // a message queued for that session, held (as after a stop)
+  const att = h.att1, job = { att, agent: 'codex', say: '把第一条改短', kind: 'annotate', qid: '7', conv: codexConv, title: 't', path: '/x/paper.pdf', parentKey: 'ITEM1' };
+  h.runner.queue.push(job); h.runner.heldQueues.add(h.runner.queueKey(job)); h.runner.refresh();
+  p.pane().agent.change('claude'); await settle(60);
+  p.pane().annotGo.click(); await settle(500);
+  const paused = Object.keys(h.runner.paused || {}), waits = h.runner.queue.map(j => [j.kind, j.agent, j.qid || null]);
+  p.pane().agent.change('codex'); await settle(60);
+  const offer = [p.pane().handOver.hidden, p.pane().handOver.textContent];
+  p.pane().handOver.click(); await settle(900);
+  const r = { codexConv, paused, waits, offer, after: h.runner.queue.map(j => [j.kind, j.agent, j.qid || null, j.say]), hint: p.pane().hint.textContent, codexTurns: h.log.codexProcs.flatMap(x => x.sent).filter(m => m.method === 'turn/start').length,
+              notices: h.log.notices.map(n => n.descriptions).slice(-2), pausedNow: h.runner.paused };
+  h.runner.stop();
+  return r;
+});
+await scenario('handQueue', async () => {
+  const { h, p } = await start({ scripts: [ok('零', 'S1'), held('x', 'S1').slice(0, 2).concat(limited('S1').slice(1))], codex: { scripts: [CODEX_FOLLOW, CODEX_FOLLOW, CODEX_FOLLOW], newThreads: true } });
+  await say(p, '问零');
+  await say(p, '问一');
+  p.pane().input.type('问二'); p.pane().send.click(); await settle(60);
+  p.pane().input.type('问三'); p.pane().send.click(); await settle(60);
+  h.log.release(); await settle(300);
+  p.pane().agent.change('codex'); await settle(60);
+  p.pane().handOver.click(); p.pane().handOver.click(); await settle(1500);
+  const turns = h.log.codexProcs.flatMap(x => x.sent).filter(m => m.method === 'turn/start').map(m => m.params.input[0].text.split('\n').filter(l => /^问|用户：问/.test(l)));
+  const r = { turns, calls: h.log.calls.length, left: h.runner.queue.length, paused: h.runner.paused, log: (await h.runner.readLog('ATT1', p.pane().shownConv)).turns.map(t => [t.user, t.reply, t.agent]) };
+  h.runner.stop();
+  return r;
+});
 await scenario('update', async () => {
   const { h, p } = await start({ prefs: { [P + 'maxRuns']: '2' }, scripts: [held('甲', 'S1'), held('乙', 'S2')] });
   await say(p, '第一段'); const A = p.pane().shownConv;
@@ -196,6 +247,25 @@ def test_the_papers_other_section_goes_to_the_new_conversation_too(facts):
     assert o["shown"] == [None, False], "Ask Scholium in the library starts a new conversation in the reader's section as well"
     assert o["running"]["live"] is True and "在阅读器里接着问" in o["running"]["words"]
     assert "在阅读器里接着问" in o["end"]["words"] and "乙" in o["end"]["words"]
+
+
+def test_an_annotation_handed_over_replaces_what_the_first_one_wrote(facts):
+    a = facts["handAnnotOwn"]
+    assert len(a["says"]) == 1 and "已有 2 条" in a["says"][0] and "cleanup: true" in a["says"][0]
+    assert a["confirmed"] == "cleanup_other:K1,K2" and a["confirms"] == 0
+
+
+def test_an_annotation_is_not_handed_to_an_agent_with_queued_words(facts):
+    q = facts["handAnnotQueue"]
+    assert q["offer"][0] is True and ["annotate", "codex", "7", "把第一条改短"] in q["after"] and q["codexTurns"] == 1
+    assert ["annotate", "claude", None, ""] in q["after"], "Claude Code's annotation waits on"
+
+
+def test_a_question_handed_over_is_asked_once_with_what_waits_behind_it(facts):
+    h = facts["handQueue"]
+    assert h["calls"] == 2 and h["left"] == 0 and h["paused"] is None
+    assert [t[0] for t in h["log"]] == ["问零", "问一", "问二", "问三"] and [t[2] for t in h["log"]][2:] == ["codex", "codex"]
+    assert len(h["turns"]) == 3
 
 
 def test_an_update_goes_on_with_every_conversation_once(facts):

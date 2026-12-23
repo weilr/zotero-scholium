@@ -303,6 +303,8 @@ var texts = h => {
     continuedNotice: "A conversa continua em segundo plano.",
     askNotice: "Resposta iniciada em segundo plano. A secção Scholium do painel do item mostra o processo.",
     resumeNow: "Continuar agora",
+    handOver: name => `Usar ${name}`,
+    handOverTip: name => `Sem esperar pela reposição: ${name} assume`,
     convRunning: "A responder",
     convWaiting: "Em espera",
     limitTitle: name => `Limite de utilização do ${name} atingido`,

@@ -39,7 +39,8 @@ Object.assign(ScholiumRunner, {
     // a run that goes on with the turn before (a second try, a continuation) has no words of its own; a compaction is a
     // run of its own
     if (event.type === "scholium" && event.subtype === "run") {
-      out.push(Object.assign({ kind: "run", at: event.at || 0, compact: !!event.compact }, event.user === null && !event.compact ? { continues: true } : {}));
+      out.push(Object.assign({ kind: "run", at: event.at || 0, compact: !!event.compact }, event.user === null && !event.compact ? { continues: true } : {},
+                             typeof event.home === "string" && event.home ? { home: event.home } : {}));
     }
     // an annotation's line carries its extra instructions
     if (event.type === "scholium" && event.subtype === "steer") {

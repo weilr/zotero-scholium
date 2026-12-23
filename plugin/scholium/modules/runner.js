@@ -134,7 +134,7 @@ var ScholiumRunner = {
   codexRefresh: null,       // the Codex server listing them after a run
   unsentQuotes: new Map(),  // the passage that goes with the next question about an item, until it is sent (setQuote)
   unsentPapers: new Map(),  // the other papers above the box of an item left meanwhile: { others, othersFor }
-  codexRefused: new Set(),  // the names a thread refused as servers of config.toml, in this session
+  codexRefused: new Set(),  // the names a thread refused as servers of config.toml, in this session, by folder (configKey)
   CODEX_LIST_MS: 10000,     // the longest a run waits for the servers' list, when Codex never listed them
   CHECK_MS: 10000,          // the longest the setup check waits for a program's answer
   MAX_OUTPUT_TOKENS: 32000, // one turn's output, thinking included, in an annotation's Claude Code runs (runClaude)
@@ -577,6 +577,8 @@ var ScholiumRunner = {
       continuedNotice: zh ? "已在后台接着上次的对话处理。" : "Continuing the conversation in the background.",
       askNotice: zh ? "已在后台开始回答。过程见条目侧栏的 Scholium 区块。" : "Answering in the background. The Scholium section of the item pane shows the process.",
       resumeNow: zh ? "现在继续" : "Continue now",
+      handOver: name => zh ? `改用 ${name}` : `Use ${name}`,
+      handOverTip: name => zh ? `不等额度重置，由 ${name} 接着完成` : `Do not wait for the reset: ${name} takes it over`,
       limitTitle: name => zh ? `${name} 额度已用完` : `${name} usage limit reached`,
       throttleTitle: name => zh ? `${name} 服务暂时限流` : `${name} is limiting requests for now`,
       pausedState: (time, name) => zh ? `${name} 额度已用完，${time} 重置后自动继续` : `${name} usage limit reached; continues by itself after ${time}`,

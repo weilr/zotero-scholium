@@ -151,9 +151,9 @@ Object.assign(ScholiumRunner, {
     this.endPause(agent, home);
     const held = { agent, home, until: Date.now() + wait, known: !!until, throttled: !!throttled, timer: setTimeout(() => { this.resumeQueue(agent, home); }, wait) };
     this.paused = Object.assign(this.paused || {}, { [this.configKey(agent, home)]: held });
-    const line = this.text(throttled ? "throttledState" : until ? "pausedState" : "pausedRetry", this.clock(held.until), this.agentName(agent));
+    const line = this.text(throttled ? "throttledState" : until ? "pausedState" : "pausedRetry", this.clock(held.until), this.agentWith(agent, home));
     this.notice(job, line, true);
-    if (!this.focused()) this.notify(this.text(throttled ? "throttleTitle" : "limitTitle", this.agentName(job.agent, true)), line);
+    if (!this.focused()) this.notify(this.text(throttled ? "throttleTitle" : "limitTitle", this.agentWith(agent, home, true)), line);
     this.refresh();
   },
 
@@ -196,6 +196,50 @@ Object.assign(ScholiumRunner, {
     const conv = this.viewOf(pane, pane.tab).shownConv || null;
     return this.queue.find(j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === pane.tab && !this.isHeld(j)
                                 && (pane.tab === "annotate" || (j.conv || null) === conv)) || null;
+  },
+
+  // who may take over a run that waits for a usage limit: the agent and the configuration chosen now, unless they are the
+  // ones that reached it or have a limit of their own. null for a compaction, which is the session's own, and for an
+  // annotation while messages wait for an annotation session of either agent, which a new one would discard
+  handOverTo(job) {
+    const hold = job && !job.qid && !job.compact ? this.pauseOfJob(job) : null;
+    if (!hold) return null;
+    const agent = this.agent(), home = this.configDir(agent), other = agent !== hold.agent;
+    if ((!other && home === (hold.home || "")) || this.pauseOf(agent, home)) return null;
+    if (job.kind === "annotate" && [this.agentOf(job), agent].some(a => this.annotationQueued(this.keyOf(job.att), a).length)) return null;
+    return { agent, name: other ? this.agentWith(agent, home) : this.configName(agent, home) };
+  },
+
+  // the run the tab waits for goes to them at once, in its place in the queue: a question is asked again in its
+  // conversation, which they are given, an annotation starts anew
+  async handOver(pane) {
+    const job = this.tabNext(pane), to = this.handOverTo(job);
+    if (!to) return false;
+    const key = this.keyOf(job.att), hold = this.pauseOfJob(job), was = this.agentOf(job), chat = (job.kind || "chat") === "chat";
+    const next = Object.assign({}, job, { agent: to.agent, resume: null, rewind: null, interrupted: false, retried: false, retryAt: 0,
+                                          throttled: false, updated: false, asked: false, fresh: false, home: undefined });
+    if (this.started(job)) {
+      const log = job.conv ? await this.readLog(key, job.conv) : null;
+      const turn = log && log.turns[log.turns.length - 1];
+      if (!turn) return false;
+      if (turn.annotate) {
+        const said = log.entries.filter(e => e.kind === "prompt" && e.annotate).pop();
+        Object.assign(next, { annotate: true, say: "", extra: (said && said.extra) || "", conv: null, logged: false, turnAt: null, annotationQueue: null });
+      } else Object.assign(next, { say: turn.user, quote: turn.quote || null, logged: true, retry: true });
+    }
+    if (!next.annotate) next.retry = !!next.conv;   // in its own conversation, whichever one is shown
+    // what the interrupted annotation wrote is there: the new one replaces it
+    else Object.assign(next, { own: job.att.getAnnotations().filter(a => ScholiumToggle.isOwn(a)).length, confirmed: undefined });
+    await this.place(next);
+    const at = this.queue.indexOf(job);
+    if (at < 0 || this.active.has(job)) return false;   // it went on, or was stopped, meanwhile
+    this.queue.splice(at, 1, next);
+    // the messages queued behind the question go to the same agent
+    if (chat) for (const q of this.queue) if (q.qid && this.queueKey(q) === this.queueKey(next) && this.agentOf(q) === was) q.agent = to.agent;
+    if (hold && !this.queue.some(j => !this.isHeld(j) && this.pauseOfJob(j) === hold)) this.endPause(hold.agent, hold.home);
+    this.refresh();
+    this.pump();
+    return true;
   },
 
   // the pause a queued run waits for: its agent's, or that of a run of its conversation (of its paper's annotation) ahead of

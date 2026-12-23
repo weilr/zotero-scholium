@@ -333,8 +333,8 @@ Object.assign(ScholiumRunner, {
     return [this.agentName(agent), config && config.name, model ? model.label : this.modelPref(agent), this.effort(agent)].filter(Boolean).join(" · ");
   },
 
-  // the chip: the model, cut with an ellipsis where the line is narrow, then the effort in small grey and ▾, which stay;
-  // the agent is in its tooltip and its layer
+  // the chip: the model, cut with an ellipsis where the line is narrow, then the effort and the configuration (when it is
+  // not the agent's own) in small grey and ▾, which stay; the agent is in its tooltip and its layer
   paintChip(pane) {
     const doc = pane.doc, agent = this.agent();
     const model = this.modelChoices(agent).find(m => m.value === this.modelPref(agent));
@@ -345,11 +345,11 @@ Object.assign(ScholiumRunner, {
       || this.text(agent === "codex" ? "paneCodexDefault" : "paneClaudeDefault");
     const tail = doc.createElement("span");
     tail.className = "scholium-chip-tail";
-    const effort = this.effort(agent);
-    if (effort) {
+    const config = this.config(agent), small = [this.effort(agent), config && config.name].filter(Boolean).join(" · ");
+    if (small) {
       const e = doc.createElement("span");
       e.className = "scholium-chip-effort";
-      e.textContent = effort;
+      e.textContent = small;
       tail.append(e);
     }
     tail.append(doc.createTextNode("▾"));
@@ -659,7 +659,9 @@ Object.assign(ScholiumRunner, {
       const hold = next && this.heldByLimit(next);
       if (hold) this.resumeQueue(hold.agent, hold.home);
     }, "quiet small");
-    line.append(pane.chip, pane.state, pane.resume);
+    // the run that waits for a limit given to the agent and configuration chosen now
+    pane.handOver = this.paneButton(doc, "", () => { this.handOver(pane).catch(e => this.log("not handed over: " + e)); }, "small");
+    line.append(pane.chip, pane.state, pane.handOver, pane.resume);
     // the chat view: the earlier conversations and the transcript; the annotation view: its own transcript
     pane.chatView = div("scholium-view chat");
     pane.list = div("scholium-log");

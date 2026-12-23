@@ -301,7 +301,7 @@ Object.assign(ScholiumRunner, {
     for (let page = 0; page < 20; page++) {
       const listed = await rpc.request("mcpServerStatus/list", Object.assign({ detail: "toolsAndAuthOnly" }, cursor ? { cursor } : {}));
       for (const s of (listed && listed.data) || []) {
-        if (s && typeof s.name === "string" && s.name && !s.pluginId && s.name !== "codex_apps" && !this.codexRefused.has(s.name)) names.push(s.name);
+        if (s && typeof s.name === "string" && s.name && !s.pluginId && s.name !== "codex_apps" && !this.codexRefused.has(this.configKey(s.name, rpc.home))) names.push(s.name);
       }
       cursor = listed && listed.nextCursor;
       if (!cursor) break;
@@ -355,7 +355,7 @@ Object.assign(ScholiumRunner, {
         const rest = Object.assign({}, servers);
         if (named && named[1] in rest) {
           delete rest[named[1]];
-          this.codexRefused.add(named[1]);
+          this.codexRefused.add(this.configKey(named[1], rpc.home));
           const names = this.codexServerNames(rpc.home);
           if (names) this.keepCodexServers(names.filter(n => n !== named[1]), rpc.home);
         }
@@ -474,7 +474,7 @@ Object.assign(ScholiumRunner, {
       this.codexSignedOut(rpc).then(out => { signedOut = out; });
       const needAccount = () => { if (signedOut) throw new Error(this.loginText("codex", this.text("notSignedIn", "codex"), home)); };
       await this.archiveThreads(rpc);
-      const model = this.modelPref("codex");
+      const model = this.runModel(job);
       const settings = { cwd, approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandbox: "workspace-write",
                          serviceName: "scholium" };
       if (model) settings.model = model;
@@ -540,7 +540,7 @@ Object.assign(ScholiumRunner, {
                                                                    excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
         if (model) params.model = model;
         if (quiet.plugins.length) params.disabledPluginIds = quiet.plugins;
-        const effort = this.effort("codex");
+        const effort = this.runEffort(job);
         if (effort) params.effort = effort;
         needAccount();
         if (!ctx.current.cancelled) {

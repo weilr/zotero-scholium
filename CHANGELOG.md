@@ -4,8 +4,12 @@
 
 ### Added
 
+- **Use <name>** beside **Continue now**: a run that waits for a usage limit goes at once to the agent or the
+  configuration chosen meanwhile, a question in its place in the conversation with the messages queued behind it, an
+  annotation anew.
 - Several conversations of a paper at once: **＋** and the history stay at hand while one runs; a dot on the history and
   its row say which ones run or wait.
+- The configuration's name on the chip, under its answers and in the usage limit's line.
 
 ### Changed
 
@@ -18,6 +22,8 @@
 
 ### Fixed
 
+- **Continue now** after another configuration was chosen runs with the model and the effort of the configuration that
+  holds the session, not with those of the other one.
 - The quoted passage and the other papers of a question not sent yet are there again after another item was shown.
 - Markdown in answers: bold and italics around a formula or code with a star in it, `***both***` and `__bold__`; addresses
   with brackets, such as a DOI (10.1016/S0140-6736(20)30183-5), and links with a title; code blocks, tables and quotes in

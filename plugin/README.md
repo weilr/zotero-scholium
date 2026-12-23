@@ -170,8 +170,8 @@ history and the annotation sessions are those of that PDF.
 
 - Two tabs: **Chat** for questions about the paper, **Annotations** for annotating it. A dot on a tab marks a
   run of that tab going on or waiting while the other tab is shown.
-- Under the tabs, the settings chip names the model and, smaller and grey, the effort (`Opus 5.5 medium ▾`); its tooltip
-  and its layer name the agent. It opens a layer with the choices; a click outside the layer or Esc closes it:
+- Under the tabs, the settings chip names the model and, smaller and grey, the effort and the configuration when it is
+  not the agent's own (`Opus 5.5 medium · Work ▾`); its tooltip and its layer name the agent. It opens a layer with the choices; a click outside the layer or Esc closes it:
   - **Agent**: Claude Code or Codex. The conversation shown stays, as the layer's note says; the next message goes to
     the agent chosen, and annotation sessions are per agent.
   - **Configuration**: the agent's own folder (*Default*) or one of the configurations added on the settings page, which
@@ -194,7 +194,8 @@ history and the annotation sessions are those of that PDF.
   The choices apply to the runs started afterwards, are saved for each agent, and are shared by all panes.
 - Beside the chip, one line of state for the tab shown: while a run goes on, only its dot; the tooltip gives the step
   ("step 2/4 reading the paper", 「第 2/4 步 通读论文」; "Reading the PDF…" while the plugin runs status before the agent starts) and the time. The line also shows the attempt while the
-  agent's connection is tried again, the place in the queue and a pause for the usage limit with **Continue now**.
+  agent's connection is tried again, the place in the queue and a pause for the usage limit with **Continue now** and, once another agent
+  or configuration is chosen, **Use <its name>**.
   Otherwise, on the Chat tab, the latest outcome of the conversation shown with its turns and tokens (the tooltip
   splits the tokens into input, cache and output); on the Annotations tab the outcome of **Delete annotations** (a
   finished annotation's is its card). A narrow pane cuts it with an ellipsis, before the chip.
@@ -423,7 +424,10 @@ at the head of the queue, the state line (naming the agent) and a notice give th
 reset the paper continues its conversation where it stopped, followed by that agent's other waiting runs. Without a
 reset time that agent's runs try again after ten minutes. A limit of the service rather than of the account (“not
 your usage limit”) is named as such, and that agent's runs wait as long as its message says. **Continue now** in the
-section ends that agent's wait at once. Only sections whose next run waits for that limit show the pause; "Queued, N
+section ends that agent's wait at once: the run goes on in its session, with the configuration, the model and the effort
+it had. When another configuration or agent is chosen that has no limit of its own, **Use <its name>** gives it the run
+instead: the question is asked again in its place in the conversation, which the new session is given, and the messages
+queued behind it follow; an annotation starts anew with the same wishes (not while messages wait for its session). Only sections whose next run waits for that limit show the pause; "Queued, N
 ahead" counts neither held messages nor runs waiting for another limit.
 
 When the plugin is updated while papers run, each run ends and its log records the interruption; the

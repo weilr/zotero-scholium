@@ -304,6 +304,8 @@ var texts = h => {
     continuedNotice: "Die Unterhaltung wird im Hintergrund fortgesetzt.",
     askNotice: "Die Antwort wird im Hintergrund erstellt. Der Scholium-Abschnitt im Eintragungsbereich zeigt den Ablauf.",
     resumeNow: "Jetzt fortsetzen",
+    handOver: name => `${name} verwenden`,
+    handOverTip: name => `Nicht auf die Zurücksetzung warten: ${name} übernimmt`,
     convRunning: "Antwortet",
     convWaiting: "Wartet",
     limitTitle: name => `Nutzungslimit von ${name} erreicht`,

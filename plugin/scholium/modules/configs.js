@@ -44,6 +44,12 @@ Object.assign(ScholiumRunner, {
     return c ? c.name : dir;
   },
 
+  // an agent's name, with that of the configuration when it runs with another than its own: Codex · Team
+  agentWith(agent, dir, short = false) {
+    const c = dir && this.configs(agent).find(c => this.sameDir(c.dir, dir));
+    return this.agentName(agent, short) + (c ? " · " + c.name : "");
+  },
+
   // the agent's own folder: the one its variable names in Zotero's environment, else ~/.claude or ~/.codex; "" when unknown
   ownConfigDir(agent) {
     const home = this.home();
@@ -71,7 +77,24 @@ Object.assign(ScholiumRunner, {
   // the folder a job runs with
   homeOf(job) { return this.inSession(job) ? job.home || "" : this.configDir(job && job.agent === "codex" ? "codex" : "claude"); },
 
-  // what is kept of a configuration while another one is chosen: { model, effort, codexDefault, codexServers }
+  // the model and the effort of a job's run: the ones chosen now, or, when its configuration is no longer the one chosen (a
+  // run that goes on after a limit), those kept of it
+  runModel(job) {
+    const agent = this.agentOf(job), home = job && job.home;
+    if (typeof home !== "string" || home === this.configDir(agent)) return this.modelPref(agent);
+    const kept = this.configKept(agent, home).model;
+    return typeof kept === "string" ? kept : agent === "claude" ? this.DEFAULT_MODEL : "";
+  },
+
+  runEffort(job) {
+    const agent = this.agentOf(job), home = job && job.home;
+    if (typeof home !== "string" || home === this.configDir(agent)) return this.effort(agent);
+    const kept = this.configKept(agent, home);
+    return typeof kept.used === "string" ? kept.used : kept.effort || this.DEFAULT_EFFORT;
+  },
+
+  // what is kept of a configuration while another one is chosen: { model, effort, used (the effort its model takes),
+  // codexDefault, codexServers }
   configKey(agent, dir) { return dir ? agent + " " + dir : agent; },
 
   configKept(agent, dir) {
@@ -101,7 +124,7 @@ Object.assign(ScholiumRunner, {
   // the folder it leaves are kept and those of the other come back
   changeConfigs(agent, change) {
     const from = this.configDir(agent);
-    const now = { model: this.modelPref(agent), effort: String(this.getPref(agent + "Effort") || "") };
+    const now = { model: this.modelPref(agent), effort: String(this.getPref(agent + "Effort") || ""), used: this.effort(agent) };
     if (agent === "codex") now.codexDefault = String(this.getPref("codexDefault") || "");
     change();
     const to = this.configDir(agent);

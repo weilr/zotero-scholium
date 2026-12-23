@@ -94,9 +94,10 @@ the Claude Code or Codex installed on your computer on the paper shown.
 
 **Runs**
 
-- The chip under the tabs picks the agent, the model and the effort.
+- The chip under the tabs picks the agent, its configuration, the model and the effort.
 - The ring beside the send button shows how much of the context window the conversation takes; `/compact` compacts it.
-- When an agent reaches its usage limit, only its runs pause, and they go on by themselves after the reset.
+- When an agent reaches its usage limit, only its runs pause, and they go on by themselves after the reset, or at once
+  with another agent or configuration.
 - A Scholium page in Zotero's settings holds the send shortcut, the follow-up behavior, the context ring and the paths
   of Claude Code and Codex.
 - The plugin follows Zotero's language: English, Simplified Chinese, Traditional Chinese, Japanese, Korean, German,

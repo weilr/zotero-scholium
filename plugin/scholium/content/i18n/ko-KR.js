@@ -297,6 +297,8 @@ var texts = h => {
     continuedNotice: "백그라운드에서 대화를 이어 갑니다.",
     askNotice: "백그라운드에서 답변을 시작했습니다. 진행 과정은 항목 창의 Scholium 섹션에 표시됩니다.",
     resumeNow: "지금 계속",
+    handOver: name => `${name} 사용`,
+    handOverTip: name => `초기화를 기다리지 않고 ${name}에서 이어서 처리합니다`,
     convRunning: "답변 중",
     convWaiting: "대기 중",
     limitTitle: name => `${name} 사용 한도 도달`,

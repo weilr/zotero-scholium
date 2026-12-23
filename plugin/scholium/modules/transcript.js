@@ -53,13 +53,13 @@ Object.assign(ScholiumRunner, {
       // a compaction is no turn: the run that goes on goes on with the last turn's run
       const before = continues ? runs.filter(r => !r.compact).pop() : null;
       if (before) before.continued = true;
-      run = { start: at, end: 0, prompt: null, turn: before ? before.turn : null, lead: [], steps: [], answer: [], other: [], model: "", multi };
+      run = { start: at, end: 0, prompt: null, turn: before ? before.turn : null, lead: [], steps: [], answer: [], other: [], model: "", home: "", multi };
       runs.push(run);
     };
     for (const e of entries) {
-      if (e.kind === "run") { open(e.at, !!e.continues); run.compact = !!e.compact; bare = true; continue; }
+      if (e.kind === "run") { open(e.at, !!e.continues); run.compact = !!e.compact; run.home = e.home || ""; bare = true; continue; }
       // words steered into the turn under way start a segment that goes on with the turn
-      if (e.kind === "prompt" && e.steer && run) { open(0, true); run.prompt = e; run.last = e; bare = false; continue; }
+      if (e.kind === "prompt" && e.steer && run) { const home = run.home; open(0, true); Object.assign(run, { prompt: e, last: e, home }); bare = false; continue; }
       if (!run || (e.kind === "prompt" && !bare)) open(0);
       bare = false;
       run.last = e;
@@ -344,10 +344,13 @@ Object.assign(ScholiumRunner, {
     return this.claudeName(name) || name;
   },
 
-  // "Claude Code · Opus 5.5" for the start of a run "Claude Code · claude-opus-5-5": the agent and the model's label
-  answeredBy(info) {
+  // "Claude Code · Opus 5.5" for the start of a run "Claude Code · claude-opus-5-5": the agent and the model's label, with
+  // the name of the configuration it ran with (home: its folder) between them
+  answeredBy(info, home = "") {
     const s = String(info), at = s.indexOf(" · ");
-    return at > 0 ? `${s.slice(0, at)} · ${this.modelLabel(s)}` : this.modelLabel(s);
+    if (at <= 0) return this.modelLabel(s);
+    const agent = this.AGENTS.find(a => this.agentName(a) === s.slice(0, at));
+    return `${agent ? this.agentWith(agent, home) : s.slice(0, at)} · ${this.modelLabel(s)}`;
   },
 
   // under a finished run's answer: who gave it (the agent and the model) and when it ended, and a button that copies the
@@ -357,7 +360,7 @@ Object.assign(ScholiumRunner, {
     node.className = "scholium-meta";
     const left = doc.createElement("span");
     const at = run.end || run.stopped;
-    left.textContent = [run.model ? this.answeredBy(run.model) : "", at ? this.clock(at) : ""].filter(Boolean).join(" · ");
+    left.textContent = [run.model ? this.answeredBy(run.model, run.home) : "", at ? this.clock(at) : ""].filter(Boolean).join(" · ");
     node.append(left, this.copyButton(doc, run.answer.map(e => e.text).join("\n\n")));
     return node;
   },
@@ -564,7 +567,7 @@ Object.assign(ScholiumRunner, {
       // the limit the tab's next run waits for, named by the agent that hit it
       const hold = queuedAt >= 0 ? this.heldByLimit(this.queue[queuedAt]) : null;
       const paused = hold ? this.text(hold.throttled ? "throttledState" : hold.known ? "pausedState" : "pausedRetry", this.clock(hold.until),
-                                      this.agentName(hold.agent)) : null;
+                                      this.agentWith(hold.agent, hold.home)) : null;
       // a group's paper the user cannot write annotations to: the annotation tab says so and has no Annotate
       const readOnly = tab === "annotate" && !!pane.item && !this.writable(pane.item);
       const lines = [];
@@ -616,8 +619,20 @@ Object.assign(ScholiumRunner, {
       // an annotation waits behind the paper's chat; not behind another annotation
       pane.annotGo.disabled = this.busyKind(pane, "annotate") || readOnly;
       this.show(pane.resume, !!hold);
-      // the agent stays while the conversation shown or the paper's annotation runs or waits
-      pane.agent.disabled = chatBusy || this.busyKind(pane, "annotate");
+      const to = hold ? this.handOverTo(this.queue[queuedAt]) : null;
+      this.show(pane.handOver, !!to);
+      if (to) {
+        pane.handOver.textContent = this.text("handOver", to.name);
+        pane.handOver.title = this.text("handOverTip", to.name);
+      }
+      // the agent stays while the conversation shown or the paper's annotation runs or waits for its turn; what waits for a
+      // usage limit may be given to another one
+      const waits = kind => {
+        const jobs = this.queue.filter(j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === kind && !this.isHeld(j)
+                                            && (kind === "annotate" || (j.conv || null) === (pane.shownConv || null)));
+        return jobs.length > 0 && jobs.every(j => this.heldByLimit(j));
+      };
+      pane.agent.disabled = (chatBusy && !waits("chat")) || (this.busyKind(pane, "annotate") && !waits("annotate"));
       // another conversation of the paper that runs or waits: a dot on the history, whose row says so
       pane.newChat.disabled = !pane.shownConv;
       // the open list says which conversations run now

@@ -291,6 +291,8 @@ var texts = h => {
     continuedNotice: "已在背景接著上次的對話處理。",
     askNotice: "已在背景開始回答。過程見項目窗格的 Scholium 區塊。",
     resumeNow: "現在繼續",
+    handOver: name => `改用 ${name}`,
+    handOverTip: name => `不等額度重設，由 ${name} 接著完成`,
     convRunning: "正在回答",
     convWaiting: "等待中",
     limitTitle: name => `${name} 額度已用完`,

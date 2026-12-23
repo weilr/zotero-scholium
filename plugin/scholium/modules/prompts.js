@@ -592,9 +592,9 @@ Object.assign(ScholiumRunner, {
     args.push("--tools", tools.join(","));
     // the user's MCP servers and hooks stay out of the run; their skills stay
     args.push("--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true }));
-    const model = this.modelPref("claude");
+    const model = this.runModel(job);
     if (model) args.push("--model", model);
-    const effort = this.effort("claude");
+    const effort = this.runEffort(job);
     if (effort) args.push("--effort", effort);
     if (job && job.resume) {
       args.push("--resume", job.resume);
