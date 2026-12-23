@@ -9,6 +9,8 @@
   annotation anew.
 - Several conversations of a paper at once: **＋** and the history stay at hand while one runs; a dot on the history and
   its row say which ones run or wait.
+- Under an answer, on hover: ↻ (**Answer again**) on the last one, with the agent and the model chosen now and **Undo**,
+  and a button that saves the question and its answer as a note.
 - The configuration's name on the chip, under its answers and in the usage limit's line.
 
 ### Changed
@@ -16,6 +18,8 @@
 - The first question of a conversation carries the paper's text (up to 160,000 characters, of a longer paper the main
   text), so that the agent answers at once instead of reading the skill, the profile and the text piece by piece first.
   Questions are answered also with a configuration that has no skill installed.
+- A saved note's page citations and figures are links that open the PDF at that page. A copied answer has its citations
+  as pages (`[p.4]`) instead of sentence numbers.
 - The settings page is laid out in cards: what a setting is on the left, its control on the right, in three groups
   (General, Agents, Setup check). Claude Code and Codex have a card each, with their configurations and their program. An
   empty program box says that the path it shows was found automatically.
@@ -24,6 +28,7 @@
 
 - **Continue now** after another configuration was chosen runs with the model and the effort of the configuration that
   holds the session, not with those of the other one.
+- An answer that stopped or failed after its first words has ↻ (**Retry**).
 - The quoted passage and the other papers of a question not sent yet are there again after another item was shown.
 - Markdown in answers: bold and italics around a formula or code with a star in it, `***both***` and `__bold__`; addresses
   with brackets, such as a DOI (10.1016/S0140-6736(20)30183-5), and links with a title; code blocks, tables and quotes in

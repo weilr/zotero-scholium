@@ -671,7 +671,7 @@ SCENARIOS = r"""
     const q = await g.pane(g.item1);
     await settle(40);                                 // the models are known: the default one is not named for a run without a model
     await g.runner.showConversation(q.pane());
-    q.pane().list.children[1].children.at(-1).children[1].click();   // the copy button under the second run
+    q.pane().list.children[1].children.at(-1).children[1].children.at(-1).click();   // the copy button under the second run
     facts.logRuns = { runs: p.pane().list.children.length, head: fold.children[0].textContent, meta: run.children.at(-1).textContent, scrollTop,
                       clock: h.runner.clock(at + 377000), copied: g.log.copied, legacy: q.pane().list.children.map(r => r.children.map(c => [c.className, c.textContent])) };
   }

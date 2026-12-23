@@ -307,6 +307,8 @@ var texts = h => {
     handOverTip: name => `Sem esperar a redefinição: ${name} assume`,
     convRunning: "Respondendo",
     convWaiting: "Aguardando",
+    answerAgain: "Responder novamente",
+    saveAnswer: "Salvar como nota",
     limitTitle: name => `Limite de uso do ${name} atingido`,
     throttleTitle: name => `O ${name} está limitando os pedidos por enquanto`,
     pausedState: (time, name) => `Limite de uso do ${name} atingido; continua automaticamente após ${time}`,

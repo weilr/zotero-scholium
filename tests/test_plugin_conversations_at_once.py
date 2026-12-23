@@ -150,6 +150,23 @@ await scenario('handQueue', async () => {
   h.runner.stop();
   return r;
 });
+await scenario('againSteer', async () => {
+  const { h, p } = await start({ prefs: { [P + 'agent']: 'codex' }, codex: { scripts: [[note('turn/started', { threadId: 'T1', turn: { id: 'TURN', status: 'inProgress' } }), 'WAIT'], CODEX_FOLLOW], newThreads: true } });
+  await say(p, '总结方法', 500);
+  const steered = await h.runner.steerFromPane(p.pane(), '只看第三节'); await settle(40);
+  const proc = h.log.codexProcs.find(x => x.sent.some(m => m.method === 'turn/start'));
+  const id = h.log.steers[0].expectedTurnId;
+  proc.emit(CODEX_FOLLOW.slice(1).map(l => l.split('"TURN"').join(JSON.stringify(id))));
+  await settle(600);
+  const before = { runs: h.runner.runs.size, turns: (await h.runner.readLog('ATT1', p.pane().shownConv)).turns.map(x => x.user), again: all(p.pane().list, 'again').length };
+  const b = all(p.pane().list, 'again')[0];
+  if (!b) { h.runner.stop(); return { steered, before }; }
+  b.click(); await settle(800);
+  const turns = h.log.codexProcs.flatMap(x => x.sent).filter(m => m.method === 'turn/start').map(m => m.params.input[0].text.includes('只看第三节') || m.params.input[0].text.split('\n').slice(-3));
+  const r = { steered, before, turns, log: (await h.runner.readLog('ATT1', p.pane().shownConv)).turns.map(x => x.user) };
+  h.runner.stop();
+  return r;
+});
 await scenario('update', async () => {
   const { h, p } = await start({ prefs: { [P + 'maxRuns']: '2' }, scripts: [held('甲', 'S1'), held('乙', 'S2')] });
   await say(p, '第一段'); const A = p.pane().shownConv;
@@ -266,6 +283,11 @@ def test_a_question_handed_over_is_asked_once_with_what_waits_behind_it(facts):
     assert h["calls"] == 2 and h["left"] == 0 and h["paused"] is None
     assert [t[0] for t in h["log"]] == ["问零", "问一", "问二", "问三"] and [t[2] for t in h["log"]][2:] == ["codex", "codex"]
     assert len(h["turns"]) == 3
+
+
+def test_answer_again_keeps_the_words_steered_into_it(facts):
+    a = facts["againSteer"]
+    assert a["steered"] is True and a["turns"][-1] is True and a["log"] == ["总结方法\n\n只看第三节"]
 
 
 def test_an_update_goes_on_with_every_conversation_once(facts):

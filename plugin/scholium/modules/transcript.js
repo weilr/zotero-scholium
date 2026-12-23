@@ -111,9 +111,9 @@ Object.assign(ScholiumRunner, {
     }
     // the question that replaced the ones after it a moment ago: Undo under it
     if (this.replaced.size && this.undoAt(view) === index) node.append(this.undoNode(view));
-    // the last run of a view that failed without an answer carries a retry on its failure line; on the annotation tab, a
-    // run of words to the session. A queued message that failed has its Retry on its row
-    const failedLast = !live && index === (view.runCount || 0) - 1 && !run.answer.length && !!view.pane && (view.kind === "chat" || !!run.turn)
+    // the last run of a view that failed, before its answer or within it, carries a retry on its failure line; on the
+    // annotation tab, a run of words to the session. A queued message that failed has its Retry on its row
+    const failedLast = !live && index === (view.runCount || 0) - 1 && !!view.pane && (view.kind === "chat" || !!run.turn)
       && !this.viewBusy(view)
       && !this.queue.some(j => j.failed && this.keyOf(j.att) === view.shownKey && (j.kind || "chat") === view.kind && (j.conv || null) === (view.shownConv || null));
     let retryable = failedLast ? [...run.lead, ...run.other].filter(e => e.kind === "final" && e.error).pop() : null;
@@ -142,7 +142,7 @@ Object.assign(ScholiumRunner, {
       if (e.kind === "compacting") continue;
       node.append(line(e));
     }
-    if (!live && run.answer.length) node.append(this.metaNode(doc, run));
+    if (!live && run.answer.length) node.append(this.metaNode(doc, run, view, retryable ? -1 : index));
     return node;
   },
 
@@ -353,15 +353,36 @@ Object.assign(ScholiumRunner, {
     return `${agent ? this.agentWith(agent, home) : s.slice(0, at)} · ${this.modelLabel(s)}`;
   },
 
-  // under a finished run's answer: who gave it (the agent and the model) and when it ended, and a button that copies the
-  // answer
-  metaNode(doc, run) {
+  // whether a run's question can be asked again as it is: the last one of a chat, not an annotation's
+  canAnswerAgain(view, run, index) {
+    const p = run.turn;
+    return view.kind === "chat" && !!view.pane && !!view.shownKey && !!view.shownConv && index >= 0 && index === (view.runCount || 0) - 1
+      && !!p && !p.annotate && !p.steer && typeof p.turn === "number";
+  },
+
+  // under a finished run's answer: who gave it (the agent and the model) and when it ended, and buttons: the last question
+  // of a chat asked again, of the agent and the model chosen now (as an edit of it, with Undo), the answer as a note of the
+  // paper, and a copy of it
+  metaNode(doc, run, view, index) {
     const node = doc.createElement("div");
     node.className = "scholium-meta";
     const left = doc.createElement("span");
     const at = run.end || run.stopped;
     left.textContent = [run.model ? this.answeredBy(run.model, run.home) : "", at ? this.clock(at) : ""].filter(Boolean).join(" · ");
-    node.append(left, this.copyButton(doc, run.answer.map(e => e.text).join("\n\n")));
+    const tools = doc.createElement("span");
+    tools.className = "scholium-meta-tools";
+    if (this.canAnswerAgain(view, run, index)) {
+      tools.append(this.iconButton(doc, "retry", this.text("answerAgain"), () => {
+        this.answerAgain(view, run.turn).catch(e => this.log("not asked again: " + e));
+      }, "quiet again"));
+    }
+    if (view.pane && view.shownPath) {
+      tools.append(this.iconButton(doc, "note", this.text("saveAnswer"), () => {
+        this.saveAsNote(view.pane, run).catch(e => this.log("note failed: " + e));
+      }));
+    }
+    tools.append(this.copyButton(doc, this.citedText(run.answer.map(e => e.text).join("\n\n"))));
+    node.append(left, tools);
     return node;
   },
 

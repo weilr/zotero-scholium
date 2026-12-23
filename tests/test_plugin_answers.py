@@ -1,5 +1,6 @@
-"""Questions and answers: the Markdown of answers; the paper's text in a question's prompt; several conversations of a paper at once, the passage and the
-papers of a question kept with their item; a run that waits for a usage limit given to another agent or configuration."""
+"""Questions and answers: the paper's text in a question's prompt, several conversations of a paper at once, a run that waits
+for a usage limit given to another agent or configuration, an answer asked for again, copied and saved, the passage and the
+papers of a question kept with their item, and the Markdown of answers."""
 import re
 
 import pytest
@@ -196,6 +197,46 @@ const flag = (h, i, name) => { const a = h.log.calls[i].opts.arguments, r = a.in
     return r;
   });
 
+  // ---- an answer asked for again, copied, saved
+  await scenario('again', async () => {
+    const { h, p } = await start({ scripts: [ok('甲', 'S1'), ok('乙', 'S1'), ok('丙', 'S9'), ['HOLD']] });
+    await say(p, '问一'); await say(p, '问二');
+    const buttons = () => all(p.pane().list, 'again');
+    const before = buttons().length;
+    h.runner.choose('claudeModel', 'another'); buttons()[0].click(); await settle(500);
+    const r = { before, words: words(p.pane()).join('|'), from: resumed(h, 2), fork: h.log.calls[2].opts.arguments.includes('--fork-session'), model: flag(h, 2, '--model'),
+                turns: (await h.runner.readLog('ATT1', p.pane().shownConv)).turns.map(t => t.user), undo: !!find(p.pane().list, 'scholium-undo') };
+    h.runner.stop();
+    return r;
+  });
+  // half an answer, then the connection went
+  await scenario('half', async () => {
+    const half = [init('S1'), said('写到一半'), ev({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'the run failed', session_id: 'S1' })];
+    const { h, p } = await start({ scripts: [half, ok('完整', 'S1')] });
+    await say(p, '问一');
+    const retry = all(p.pane().list, 'retry'), kinds = retry.map(b => b.className);
+    retry[0].click(); await settle(500);
+    const r = { kinds, words: words(p.pane()).join('|'), turns: (await h.runner.readLog('ATT1', p.pane().shownConv)).turns.length };
+    h.runner.stop();
+    return r;
+  });
+  await scenario('takeOut', async () => {
+    const text = '结论一 [#1][#2]，结论二[#3] 与 [#1] [#3]，没有的 [#99]。见 Fig. 1。';
+    const { h, p } = await start({ logs: { [OUT + '/sentences.txt']: 'a\n', [OUT + '/sentences.json']: sentenceCache({ text_sha256: sha256('a\n'),
+      sentences: [{ id: 1, page: 2, text: 'A.' }, { id: 2, page: 2, text: 'B.' }, { id: 3, page: 5, text: 'C.' }],
+      figures: [{ kind: 'figure', number: '1', page: 4, rect: [10, 10, 90, 90], caption: 'Figure 1: X' }] }) }, scripts: [ok('先', 'S1'), ok(text, 'S1')] });
+    await say(p, '第一问'); await say(p, '第二问\n第二行');
+    const copies = [];
+    h.zotero.Utilities.Internal.copyTextToClipboard = t => { copies.push(t); };
+    all(p.pane().list, 'scholium-copy').at(-1).click();
+    let html = null;
+    h.zotero.Item = class { setNote(x) { html = x; } setTags() {} async saveTx() {} };
+    all(p.pane().list, 'note').at(-1).click(); await settle(100);
+    const r = { copies, html, plain: h.runner.citedText('没有编号表 [#1]'), group: h.runner.pdfAddress({ libraryID: 1, key: 'K' }) };
+    h.runner.stop();
+    return r;
+  });
+
   // ---- the passage and the other papers of a question stay with their item
   await scenario('kept', async () => {
     const h = harness({ scripts: [ok('甲', 'S1')] });
@@ -344,6 +385,29 @@ def test_the_configuration_is_named_where_it_matters(facts):
     n = facts["names"]
     assert "· Work" in n["chip"] and n["meta"].startswith("Claude Code · Work · Opus 5.5") and n["state"].startswith("Claude Code · Work 额度已用完")
     assert "Work" not in n["after"], "gone with the configuration"
+
+
+def test_the_last_answer_can_be_asked_for_again(facts):
+    a = facts["again"]
+    assert a["before"] == 1, "on the last answer only"
+    assert "问二" in a["words"] and "丙" in a["words"] and "乙" not in a["words"] and "甲" in a["words"]
+    assert (a["from"], a["fork"], a["model"]) == ("S1", True, "another") and a["turns"] == ["问一", "问二"] and a["undo"] is True
+
+
+def test_half_an_answer_has_a_retry(facts):
+    h = facts["half"]
+    assert len(h["kinds"]) == 1 and "again" not in h["kinds"][0], "one button, on the failure"
+    assert "写到一半" in h["words"] and "完整" in h["words"] and h["turns"] == 1
+
+
+def test_an_answer_taken_out_names_its_pages(facts):
+    t = facts["takeOut"]
+    assert t["copies"] == ["结论一 [p.2]，结论二[p.5] 与 [p.2, p.5]，没有的。见 Fig. 1。"] and t["plain"] == "没有编号表"
+    html = t["html"]
+    assert html.startswith("<h1>第二问</h1>") and "第一问" not in html and "第二问<br>第二行" in html
+    assert '[<a href="zotero://open-pdf/library/items/ATT1?page=2">p.2</a>]' in html
+    assert '<a href="zotero://open-pdf/library/items/ATT1?page=4">Fig. 1</a>' in html
+    assert t["group"] == "zotero://open-pdf/library/items/K"
 
 
 def test_the_passage_and_the_papers_of_a_question_wait_for_their_item(facts):

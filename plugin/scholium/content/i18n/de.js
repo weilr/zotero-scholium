@@ -308,6 +308,8 @@ var texts = h => {
     handOverTip: name => `Nicht auf die Zurücksetzung warten: ${name} übernimmt`,
     convRunning: "Antwortet",
     convWaiting: "Wartet",
+    answerAgain: "Erneut antworten",
+    saveAnswer: "Als Notiz speichern",
     limitTitle: name => `Nutzungslimit von ${name} erreicht`,
     throttleTitle: name => `${name} begrenzt derzeit Anfragen`,
     pausedState: (time, name) => `Nutzungslimit von ${name} erreicht; geht nach ${time} automatisch weiter`,

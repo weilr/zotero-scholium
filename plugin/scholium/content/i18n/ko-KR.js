@@ -301,6 +301,8 @@ var texts = h => {
     handOverTip: name => `초기화를 기다리지 않고 ${name}에서 이어서 처리합니다`,
     convRunning: "답변 중",
     convWaiting: "대기 중",
+    answerAgain: "다시 답변",
+    saveAnswer: "노트로 저장",
     limitTitle: name => `${name} 사용 한도 도달`,
     throttleTitle: name => `${name}에서 일시적으로 요청을 제한하는 중`,
     pausedState: (time, name) => `${name} 사용 한도 도달. ${time} 이후 자동으로 계속합니다`,

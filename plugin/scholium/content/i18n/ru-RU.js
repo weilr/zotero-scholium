@@ -308,6 +308,8 @@ var texts = h => {
     handOverTip: name => `Не ждать сброса: продолжит ${name}`,
     convRunning: "Отвечает",
     convWaiting: "Ожидает",
+    answerAgain: "Ответить ещё раз",
+    saveAnswer: "Сохранить как заметку",
     limitTitle: name => `Лимит использования ${name} исчерпан`,
     throttleTitle: name => `${name} временно ограничивает запросы`,
     pausedState: (time, name) => `Лимит использования ${name} исчерпан; работа продолжится сама после ${time}`,

@@ -483,6 +483,16 @@ Object.assign(ScholiumRunner, {
     return kept.length ? kept : null;
   },
 
+  // an answer for another program: a citation as the pages it names, [p.4], without the ids only this section reads
+  citedText(text) {
+    const map = this.cites && this.cites.map;
+    return String(text).replace(/([ \t]*)((?:\[#\d{1,6}\][ \t]*)*\[#\d{1,6}\])/g, (all, space, ids) => {
+      const cited = [...ids.matchAll(/\d+/g)].map(m => map && map.get(Number(m[0]))).filter(Boolean);
+      const pages = [...new Set(cited.map(s => s.page))];
+      return pages.length ? `${space}[${pages.map(p => this.text("pageRef", p)).join(", ")}]` : "";
+    });
+  },
+
   // the citations side by side from the match m on, as one piece that does not wrap, with the opening bracket before them
   // (open) and the punctuation after them: the sentences of one page one after another are one chip; an id
   // sentences.json does not have stays text. end: where the text goes on after the piece
@@ -529,6 +539,7 @@ Object.assign(ScholiumRunner, {
     const chip = doc.createElement("span");
     chip.className = "scholium-cite";
     chip.setAttribute("data-id", String(id));
+    chip.setAttribute("data-page", String(s.page));
     chip.textContent = this.text("pageRef", s.page);
     this.citeTarget(chip, key, s);
     return chip;

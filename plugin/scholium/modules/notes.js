@@ -9,9 +9,9 @@ Object.assign(ScholiumRunner, {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
-  // the conversation the tab shows as a note of its paper (a note of its own for a PDF without a parent item), tagged
-  // scholium-chat; then a notice, and the note selected in the library, where it opens
-  async saveAsNote(pane) {
+  // the conversation the tab shows, or one of its runs (a question and its answer), as a note of its paper (a note of its own
+  // for a PDF without a parent item), tagged scholium-chat; then a notice
+  async saveAsNote(pane, run = null) {
     const view = this.viewOf(pane, pane.tab);
     const key = view.shownKey, id = view.shownConv;
     const att = key && id && view.shownPath && pane.item ? this.attOf(pane.item.libraryID, key) : null;
@@ -23,7 +23,7 @@ Object.assign(ScholiumRunner, {
       if (!log) throw new Error(view.shownPath);
       const parent = att.parentID ? Zotero.Items.get(att.parentID) : null;
       await this.loadCitations(key, att.libraryID);
-      const html = this.withCites(key, () => this.noteHtml(pane.doc, (parent || att).getDisplayTitle(), log.entries));
+      const html = this.withCites(key, () => this.noteHtml(pane.doc, (parent || att).getDisplayTitle(), log.entries, { run, pdf: this.pdfAddress(att) }), null, !!(run && run.multi));
       const note = new Zotero.Item("note");
       note.libraryID = att.libraryID;
       if (parent) note.parentID = parent.id;
@@ -50,18 +50,27 @@ Object.assign(ScholiumRunner, {
     } catch (e) { this.log("notice failed: " + e); }
   },
 
+  // the address that opens a PDF in Zotero's reader, to which a page is added
+  pdfAddress(att) {
+    const group = this.groupOf(att.libraryID);
+    return `zotero://open-pdf/${group ? "groups/" + group : "library"}/items/${att.key}`;
+  },
+
   // a conversation as a note's HTML: a heading with the paper's title (noteHeading) and the date it started, then each
   // question with its quoted passage, and each answer with the agent and model that gave it, its Markdown set as the
-  // transcript sets it
-  noteHtml(doc, title, entries) {
+  // transcript sets it, its citations as links to their page of the PDF (pdf: pdfAddress). run: that one alone, under its
+  // question
+  noteHtml(doc, title, entries, { run = null, pdf = "" } = {}) {
     const esc = s => this.escapeHtml(s);
-    const runs = this.runsOf(entries).filter(r => !r.compact);
+    const runs = run ? [Object.assign({}, run, { prompt: run.turn || run.prompt })] : this.runsOf(entries).filter(r => !r.compact);
     const first = runs.find(r => r.start > 0);
     const d = new Date(first ? first.start : Date.now());
     const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    const out = [`<h1>${esc(this.text("noteHeading", title))}</h1>`, `<p>${date}</p>`];
-    const was = this.noteTex;
+    const asked = run && runs[0].prompt ? this.cut(String(runs[0].prompt.text).trim().split("\n")[0], 80) : "";
+    const out = [`<h1>${esc(asked || this.text("noteHeading", title))}</h1>`, `<p>${date}</p>`];
+    const was = this.noteTex, wasPdf = this.notePdf;
     this.noteTex = true;
+    this.notePdf = pdf;
     try {
       for (const r of runs) {
         if (r.prompt) {
@@ -76,12 +85,13 @@ Object.assign(ScholiumRunner, {
           out.push(nodes ? nodes.map(n => this.noteMarkup(n)).join("") : `<p>${esc(e.text)}</p>`);
         }
       }
-    } finally { this.noteTex = was; }
+    } finally { this.noteTex = was; this.notePdf = wasPdf; }
     return out.join("\n");
   },
 
   // an element of the transcript's Markdown as a note's HTML: the plain tags with their own attributes, a formula as
-  // Zotero's note editor keeps it ($…$ in span.math, $$…$$ in pre.math), a link as a link, a cited sentence as [p.N];
+  // Zotero's note editor keeps it ($…$ in span.math, $$…$$ in pre.math), a link as a link, a cited sentence as [p.N] and a
+  // named figure, each a link to its page of the PDF;
   // anything else as its content
   noteMarkup(n) {
     if (!n) return "";
@@ -97,7 +107,11 @@ Object.assign(ScholiumRunner, {
       return tag === "div" ? `<pre class="math">$$${this.escapeHtml(t)}$$</pre>` : `<span class="math">$\\displaystyle ${this.escapeHtml(t)}$</span>`;
     }
     if (cls === "scholium-swatch") return "";
-    if (cls === "scholium-cite") return this.escapeHtml(`[${n.textContent}]`);
+    if (cls === "scholium-cite" || cls === "scholium-figref") {
+      const page = n.getAttribute("data-page"), words = this.escapeHtml(n.textContent || "");
+      const link = this.notePdf && page ? `<a href="${this.escapeHtml(`${this.notePdf}?page=${page}`)}">${words}</a>` : words;
+      return cls === "scholium-cite" ? `[${link}]` : link;
+    }
     if (cls === "scholium-link") {
       const href = n.getAttribute("data-href");
       return href ? `<a href="${this.escapeHtml(href)}">${inner()}</a>` : inner();

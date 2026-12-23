@@ -199,6 +199,12 @@ Object.assign(ScholiumRunner, {
     return true;
   },
 
+  // a question asked again as it is, with the words steered into its answer (answered by the agent and model chosen now)
+  async answerAgain(view, prompt) {
+    const turn = this.turnOf(await this.readLog(view.shownKey, view.shownConv), prompt);
+    return !!turn && this.editTurn(view, prompt, turn.user, prompt.quote || null);
+  },
+
   // whether a line of a log is the marker of an edited question's cut
   isRewindMarker(line) {
     try { const e = JSON.parse(line); return !!e && e.type === "scholium" && e.subtype === "rewind"; } catch (e) { return false; }

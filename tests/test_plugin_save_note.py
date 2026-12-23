@@ -138,7 +138,7 @@ def test_the_notes_html(facts):
     assert "<blockquote><p>p.3 · A &lt;quoted&gt; passage.</p></blockquote>\n<p><strong>问：</strong> 问题1<br>第二行</p>" in html
     # the answer: who gave it, then its Markdown as the transcript sets it
     assert "<p><strong>答（Claude Code · Opus 5.5）：</strong></p>" in html
-    assert "<h2>要点</h2>" in html and "<ul><li><strong>方法</strong>：见 [p.4]，复杂度 <span class=\"math\">$O(n^2)$</span></li>" in html
+    assert "<h2>要点</h2>" in html and "<ul><li><strong>方法</strong>：见 [<a href=\"zotero://open-pdf/library/items/ATT1?page=4\">p.4</a>]，复杂度 <span class=\"math\">$O(n^2)$</span></li>" in html
     assert '<li>链接 <a href="https://example.org/a">https://example.org/a</a></li></ul>' in html
     assert '<pre class="math">$$\\int_0^1 x\\,dx &lt; 1$$</pre>' in html
     assert "<p><code>code</code> &amp; &lt;b&gt;</p>" in html, "the answer's own tags stay text"

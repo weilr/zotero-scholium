@@ -430,7 +430,7 @@ SCENARIOS = r"""
     const last = pane => h.flat(pane.pane().annot).filter(c => c.className === 'scholium-entry text').at(-1);
     const node = last(p);
     const meta = p.pane().annot.list.children.at(-1).children.at(-1);   // the line under the run's answer
-    const copy = meta.children[1];
+    const copy = meta.children[1].children.at(-1);
     copy.click();
     const done = [copy.className, copy.title, h.live()];
     h.fire();
@@ -3269,7 +3269,9 @@ def test_the_agents_markdown_is_set_and_its_source_copied(facts):
          ["table", ["thead", ["tr", ["th[text-align: left]", "页"], ["th[text-align: right]", "条数"]]],
                    ["tbody", ["tr", ["td[text-align: left]", "5"], ["td[text-align: right]", "1"]]]]],
     ]
-    assert run_time(r["meta"]) == ["div.scholium-meta", ["span", "Claude Code · Opus 5.5 · HH:MM"], ["button.scholium-copy[title=复制这条回复（Markdown）]"]]
+    assert run_time(r["meta"]) == ["div.scholium-meta", ["span", "Claude Code · Opus 5.5 · HH:MM"],
+                                    ["span.scholium-meta-tools", ["button.scholium-button quiet glyph note[title=存为笔记]", ["span.scholium-glyph"]],
+                                     ["button.scholium-copy[title=复制这条回复（Markdown）]"]]]
     assert r["copied"] == [r["reply"]]
     assert r["done"][:2] == ["scholium-copy done", "已复制"] and 1500 in r["done"][2]
     assert r["reset"] == ["scholium-copy", "复制这条回复（Markdown）"]
@@ -3303,7 +3305,7 @@ def test_a_cancelled_message_stays_marked_and_typed_words_stay_with_their_item(f
     assert u["last"][0] == ["div.scholium-entry text",
                             ["div.scholium-content scholium-markdown", ["p", "写到一半的 ", ["strong", "回答"]],
                              ["div.scholium-unfinished", "（这条回复没有写完）"]]]
-    assert u["last"][1] == ["scholium-entry final error cancelled", "已取消"]
+    assert u["last"][1] == ["scholium-entry final error cancelled", "已取消重试"], "half an answer can be asked for again"
     assert u["logged"] == u["fromLog"] == ["写到一半的 **回答**"]
     assert u["removeDisabledAfter"] is False
     assert u["durations"] == ["8s", "59s", "1m 00s", "6m 17s", "1h 02m 05s"]

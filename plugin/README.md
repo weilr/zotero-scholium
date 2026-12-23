@@ -203,7 +203,8 @@ history and the annotation sessions are those of that PDF.
   **Settings…**; on the Annotations tab **Personal profile ↗**, **Show log**, **Delete annotations**, **Save as note**
   while it shows a session, and **Settings…**. **Save as note** makes the conversation shown a child note of the paper:
   the heading “Scholium conversation: <paper title>” and the date, each question with its quoted passage, and each
-  answer with the agent and model that gave it, formulas as Zotero's note editor sets them. The note is tagged
+  answer with the agent and model that gave it, formulas as Zotero's note editor sets them, the pages cited (`[p.4]`) and
+  the figures named as links that open the PDF there. The note is tagged
   `scholium-chat`, which Annotate again and Delete annotations leave alone; the paper stays selected.
   **Settings…** opens the Scholium page of Zotero's settings.
 
@@ -231,9 +232,13 @@ history and the annotation sessions are those of that PDF.
   second try, which shows "Worked ›"
   (「已处理 ›」) when it has steps and nothing otherwise. The steps are: each tool call with its command or file, and the
   first lines of each result (errors in red).
-  A fold opened or closed by hand stays so. Under an answer, a line gives the agent, the model and the time it ended,
-  with a copy button (`Claude Code · Opus 5.5 · 12:01`). A failed question ends with its error and ↻ (**Retry**), which
-  sends the same words again to the agent chosen. Web addresses and `zotero://` links in a message open on a click or
+  A fold opened or closed by hand stays so. Under an answer, a line gives the agent, the configuration when it is not the
+  agent's own, the model and the time it ended (`Claude Code · Opus 5.5 · 12:01`); on hover, buttons show beside it.
+  ↻ (**Answer again**), on the last answer, asks the question again of the agent and the model chosen now: the new answer
+  replaces the old one, with **Undo** as for an edited question. The note icon saves the question and its answer as a note
+  of the paper, under the question. The copy button copies the answer as Markdown, its citations as pages (`[p.4]`). A
+  question that failed, before its answer or within it, ends with its error and ↻ (**Retry**), which sends the same words
+  again to the agent chosen. Web addresses and `zotero://` links in a message open on a click or
   with Enter, in the browser or in Zotero; links to files are shown, not followed.
 - On hover, ✎ shows under a question of the Chat tab, except while its conversation runs or waits. It turns the question
   into a box in place, with its words and its quote; ✓ or the send shortcut asks again, ✕ or Esc cancels, as does ✓ on

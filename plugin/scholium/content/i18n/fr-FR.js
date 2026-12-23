@@ -308,6 +308,8 @@ var texts = h => {
     handOverTip: name => `Sans attendre la réinitialisation : ${name} prend le relais`,
     convRunning: "Répond",
     convWaiting: "En attente",
+    answerAgain: "Répondre à nouveau",
+    saveAnswer: "Enregistrer comme note",
     limitTitle: name => `Limite d'utilisation de ${name} atteinte`,
     throttleTitle: name => `${name} limite les requêtes pour le moment`,
     pausedState: (time, name) => `Limite d'utilisation de ${name} atteinte ; reprise automatique après ${time}`,

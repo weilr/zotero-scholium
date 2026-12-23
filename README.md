@@ -85,9 +85,10 @@ the Claude Code or Codex installed on your computer on the paper shown.
   papers selected in the items list, **Ask Scholium (N papers)** in its context menu asks about them together.
 - Answers cite the paper's sentences as page chips (`p.4`): hover shows the sentence, a click finds it in the PDF.
 - Claude Code and Codex share the paper's conversations: switch the agent and the next message goes to it. **＋** starts
-  a conversation, the clock lists the earlier ones, and **Save as note** in the ⋯ menu keeps the one shown as a note
-  of the paper.
-- ✎ on an earlier question asks it again, edited; **Undo** brings back what it replaced.
+  a conversation, the clock lists the earlier ones, and several can run at once. **Save as note** in the ⋯ menu keeps the
+  conversation shown as a note of the paper; the note icon under an answer keeps that one.
+- ✎ on an earlier question asks it again, edited; ↻ under the last answer asks again with the model chosen now. **Undo**
+  brings back what it replaced.
 - Saved prompts above the box send with a click.
 - Messages sent while the agent answers wait in a queue you can reorder; with Codex they can steer the answer under
   way.

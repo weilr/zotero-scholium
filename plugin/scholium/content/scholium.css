@@ -503,6 +503,25 @@
   word-break: break-word;
 }
 
+/* an answer's other buttons, beside the copy button and shown with it */
+.scholium-meta-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.scholium-meta-tools .scholium-button.glyph {
+  width: 20px;
+  height: 20px;
+  color: var(--fill-secondary);
+  opacity: 0;
+}
+
+.scholium-run:hover .scholium-meta-tools .scholium-button.glyph,
+.scholium-meta-tools .scholium-button.glyph:focus-visible { opacity: 1; }
+.scholium-meta-tools .scholium-button.glyph:hover { color: var(--fill-primary); }
+.scholium-view.busy .scholium-meta-tools .again { display: none; }
+
 /* the bullets and buttons stay out of a selection */
 .scholium-bullet {
   flex: none;
@@ -1285,6 +1304,7 @@
 .glyph.close .scholium-glyph { background-image: url("close16.svg"); }
 .glyph.check .scholium-glyph { background-image: url("check16.svg"); }
 .glyph.history .scholium-glyph { background-image: url("history16.svg"); }
+.glyph.note .scholium-glyph { background-image: url("note16.svg"); }
 /* another conversation of the paper runs or waits */
 .scholium-button.glyph.history { position: relative; }
 .scholium-button.glyph.history.others::after {

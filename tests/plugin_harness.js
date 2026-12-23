@@ -23,7 +23,7 @@ const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick(); };
 const labelOf = n => (n && (n.textContent || (n.getAttribute && n.getAttribute('aria-label')))) || '';
 // a node's text with its icons as their words: an icon button or an img-role element counts as its aria-label
 const textOf = n => {
-  if (!n) return '';
+  if (!n || n.className === 'scholium-meta-tools') return '';   // an answer's own buttons
   const label = n.getAttribute && n.getAttribute('aria-label');
   if (label && (n.tagName === 'button' || n.getAttribute('role') === 'img')) return n.textContent || label;
   return n.children && n.children.length ? n.children.map(textOf).join('') : (n.textContent || '');

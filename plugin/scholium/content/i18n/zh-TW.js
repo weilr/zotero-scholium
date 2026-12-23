@@ -295,6 +295,8 @@ var texts = h => {
     handOverTip: name => `不等額度重設，由 ${name} 接著完成`,
     convRunning: "正在回答",
     convWaiting: "等待中",
+    answerAgain: "重新回答",
+    saveAnswer: "存為筆記",
     limitTitle: name => `${name} 額度已用完`,
     throttleTitle: name => `${name} 服務暫時限流`,
     pausedState: (time, name) => `${name} 額度已用完，${time} 重設後自動繼續`,

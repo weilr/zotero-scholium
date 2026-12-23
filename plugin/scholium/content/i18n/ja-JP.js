@@ -299,6 +299,8 @@ var texts = h => {
     handOverTip: name => `リセットを待たずに ${name} が引き継ぎます`,
     convRunning: "回答中",
     convWaiting: "待機中",
+    answerAgain: "もう一度回答",
+    saveAnswer: "ノートとして保存",
     limitTitle: name => `${name} の利用上限に達しました`,
     throttleTitle: name => `${name} はリクエストを一時的に制限しています`,
     pausedState: (time, name) => `${name} の利用上限に達しました。${time} のリセット後に自動で続行します`,

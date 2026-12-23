@@ -551,6 +551,8 @@ var ScholiumRunner = {
       imageActual: zh ? "点击切换原始大小" : "Click for actual size",
       imageClose: zh ? "关闭" : "Close",
       retry: zh ? "重试" : "Retry",
+      answerAgain: zh ? "重新回答" : "Answer again",
+      saveAnswer: zh ? "存为笔记" : "Save as note",
       editPrompt: zh ? "编辑" : "Edit",
       editSend: zh ? "发送" : "Send",
       editCancel: zh ? "取消" : "Cancel",

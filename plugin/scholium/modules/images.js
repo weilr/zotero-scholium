@@ -49,6 +49,7 @@ Object.assign(ScholiumRunner, {
   figureNode(doc, text, f) {
     const node = doc.createElement("span");
     node.className = "scholium-figref";
+    node.setAttribute("data-page", String(f.page));
     node.textContent = text;
     this.citeTarget(node, f.key, { page: f.page, rects: f.rects, text: f.text, texts: f.text ? [f.text] : [] });
     return node;
