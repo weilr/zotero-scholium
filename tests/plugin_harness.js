@@ -578,6 +578,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
   };
   // Zotero's local API is on unless a test turns it off
   const store = new Map(Object.entries(Object.assign({ 'httpServer.localAPI.enabled': true }, prefs)));
+  let alerts = null;   // setAlerts: the test's own alerts service
   const prefObservers = [];   // Zotero.Prefs.registerObserver's: called when set() changes their preference
   const mainDoc = {
     bar: new El('hbox'),
@@ -707,7 +708,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
     },
     Components: {
       classes: { '@mozilla.org/alerts-service;1': { getService: () => ({
-        showAlertNotification: (img, title, body) => log.notifications.push({ title, body }) }) } },
+        showAlertNotification: (img, title, body, ...rest) => (alerts ? alerts.showAlertNotification(img, title, body, ...rest) : log.notifications.push({ title, body })) }) } },
       interfaces: { nsIAlertsService: {}, nsIFile: NSIFILE },
     },
     PathUtils: { join: (...p) => {
@@ -848,12 +849,12 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
                  sendHidden: p.send.hidden, sendDisabled: p.send.disabled, placeholder: p.input.placeholder,
                  shownConv: v.shownConv, newChatDisabled: p.newChat.disabled, historyDisabled: p.historyButton.disabled,
                  agentDisabled: p.agent.disabled, ring: p.ring.hidden ? null : p.ring.title, ringClass: p.ring.className, ctxUsed: v.context ? v.context.used : null, round: [p.send.textContent, p.send.title],
-                 historyRows: !p.popover || p.popover.name !== 'history' ? null : p.popover.node.children.map(c => [c.className, textOf(c)]) };
+                 historyRows: !p.popover || p.popover.name !== 'history' ? null : p.popover.node.children.filter(c => c !== p.popover.search).map(c => [c.className, textOf(c)]) };
       } finally { if (other) { p.tab = was; runner.paintPane(p); } }
     }, pane: () => runner.panes.get(body) };
   };
   const styles = () => mainDoc.documentElement.children.map(c => [c.tagName, c.id, c.attrs.rel, c.attrs.href]);
-  return { runner, zotero: context.Zotero, log, item1, item2, att1, att2, note, pane, store, groupPaper, see, resize, focus, observers, timers, fire, styles, sheet, paneWin, paneDoc, lastFocus, El,
+  return { runner, zotero: context.Zotero, setAlerts: a => { alerts = a; }, log, item1, item2, att1, att2, note, pane, store, groupPaper, see, resize, focus, observers, timers, fire, styles, sheet, paneWin, paneDoc, lastFocus, El,
            ann: (key, type, color, tags = ['zotero-scholium']) => annotation(key, tags, type, color),
            flat: view => flatNodes(runner, view),
            chromePackage: context.chromePackage, replacing: context.replacing, takingOver: context.takingOver,

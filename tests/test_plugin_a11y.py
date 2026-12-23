@@ -121,7 +121,8 @@ const winKey = (h, opts) => {
     const rows = hist.children.filter(c => /^scholium-history-row/.test(c.className));
     const which = () => rows.findIndex(r => r.contains(doc.activeElement));
     const part = () => (doc.activeElement.className || '').replace('scholium-', '');
-    f.history = { rows: rows.length, first: [which(), part()] };
+    f.history = { rows: rows.length, box: part() };   // the search box takes the focus; ↓ leads to the rows
+    doc.activeElement.fire('keydown', { key: 'ArrowDown', preventDefault() {}, stopPropagation() {} }); f.history.first = [which(), part()];
     key(hist, { key: 'ArrowDown' }); f.history.down = [which(), part()];
     doc.activeElement = rows[1].children.find(c => /glyph trash/.test(c.className));
     key(hist, { key: 'ArrowUp' }); f.history.fromTrash = [which(), part()];
@@ -324,7 +325,7 @@ def test_the_keyboard_in_the_layers_and_the_tabs(facts):
     assert m["up"] == enabled[-1] and m["end"] == enabled[-1] and m["home"] == enabled[0]
     assert m["back"] is True
     h = k["history"]
-    assert h["rows"] == 2 and h["first"] == [0, "history-open"] and h["down"] == [1, "history-open"]
+    assert h["rows"] == 2 and h["box"] == "history-search" and h["first"] == [0, "history-open"] and h["down"] == [1, "history-open"]
     assert h["fromTrash"] == [0, "history-open"] and h["end"] == [1, "history-open"]
     assert h["renameKeeps"] is True
 

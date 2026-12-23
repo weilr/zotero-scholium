@@ -599,7 +599,7 @@ Object.assign(ScholiumRunner, {
     const finished = path ? this.lastEntries.get(path) : null;
     const memory = !!finished;
     const kept = memory && pane.live && pane.shownPath === path && finished.length > 0;
-    if (pane.shownPath !== path) pane.foldOpen = new Map();   // the steps a reader opened are of the conversation shown
+    if (pane.shownPath !== path) { pane.foldOpen = new Map(); this.keepPlace(pane); }   // the steps a reader opened are of the conversation shown
     // the other papers: those Ask Scholium (N papers) chose stay for the conversation shown first; another conversation
     // has those its log records, a new one none
     if (pane.othersFor === "pending") pane.othersFor = path;
@@ -648,7 +648,7 @@ Object.assign(ScholiumRunner, {
     if (annotating) { this.showLive(pane, annotating); return; }
     const before = this.unsentKey(pane);
     const path = log ? log.path : null;
-    if (view.shownPath !== path) view.foldOpen = new Map();   // the steps a reader opened are of the session shown
+    if (view.shownPath !== path) { view.foldOpen = new Map(); this.keepPlace(view); }   // the steps a reader opened are of the session shown
     Object.assign(view, { shownKey: key, shownConv: log ? id : null, shownAgent: agent, shownPath: path, live: false,
                           history: !!log, turns: log ? log.turns.length : 0, question: false, context: log ? log.agents[agent].context : null,
                           entries: log ? log.entries : [], draft: null, own });

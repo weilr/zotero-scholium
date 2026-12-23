@@ -126,14 +126,21 @@ Object.assign(ScholiumRunner, {
   },
 
   // system notification, for while Zotero is in the background (the corner notice is for when it is in front)
-  notify(title, body) {
+  // a click on it brings Zotero to the front, on the paper of the job
+  notify(title, body, job = null) {
+    const go = { observe: (subject, topic) => {
+      if (topic !== "alertclickcallback" || !job || this.stopped) return;
+      const win = Zotero.getMainWindow();
+      try { win.focus(); } catch (e) {}
+      this.goToPaper(win, this.keyOf(job.att), job.kind || "chat", job.conv || null).catch(e => this.log("paper not shown: " + e));
+    } };
     try {
       const svc = Components.classes["@mozilla.org/alerts-service;1"].getService(Components.interfaces.nsIAlertsService);
-      try { svc.showAlertNotification(null, title, body, false, "", null, "scholium"); return; }
+      try { svc.showAlertNotification(null, title, body, !!job, "", go, "scholium"); return; }
       catch (e) {
         const alert = Components.classes["@mozilla.org/alert-notification;1"].createInstance(Components.interfaces.nsIAlertNotification);
-        alert.init("scholium", null, title, body);
-        svc.showAlert(alert);
+        alert.init("scholium", null, title, body, !!job);
+        svc.showAlert(alert, go);
       }
     } catch (e) { this.log("notification failed: " + e); }
   },

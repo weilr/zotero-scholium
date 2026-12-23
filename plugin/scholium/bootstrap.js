@@ -23,7 +23,7 @@
 // this order, past the script cache as Zotero loads this file: an update in place keeps the files' addresses
 var MODULES = ["endpoints.js", "toggle.js", "runner.js", "folders.js", "setup.js", "configs.js", "prompts.js", "menus.js",
                "section.js", "models.js", "profile.js", "markdown.js", "images.js", "compose.js", "conversations.js", "saved.js",
-               "history.js", "entries.js", "transcript.js", "notes.js", "queue.js", "edit.js", "runs.js", "agents.js",
+               "history.js", "finder.js", "entries.js", "transcript.js", "notes.js", "queue.js", "edit.js", "runs.js", "agents.js",
                "prerun.js", "codex.js", "annotations.js", "lifecycle.js"];
 var modulesLoaded = false;   // a start after a disable finds them: Zotero keeps the scope, and the objects in it
 

@@ -509,7 +509,7 @@ def test_a_layer_takes_the_focus_and_gives_it_back(facts):
     k = facts["keyboard"]
     assert k["settings"] == {"focus": True, "back": True}
     assert k["menu"]["focus"] == "scholium-menu-item" and k["menu"]["back"]
-    assert k["history"]["focus"] == "scholium-history-open" and k["history"]["back"]
+    assert k["history"]["focus"] == "scholium-history-search" and k["history"]["back"]
     assert k["tabOut"] == {"nowhere": True, "away": None}
 
 

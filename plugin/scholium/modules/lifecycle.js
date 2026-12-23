@@ -27,6 +27,8 @@ Object.assign(ScholiumRunner, {
     // more runs at once allowed in the settings: what waits starts
     try { this.maxRunsObserver = Zotero.Prefs.registerObserver(this.pref + "maxRuns", () => this.pump(), true); }
     catch (e) { this.log("settings not observed: " + e); }
+    try { this.fontObserver = Zotero.Prefs.registerObserver("fontSize", () => { for (const win of this.windows()) this.scaleFont(win); }); }
+    catch (e) { this.log("font size not observed: " + e); }
     this.registerPane(pluginID);
     try {
       // a handler left registered (see unregisterReaderListener) does nothing once this copy stopped
@@ -209,6 +211,11 @@ Object.assign(ScholiumRunner, {
       try { Zotero.Prefs.unregisterObserver(this.maxRunsObserver); } catch (e) {}
       this.maxRunsObserver = null;
     }
+    if (this.fontObserver) {
+      try { Zotero.Prefs.unregisterObserver(this.fontObserver); } catch (e) {}
+      this.fontObserver = null;
+    }
+    this.chatTexts.clear();
     if (this.migrateDone) this.migrateDone();   // what waits for the second try goes on, to find the plugin stopped
     if (this.editor) this.closeProfile(this.editor, false);
     this.closeImageViewer();

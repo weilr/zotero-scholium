@@ -2221,7 +2221,7 @@ SCENARIOS = r"""
     p.pane().historyButton.click(); await settle(100);
     const rows = p.view().historyRows;
     // renamed: Enter keeps the new title, Esc the old one
-    const rowOf = id => p.pane().popover.node.children.find(r => r.children[0] && r.children[0].title !== undefined
+    const rowOf = id => p.pane().popover.node.children.filter(c => c.className !== 'scholium-history-search').find(r => r.children[0] && r.children[0].title !== undefined
                                                           && r.children[0].children && r.children[0].children[0] && r.children[0].children[0].textContent.startsWith(id));
     const firstRow = rowOf('第一个问题');
     const rowButtons = firstRow.children.slice(1).map(b => [b.className, labelOf(b)]);
@@ -2247,12 +2247,12 @@ SCENARIOS = r"""
     p.pane().historyButton.click(); await settle(100);
     rowOf('第二个问题').children[2].click(); await settle(100);
     const deleting = { rows: p.view().historyRows.map(r => r[1]), files: convs(h).length, timers: h.live() };
-    p.pane().popover.node.children.find(r => r.className.includes('deleted')).children[1].click(); await settle(100);
+    p.pane().popover.node.children.filter(c => c.className !== 'scholium-history-search').find(r => r.className.includes('deleted')).children[1].click(); await settle(100);
     const undone = { rows: p.view().historyRows.filter(r => r[0].includes('row')).length, timers: h.live() };
     rowOf('估计方法').children[2].click(); await settle(100);
     const deletedShown = { entries: p.view().flat, shownConv: p.view().shownConv };
     // the one shown comes back with its place, then goes for good
-    p.pane().popover.node.children.find(r => r.className.includes('deleted')).children[1].click(); await settle(100);
+    p.pane().popover.node.children.filter(c => c.className !== 'scholium-history-search').find(r => r.className.includes('deleted')).children[1].click(); await settle(100);
     deletedShown.back = p.view().shownConv === first;
     rowOf('估计方法').children[2].click(); await settle(100);
     h.fire(); await settle(200);
@@ -2278,7 +2278,7 @@ SCENARIOS = r"""
     await settle(200);
     await h.runner.send(h.item1, '这篇讲什么？'); await settle(500);
     p.pane().historyButton.click(); await settle(100);
-    p.pane().popover.node.children[1].children[2].click(); await settle(100);
+    p.pane().popover.node.children.filter(c => c.className !== 'scholium-history-search')[1].children[2].click(); await settle(100);
     h.fire(); await settle(200);
     const queued = h.store.get('extensions.scholium.codexArchive');
     await h.runner.annotate([h.item2]); await settle(500);
@@ -2358,7 +2358,7 @@ SCENARIOS = r"""
     p.pane().historyButton.click(); await settle(100);
     const rows = p.view().historyRows.map(r => r[1].replace(/\d+月\d+日 \d{2}:\d{2}|\d{2}:\d{2}/, ''));
     const keys = p.pane().keys.slice();
-    p.pane().popover.node.children.find(r => r.children[0] && r.children[0].title === '第一份').children[0].click(); await settle(100);
+    p.pane().popover.node.children.filter(c => c.className !== 'scholium-history-search').find(r => r.children[0] && r.children[0].title === '第一份').children[0].click(); await settle(100);
     facts.twoPdfs = { before, keys, rows, after: [p.view().shownKey, p.view().shownConv], first: p.view().flat[0] };
     p.annotate(); await settle(300);
     facts.twoPdfs.annotated = (h.log.stdin[0] || '').match(/附件 key：(\w+)/)[1];
@@ -2591,7 +2591,7 @@ SCENARIOS = r"""
     p.pane().newChat.click(); await settle(100);
     const fresh = p.view().state;
     p.pane().historyButton.click(); await settle(100);
-    p.pane().popover.node.children.find(r => r.className.startsWith('scholium-history-row')).children[0].click(); await settle(200);
+    p.pane().popover.node.children.filter(c => c.className !== 'scholium-history-search').find(r => r.className.startsWith('scholium-history-row')).children[0].click(); await settle(200);
     facts.stateOfConversation = { before: before.split(' · ')[0], fresh, back: (p.view().state || '').split(' · ')[0] };
   }
   // a title being typed stays in its box when the list is drawn again
@@ -2602,7 +2602,7 @@ SCENARIOS = r"""
     const p = await h.pane(h.item1);
     await settle(40);
     p.pane().historyButton.click(); await settle(100);
-    const row = () => p.pane().popover.node.children.filter(r => r.className.startsWith('scholium-history-row'))[1];
+    const row = () => p.pane().popover.node.children.filter(c => c.className !== 'scholium-history-search').filter(r => r.className.startsWith('scholium-history-row'))[1];
     row().children[1].click();
     const box = row().children[0];
     box.value = '半截标题';
@@ -2902,7 +2902,7 @@ def test_section_is_styled_by_its_stylesheet(facts):
     # Replace in red
     assert not any("scholium-step" in sel for sel in rules), "no list of steps"
     assert "border-color: var(--accent-red)" in rules[".scholium-card.failed"] and "border: var(--material-border-quarternary)" in rules[".scholium-card"]
-    assert "repeat(4, 1fr)" in rules[".scholium-card-nums"] and "font-size: 16px" in rules[".scholium-card-nums b"]
+    assert "repeat(4, 1fr)" in rules[".scholium-card-nums"] and "font-size: calc(16px * " in rules[".scholium-card-nums b"]
     assert "var(--accent-red)" in rules[".scholium-confirm"] and "flex: 1" in rules[".scholium-confirm-text"]
     assert "background: var(--accent-red)" in rules[".scholium-button.danger"]
     assert "text-align: center" in rules[".scholium-annot-intro"] and "font-weight: 600" in rules[".scholium-annot-intro-title"]

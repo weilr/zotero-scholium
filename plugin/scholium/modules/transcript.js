@@ -7,6 +7,7 @@ Object.assign(ScholiumRunner, {
     const before = this.unsentKey(pane);
     const key = run.key, conv = run.conv || null;
     if (view.shownKey !== key || view.shownConv !== conv) view.foldOpen = new Map();   // the steps opened are of the conversation shown
+    if (view.shownPath !== run.path) this.keepPlace(view);
     Object.assign(view, { shownKey: key, shownConv: conv, shownAgent: run.agent || this.agent(), shownPath: run.path, live: true,
                           history: false, past: null, draft: null });
     try {
@@ -389,6 +390,8 @@ Object.assign(ScholiumRunner, {
   // a view's whole transcript; the last run is live while the paper's run goes on
   renderTranscript(view, entries, live) {
     const runs = this.runsOf(entries);
+    const up = view.shownPath && view.drawn === view.shownPath && !this.atEnd(view.list) ? view.list.scrollTop : undefined;
+    view.drawn = view.shownPath;
     view.entries = entries;
     view.runCount = runs.length;   // before the runs are drawn: the last one carries the retry
     this.redraw(view, null, () => view.list.replaceChildren(...runs.map((r, i) => this.renderRun(view, r, i, live && i === runs.length - 1))));
@@ -396,11 +399,36 @@ Object.assign(ScholiumRunner, {
     if (this.replaced.size && this.undoAt(view) === runs.length) view.list.append(this.undoNode(view));
     view.runCount = runs.length;
     view.head = this.headOf(runs);
-    // the list goes to its end, unless a box being edited kept its place in it
+    // the list goes to its end, unless a box being edited kept its place in it, or the reader is further up: drawn again it
+    // stays there, and a conversation left there comes back there (places). The user's own message goes to the end
     if (!(view.editing && view.editing.drawn)) {
-      view.list.scrollTop = view.list.scrollHeight;
-      view.scrollPending = !view.list.clientHeight;   // hidden: no height to scroll in yet
+      if (view.toEnd) this.places.delete(view.shownPath);
+      if (up !== undefined && !view.toEnd) view.list.scrollTop = up;
+      else this.toPlace(view);
     }
+    view.toEnd = false;
+  },
+
+  // whether a list shows its end; a hidden one has no height to tell
+  atEnd(list) {
+    try { return !(list.clientHeight > 0) || list.scrollHeight - list.scrollTop - list.clientHeight < 40; } catch (e) { return true; }
+  },
+
+  // where a view's conversation is read, kept as the view goes on to another one or out of sight; none at its end
+  keepPlace(view) {
+    if (!view || !view.shownPath || !(view.list.clientHeight > 0)) return;
+    this.places.delete(view.shownPath);
+    if (!this.atEnd(view.list)) this.places.set(view.shownPath, view.list.scrollTop);
+    if (this.places.size > 50) this.places.delete(this.places.keys().next().value);   // the oldest
+  },
+
+  // the list at the place kept, once, else at its end; when it is hidden, as it is shown again (setTab)
+  toPlace(view) {
+    view.scrollPending = !view.list.clientHeight;
+    if (view.scrollPending) return;
+    const top = this.places.get(view.shownPath);
+    this.places.delete(view.shownPath);
+    view.list.scrollTop = top === undefined ? view.list.scrollHeight : top;
   },
 
   // what tells the first run drawn: the last line of the transcript's first run while another run follows it (until
@@ -520,7 +548,10 @@ Object.assign(ScholiumRunner, {
   // a run's transcript in the panes of its paper: an annotation's on its tab, a chat's where its conversation is the one shown
   startPanes(run) {
     const shows = pane => (pane.shownKey ? pane.shownKey === run.key && (pane.shownConv || null) === (run.conv || null) : this.chosenNow(run.key, run));
-    for (const pane of this.panes.values()) if (pane.keys.includes(run.key) && (run.kind === "annotate" || shows(pane))) this.showLive(pane, run);
+    for (const pane of this.panes.values()) if (pane.keys.includes(run.key) && (run.kind === "annotate" || shows(pane))) {
+      this.viewOf(pane, run.kind).toEnd = !(run.source && run.source.qid);   // one that waited in the queue does not take the reader away
+      this.showLive(pane, run);
+    }
   },
 
   // whether a chat's run is of the conversation the paper's messages go to, as the index says that was read; without one,
@@ -659,7 +690,7 @@ Object.assign(ScholiumRunner, {
       // the open list says which conversations run now
       if (pane.popover && pane.popover.name === "history") {
         const going = JSON.stringify([...this.active].concat(this.queue.filter(j => !this.isHeld(j))).filter(j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === "chat")
-          .map(j => [j.conv || null, !!this.runOfJob(j)]));
+          .map(j => [j.conv || null, !!this.runOfJob(j)]).concat(this.runsElsewhere(pane.keys).map(r => [r.key, r.kind, r.running])));
         if (pane.popover.going !== going) {
           pane.popover.going = going;
           this.renderHistory(pane).catch(e => this.log("history failed: " + e));

@@ -398,8 +398,8 @@ Object.assign(ScholiumRunner, {
     const word = s => /[A-Za-z0-9]/.test(s || ""), next = text[from + marks.length], tight = /[A-Za-z0-9)]/.test(text[from - 1] || "");
     if (tight && /[,.;:!?)\]}%]/.test(next || "")) return null;
     const close = (start, n, deep = 0) => {
-      const k = c + n + "@" + start;
-      if (deep > 20) return -1;   // no text nests so far
+      const k = c + n + "@" + start, none = known.get(c + n);   // none: from where on this line nothing closes such marks
+      if (deep > 20 || (none && start >= none[0] && start <= none[1])) return -1;   // no text nests so far
       if (!known.has(k)) { known.set(k, -1); known.set(k, find(start, n, deep)); }
       return known.get(k);
     };
@@ -422,6 +422,8 @@ Object.assign(ScholiumRunner, {
         if (ends && run > n) return i;
         i += run;
       }
+      const end = text.indexOf("\n", start);
+      known.set(c + n, [start, end < 0 ? text.length : end]);
       return -1;
     };
     for (const n of marks.length === 3 ? [3, 1, 2] : [marks.length]) {

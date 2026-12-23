@@ -86,7 +86,8 @@ the Claude Code or Codex installed on your computer on the paper shown.
 - Answers cite the paper's sentences as page chips (`p.4`): hover shows the sentence, a click finds it in the PDF.
 - Claude Code and Codex share the paper's conversations: switch the agent and the next message goes to it. **＋** starts
   a conversation, the clock lists the earlier ones, and several can run at once. **Save as note** in the ⋯ menu keeps the
-  conversation shown as a note of the paper; the note icon under an answer keeps that one.
+  conversation shown as a note of the paper; the note icon under an answer keeps that one. The clock's search box finds
+  words in the conversations of all papers.
 - ✎ on an earlier question asks it again, edited; ↻ under the last answer asks again with the model chosen now. **Undo**
   brings back what it replaced.
 - Saved prompts above the box send with a click.

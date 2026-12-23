@@ -12,6 +12,8 @@
 - Under an answer, on hover: ↻ (**Answer again**) on the last one, with the agent and the model chosen now and **Undo**,
   and a button that saves the question and its answer as a note.
 - The configuration's name on the chip, under its answers and in the usage limit's line.
+- A search box in the history finds words in the conversations of all papers and opens them; what runs or waits for other
+  papers is listed there first. A click on the system's notification goes to its paper.
 
 ### Changed
 
@@ -20,6 +22,8 @@
   Questions are answered also with a configuration that has no skill installed.
 - A saved note's page citations and figures are links that open the PDF at that page. A copied answer has its citations
   as pages (`[p.4]`) instead of sentence numbers.
+- A conversation is shown where it was left, and a message that starts from the queue leaves the reader's place alone.
+- The section's text follows Zotero's font size (View → Font Size).
 - The settings page is laid out in cards: what a setting is on the left, its control on the right, in three groups
   (General, Agents, Setup check). Claude Code and Codex have a card each, with their configurations and their program. An
   empty program box says that the path it shows was found automatically.

@@ -153,7 +153,7 @@ Object.assign(ScholiumRunner, {
     this.paused = Object.assign(this.paused || {}, { [this.configKey(agent, home)]: held });
     const line = this.text(throttled ? "throttledState" : until ? "pausedState" : "pausedRetry", this.clock(held.until), this.agentWith(agent, home));
     this.notice(job, line, true);
-    if (!this.focused()) this.notify(this.text(throttled ? "throttleTitle" : "limitTitle", this.agentWith(agent, home, true)), line);
+    if (!this.focused()) this.notify(this.text(throttled ? "throttleTitle" : "limitTitle", this.agentWith(agent, home, true)), line, job);
     this.refresh();
   },
 
@@ -292,7 +292,7 @@ Object.assign(ScholiumRunner, {
     } else if (job.logPending) this.notes.set(`${this.keyOf(job.att)}/annotate`, {
       text: outcome, error: true, at: Date.now(), conv: job.conv || null, pendingLog: job.logPath });
     else this.notes.delete(`${this.keyOf(job.att)}/annotate`);
-    if (!this.focused() && !job.undone) this.notify(title, ok && !answered ? this.brief(summary) : summary || "");
+    if (!this.focused() && !job.undone) this.notify(title, ok && !answered ? this.brief(summary) : summary || "", job);
     this.refresh();
     // the sections of the paper take what its log now says of the conversation; without a log, they draw the run ended
     if (job.logPath && !job.logPending) {

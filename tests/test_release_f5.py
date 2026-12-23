@@ -350,7 +350,7 @@ def test_the_text_boxes_opt_out_of_zotero_7_and_8_native_looks(facts):
         assert n[box] == ["true", "true"], box
     source = plugin_source()
     sites = re.findall(r'(\w+(?:\.\w+)?)\.setAttribute\("no-native", "true"\);\n\s*(\w+(?:\.\w+)?)\.setAttribute\("no-windows-native", "true"\);', source)
-    assert len(sites) == source.count('setAttribute("no-native", "true")') == 4 and all(a == b for a, b in sites)
+    assert len(sites) == source.count('setAttribute("no-native", "true")') == 5 and all(a == b for a, b in sites)
 
 
 def test_the_section_is_registered_with_l10n_arguments(facts):

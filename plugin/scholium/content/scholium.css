@@ -76,7 +76,7 @@
   flex-shrink: 0;
   max-width: 100%;
   min-width: 0;
-  font-size: 11px;
+  font-size: calc(11px * var(--scholium-scale, 1));
   color: var(--fill-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -104,12 +104,12 @@
 .scholium-card-title { font-weight: 600; }
 .scholium-card.none .scholium-card-title { color: var(--scholium-orange-text); }
 .scholium-card-nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; text-align: center; }
-.scholium-card-nums b { display: block; font-size: 16px; }
-.scholium-card-nums span, .scholium-card-usage { font-size: 10.5px; color: var(--fill-secondary); }
+.scholium-card-nums b { display: block; font-size: calc(16px * var(--scholium-scale, 1)); }
+.scholium-card-nums span, .scholium-card-usage { font-size: calc(10.5px * var(--scholium-scale, 1)); color: var(--fill-secondary); }
 .scholium-card-nums span { word-break: keep-all; }
 /* the buttons go under the text where the pane is narrow, both of them: they come first in the row's order, which runs
    from the right (row-reverse), and the first line is the bottom one (wrap-reverse), so that only the text breaks off */
-.scholium-confirm { display: flex; flex-direction: row-reverse; flex-wrap: wrap-reverse; align-items: center; gap: 6px; font-size: 11.5px;
+.scholium-confirm { display: flex; flex-direction: row-reverse; flex-wrap: wrap-reverse; align-items: center; gap: 6px; font-size: calc(11.5px * var(--scholium-scale, 1));
   padding: 4px 6px; border-radius: 4px; background: color-mix(in srgb, var(--accent-red) 8%, transparent); }
 .scholium-confirm-text { flex: 1 1 180px; }
 .scholium-confirm > .scholium-button { order: -1; }
@@ -153,8 +153,8 @@
   border-radius: 12px;
   background: var(--material-background);
   padding: 1px 9px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: calc(11px * var(--scholium-scale, 1));
+  line-height: calc(16px * var(--scholium-scale, 1));
   white-space: nowrap;
   overflow: hidden;
   max-width: 70%;
@@ -174,7 +174,7 @@
 }
 
 .scholium-chip-effort {
-  font-size: 10px;
+  font-size: calc(10px * var(--scholium-scale, 1));
   color: var(--fill-secondary);
 }
 
@@ -191,7 +191,7 @@
 
 .scholium-note {
   color: var(--fill-secondary);
-  font-size: 11px;
+  font-size: calc(11px * var(--scholium-scale, 1));
 }
 
 .scholium-menu-item {
@@ -224,7 +224,7 @@
 
 .scholium-field > span {
   color: var(--fill-secondary);
-  font-size: 11px;
+  font-size: calc(11px * var(--scholium-scale, 1));
 }
 
 .scholium-select {
@@ -390,7 +390,7 @@
 .scholium-history-group {
   padding: 6px 6px 2px;
   color: var(--fill-secondary);
-  font-size: 11px;
+  font-size: calc(11px * var(--scholium-scale, 1));
 }
 
 .scholium-history-empty {
@@ -438,6 +438,51 @@
   border-radius: 6px;
 }
 
+/* the search box at the top of the history */
+.scholium-history-search {
+  appearance: none;
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 2px;
+  padding: 4px 8px;
+  border: var(--material-border-quarternary);
+  border-radius: 6px;
+  background: var(--material-background);
+  color: var(--fill-primary);
+  font: inherit;
+}
+
+.scholium-history-search:focus {
+  outline: none;
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 1px var(--accent-blue30);
+}
+
+/* a row that leads to another paper, or says where words were found: its line, and under it the paper and the words */
+.scholium-history-row.found .scholium-history-open {
+  height: auto;
+  max-height: none;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+}
+
+.scholium-history-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.scholium-history-near {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fill-secondary);
+  font-size: calc(11px * var(--scholium-scale, 1));
+}
+
 .scholium-history-title {
   flex: 1;
   min-width: 0;
@@ -449,7 +494,7 @@
 .scholium-history-time {
   flex: none;
   color: var(--fill-secondary);
-  font-size: 11px;
+  font-size: calc(11px * var(--scholium-scale, 1));
 }
 
 /* rename and delete show while the pointer or the keyboard is in their row */
@@ -490,7 +535,7 @@
   border-radius: 8px;
   background: var(--material-background);
   color: var(--fill-primary);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--scholium-scale, 1));
   line-height: 1.5;
   user-select: text;
 }
@@ -574,13 +619,13 @@
 
 .scholium-entry.info {
   color: var(--fill-secondary);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--scholium-scale, 1));
 }
 
 .scholium-entry.tool,
 .scholium-entry.result {
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--scholium-scale, 1));
 }
 
 .scholium-entry.tool .scholium-bullet {
@@ -591,7 +636,7 @@
 .scholium-unfinished {
   margin-top: 2px;
   color: var(--fill-secondary);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--scholium-scale, 1));
 }
 
 .scholium-entry.result {
@@ -625,7 +670,7 @@
 
 /* a run: the user's words, its steps folded into one line, the answer, the model and the time */
 .scholium-run { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
-.scholium-fold-head { appearance: none; align-self: flex-start; border: 0; background: transparent; padding: 0; font-size: 11px;
+.scholium-fold-head { appearance: none; align-self: flex-start; border: 0; background: transparent; padding: 0; font-size: calc(11px * var(--scholium-scale, 1));
   color: var(--fill-secondary); cursor: pointer; }
 .scholium-fold-head.live { color: var(--scholium-blue-text); }
 /* a finished run without steps: its time, with nothing to open */
@@ -650,7 +695,7 @@
 }
 .scholium-fold-body { border-inline-start: 2px solid var(--fill-quinary); margin-inline-start: 4px; padding-inline-start: 8px;
   display: flex; flex-direction: column; gap: 3px; }
-.scholium-meta { display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; color: var(--fill-secondary); }
+.scholium-meta { display: flex; justify-content: space-between; align-items: center; font-size: calc(10.5px * var(--scholium-scale, 1)); color: var(--fill-secondary); }
 
 /* the message box */
 
@@ -694,18 +739,18 @@
 
 /* the queued messages above the text: a line while the queue is held, a row per message */
 .scholium-queue { display: flex; flex-direction: column; gap: 2px; overflow: auto; }
-.scholium-queue-held { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--fill-secondary); }
+.scholium-queue-held { display: flex; align-items: center; gap: 6px; font-size: calc(10.5px * var(--scholium-scale, 1)); color: var(--fill-secondary); }
 .scholium-queue-held > span { flex: 1; }
-.scholium-queued { display: flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 2px 4px; border-radius: 4px; }
+.scholium-queued { display: flex; align-items: center; gap: 4px; font-size: calc(11.5px * var(--scholium-scale, 1)); padding: 2px 4px; border-radius: 4px; }
 .scholium-queued:hover { background: var(--fill-quinary); }
 .scholium-queued-handle { cursor: grab; color: var(--fill-secondary); }
 .scholium-queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .scholium-queued.full .scholium-queued-text { white-space: pre-wrap; }
 .scholium-queued.failed .scholium-queued-text { color: var(--scholium-red-text); }
 .scholium-queued .scholium-button { height: 20px; padding: 0 6px; }
-.scholium-queue .scholium-undo { padding: 0 4px; font-size: 11.5px; }
+.scholium-queue .scholium-undo { padding: 0 4px; font-size: calc(11.5px * var(--scholium-scale, 1)); }
 .scholium-queued.sending { color: var(--fill-secondary); }
-.scholium-queued-state { font-size: 10.5px; color: var(--fill-secondary); }
+.scholium-queued-state { font-size: calc(10.5px * var(--scholium-scale, 1)); color: var(--fill-secondary); }
 
 .scholium-send-row {
   display: flex;
@@ -716,7 +761,7 @@
 .scholium-hint {
   flex: 1;
   min-width: 0;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--scholium-scale, 1));
   color: var(--fill-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -786,7 +831,7 @@
 }
 
 .scholium-context-compact { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
-.scholium-context-compact > div { font-size: 10.5px; color: var(--fill-secondary); }
+.scholium-context-compact > div { font-size: calc(10.5px * var(--scholium-scale, 1)); color: var(--fill-secondary); }
 
 .scholium-context-bar {
   display: flex;
@@ -818,7 +863,7 @@
 .scholium-context-legend .item {
   display: flex;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--scholium-scale, 1));
   color: var(--fill-secondary);
 }
 
@@ -856,7 +901,7 @@
 
 .scholium-sheet-title {
   margin-bottom: 2px;
-  font-size: 14px;
+  font-size: calc(14px * var(--scholium-scale, 1));
   font-weight: 600;
 }
 
@@ -872,7 +917,7 @@
 
 .scholium-editor-path {
   color: var(--fill-secondary);
-  font-size: 11px;
+  font-size: calc(11px * var(--scholium-scale, 1));
   overflow-wrap: anywhere;
   user-select: text;
 }
@@ -907,7 +952,7 @@
   background: var(--material-background);
   color: var(--fill-primary);
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--scholium-scale, 1));
   line-height: 1.55;
   tab-size: 2;
 }
@@ -933,7 +978,7 @@
   border-radius: 8px;
   background: var(--material-background);
   color: var(--fill-primary);
-  font-size: 13px;
+  font-size: calc(13px * var(--scholium-scale, 1));
   line-height: 1.6;
   overflow-wrap: anywhere;
   user-select: text;
@@ -1096,7 +1141,7 @@
   gap: 10px;
   min-width: 0;
   color: #fff;
-  font-size: 12px;
+  font-size: calc(12px * var(--scholium-scale, 1));
 }
 
 .scholium-viewer-name {
@@ -1247,30 +1292,30 @@
   margin-inline-start: auto;
 }
 
-.scholium-compact { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--fill-secondary); margin: 6px 0; }
+.scholium-compact { display: flex; align-items: center; gap: 8px; font-size: calc(11px * var(--scholium-scale, 1)); color: var(--fill-secondary); margin: 6px 0; }
 .scholium-compact::before, .scholium-compact::after { content: ""; flex: 1; border-top: 1px dashed var(--fill-quarternary); }
 .scholium-compact.live { color: var(--scholium-blue-text); }
 
 .scholium-quote { display: flex; align-items: flex-start; gap: 4px; border-inline-start: 3px solid var(--accent-blue); padding: 2px 6px;
-  background: var(--fill-quinary); border-radius: 0 4px 4px 0; font-size: 11.5px; }
+  background: var(--fill-quinary); border-radius: 0 4px 4px 0; font-size: calc(11.5px * var(--scholium-scale, 1)); }
 .scholium-quote-text { flex: 1; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 /* the other papers of a question about several: a row of chips above the box, each with its ✕ */
-.scholium-papers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 11.5px; }
+.scholium-papers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: calc(11.5px * var(--scholium-scale, 1)); }
 .scholium-papers-lead { color: var(--fill-secondary); }
 .scholium-paper { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; border: var(--material-border-quarternary);
   border-radius: 12px; padding-inline-start: 8px; background: var(--fill-quinary); }
 .scholium-paper-title { min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scholium-paper .scholium-button.glyph { width: 18px; height: 18px; }
 .scholium-prompt-quote { border-inline-start: 3px solid var(--fill-quarternary); padding-inline-start: 6px; color: var(--fill-secondary);
-  font-size: 11.5px; margin-bottom: 3px; }
+  font-size: calc(11.5px * var(--scholium-scale, 1)); margin-bottom: 3px; }
 
 /* citations side by side with the brackets and punctuation around them: one piece that does not wrap */
 .scholium-cites { white-space: nowrap; }
-.scholium-cite { display: inline-block; padding: 0 4px; margin: 0 1px; border-radius: 3px; font-size: 10.5px; cursor: pointer;
+.scholium-cite { display: inline-block; padding: 0 4px; margin: 0 1px; border-radius: 3px; font-size: calc(10.5px * var(--scholium-scale, 1)); cursor: pointer;
   background: color-mix(in srgb, var(--accent-blue) 12%, transparent); color: var(--scholium-blue-text); }
 .scholium-popover.cite { width: 240px; }
-.scholium-cite-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--fill-secondary); }
-.scholium-cite-text { font-size: 11.5px; margin-top: 4px; }
+.scholium-cite-head { display: flex; justify-content: space-between; align-items: center; font-size: calc(11px * var(--scholium-scale, 1)); color: var(--fill-secondary); }
+.scholium-cite-text { font-size: calc(11.5px * var(--scholium-scale, 1)); margin-top: 4px; }
 
 /* a button that is an icon, drawn in the button's text colour; its words are its tooltip */
 .scholium-button.glyph {
@@ -1328,15 +1373,15 @@
 .scholium-saved-item { display: inline-flex; align-items: center; max-width: 100%; border: var(--material-border-quarternary);
   border-radius: 12px; background: var(--material-background); }
 .scholium-saved-go { appearance: none; min-width: 0; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  border: 0; background: transparent; color: var(--fill-primary); font: inherit; font-size: 11px; padding: 1px 9px; cursor: pointer; }
+  border: 0; background: transparent; color: var(--fill-primary); font: inherit; font-size: calc(11px * var(--scholium-scale, 1)); padding: 1px 9px; cursor: pointer; }
 .scholium-saved-item .scholium-button.glyph { display: none; width: 18px; height: 18px; }
 .scholium-saved-item:hover .scholium-button.glyph,
 .scholium-saved-item:focus-within .scholium-button.glyph { display: inline-flex; }
-.scholium-undo { display: flex; align-items: center; gap: 6px; flex-basis: 100%; font-size: 11px; color: var(--fill-secondary); }
+.scholium-undo { display: flex; align-items: center; gap: 6px; flex-basis: 100%; font-size: calc(11px * var(--scholium-scale, 1)); color: var(--fill-secondary); }
 .scholium-undo > span { flex: 1; }
 .scholium-saved-editor { display: flex; flex-direction: column; gap: 4px; flex-basis: 100%; padding: 4px;
   border: var(--material-border-quarternary); border-radius: 6px; background: var(--material-background); }
-.scholium-saved-label, .scholium-saved-prompt { font: inherit; font-size: 11.5px; border: var(--material-border-quarternary);
+.scholium-saved-label, .scholium-saved-prompt { font: inherit; font-size: calc(11.5px * var(--scholium-scale, 1)); border: var(--material-border-quarternary);
   border-radius: 4px; padding: 2px 6px; background: var(--material-background); color: var(--fill-primary); }
 .scholium-saved-prompt { resize: vertical; min-height: 36px; }
 .scholium-saved-tools { display: flex; justify-content: flex-end; gap: 2px; }

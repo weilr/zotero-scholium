@@ -219,6 +219,12 @@ history and the annotation sessions are those of that PDF.
   deleted. The first message of a new conversation that waits for a free place starts it, whichever one is shown by then.
   **Agent** is off while the conversation shown or the paper's annotation runs. ✎, 🗑, the quote strip's ✕ and **＋** are
   icon buttons.
+- The search box at the top of that list finds the conversations of all papers that have the words typed in their title,
+  the questions or the answers (not the agent's steps): those of this paper first, then those of other papers with the
+  paper's title and the words around the hit. A click opens the conversation, in its paper. Esc empties the box. Without
+  words, what runs or waits for other papers is listed first; a click goes to that paper.
+- A conversation left while it was scrolled up is shown there again, and a message that starts from the queue does not
+  move the list; your own message goes to the end.
 - Saved prompts sit above the Chat tab's box. A click sends one: queued or steered while the agent answers, with the
   quoted passage.
 - On hover, ✎ and 🗑 show beside each. ✎ and ＋ edit a label and a prompt in the row.
@@ -559,6 +565,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `conversations.js` | conversations, their files and logs, the history as text, showing a conversation, switching the agent, a new chat |
 | `saved.js` | saved prompts |
 | `history.js` | the history list |
+| `finder.js` | the search over all conversations, the runs of other papers, the way to a paper |
 | `entries.js` | log events as display entries, and their nodes |
 | `transcript.js` | the transcript, its runs and the state line |
 | `notes.js` | Save as note, notices, the local API check |

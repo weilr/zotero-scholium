@@ -25,7 +25,15 @@ Object.assign(ScholiumRunner, {
         doc.documentElement.append(link);
       }
     } catch (e) { this.log("stylesheet failed: " + e); }
+    this.scaleFont(win);
     this.addItemMenu(win);
+  },
+
+  // the section's text sizes follow the font size of Zotero's View menu (1 to 1.5 or more), as the item pane's do
+  scaleFont(win) {
+    let size = 1;
+    try { size = Number(Zotero.Prefs.get("fontSize")) || 1; } catch (e) {}
+    try { win.document.documentElement.style.setProperty("--scholium-scale", String(Math.min(3, Math.max(0.5, size)))); } catch (e) {}
   },
 
   // Ask Scholium (N papers) at the end of the items list's context menu, shown while 2 to MAX_PAPERS papers or PDFs are

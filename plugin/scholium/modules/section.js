@@ -76,6 +76,7 @@ Object.assign(ScholiumRunner, {
     if (!pane) return;
     try { if (pane.observer) pane.observer.disconnect(); } catch (e) {}
     this.keepPapers(pane);
+    this.paneViews(pane).forEach(v => this.keepPlace(v));
     this.releaseFit(pane);
     this.releaseLayer(pane);
     this.panes.delete(body);
@@ -552,18 +553,20 @@ Object.assign(ScholiumRunner, {
   setTab(pane, kind) {
     const before = this.unsentKey(pane);
     this.keepUnsent(pane);
+    const left = this.viewOf(pane, pane.tab);
+    if (kind !== pane.tab && left.list.clientHeight) { this.keepPlace(left); left.scrollPending = true; }   // a hidden list forgets its place
     pane.tab = kind === "annotate" ? "annotate" : "chat";
     this.closePopover(pane);
     this.show(pane.confirmRow, false);   // a question in place is the tab's it was asked on
     this.swapUnsent(pane, before);
     this.paintPane(pane);
     const view = this.viewOf(pane, pane.tab);
-    if (view.scrollPending && view.list.clientHeight) { view.scrollPending = false; view.list.scrollTop = view.list.scrollHeight; }
+    if (view.scrollPending && view.list.clientHeight) this.toPlace(view);
   },
 
   renderPane(doc, body, item) {
     const old = this.panes.get(body);
-    if (old) { this.keepPapers(old); this.releaseFit(old); this.releaseLayer(old); }
+    if (old) { this.keepPapers(old); this.paneViews(old).forEach(v => this.keepPlace(v)); this.releaseFit(old); this.releaseLayer(old); }
     body.replaceChildren();
     const keys = this.paneKeys(item);
     // shownKey, shownConv, shownPath: the conversation shown; live while that is the transcript of the running or latest

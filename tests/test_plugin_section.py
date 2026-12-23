@@ -1493,7 +1493,7 @@ def test_another_papers_run_leaves_a_sections_run_as_it_was(facts):
 def test_logs_are_read_as_runs(facts):
     f = facts["logRuns"]
     assert f["runs"] == 1 and f["head"] == "已处理 6 分 17 秒 ›" and f["meta"] == "Claude Code · Opus 5.5 · " + f["clock"]
-    assert f["scrollTop"] == 1000, "at the latest"
+    assert f["scrollTop"] == 0, "drawn again, it stays where it is read"
     assert f["legacy"] == [
         [["scholium-entry final error", "出错了"]],
         [["scholium-entry prompt editable", "第二个问题"], ["scholium-entry text", "回答 2"], ["scholium-entry text", "补充"], ["scholium-meta", "Claude Code · Opus 5.5"]],
@@ -1563,7 +1563,7 @@ def test_the_history_layer_toggles_is_placed_for_its_rows_and_stays_while_the_pa
     assert f["english"] == [["Problem", "Contributions", "Method", "Experiments"],
                             ["What problem does this paper address?", "What are its main contributions?",
                              "What is the core idea of the method?", "Which data and baselines do the experiments use?"]]
-    assert f["opened"] == ["history", True, ["scholium-history-empty"]]
+    assert f["opened"] == ["history", True, ["scholium-history-search", "scholium-history-empty"]]
     assert f["toggled"] is None, "the button closes its own layer"
     assert f["other"] == ["menu", True], "rows drawn late do not land in another layer"
     assert f["busy"] == "history", "the other conversations are at hand while one runs"
