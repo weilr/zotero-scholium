@@ -12,42 +12,43 @@
     const path = await pick(title);
     if (path) Zotero.Prefs.set("extensions.scholium." + pref, path, true);
   };
-  // the configurations: for each agent its own folder and those the user added, each with a radio button that chooses it;
-  // one being added or changed is a form in its place
+  // the configurations, in the agent's card: its own folder and those the user added, each with a radio button that chooses
+  // it; one being added or changed is a form in its place
   const HTML = "http://www.w3.org/1999/xhtml";
   let form = null;   // { agent, id } of the configuration in the form; id null for a new one
-  const node = (tag, l10n = null, style = "") => {
+  const words = (el, l10n) => { if (l10n && document.l10n) document.l10n.setAttributes(el, l10n); return el; };
+  const node = (tag, cls = "", l10n = null) => {
     const el = document.createXULElement(tag);
-    if (l10n && document.l10n) document.l10n.setAttributes(el, l10n);
-    if (style) el.setAttribute("style", style);
-    return el;
+    if (cls) el.setAttribute("class", cls);
+    return words(el, l10n);
   };
-  const button = (l10n, run, about = "") => {
-    const b = node("button", l10n);
+  const html = (tag, cls = "", l10n = null) => {
+    const el = document.createElementNS(HTML, tag);
+    if (cls) el.setAttribute("class", cls);
+    return words(el, l10n);
+  };
+  const button = (l10n, run, about = "", cls = "") => {
+    const b = node("button", cls, l10n);
     if (about) b.setAttribute("tooltiptext", about);
     b.addEventListener("command", run);
     return b;
   };
   const field = (l10n, value) => {
-    const label = document.createElementNS(HTML, "label");
-    if (document.l10n) document.l10n.setAttributes(label, l10n);
-    label.setAttribute("style", "min-width: 9em");
-    const input = document.createElementNS(HTML, "input");
+    const label = html("label", "", l10n);
+    const input = html("input");
     input.setAttribute("type", "text");
-    input.setAttribute("style", "flex: 1");
     input.value = value;
     input.id = l10n + "-input";
     label.setAttribute("for", input.id);
-    const row = node("hbox");
-    row.setAttribute("align", "center");
+    const row = node("hbox", "scholium-set-field");
     row.append(label, input);
     return { row, input };
   };
   const formNode = (agent, c) => {
-    const box = node("vbox", null, "padding: 6px 0 6px 22px");
+    const box = node("vbox", "scholium-set-form");
     const name = field("scholium-config-name", c.name), dir = field("scholium-settings-config-folder", c.dir);
     dir.row.append(button("scholium-settings-browse", async () => { const path = await pick("scholium-settings-config-folder", true); if (path) dir.input.value = path; }));
-    const wrong = node("description", null, "color: var(--accent-red)");
+    const wrong = node("description", "scholium-set-wrong");
     wrong.hidden = true;
     wrong.setAttribute("role", "alert");
     const done = () => { form = null; draw(agent); };
@@ -71,21 +72,29 @@
       if (e.key === "Enter") save();
       else done();
     });
-    const buttons = node("hbox");
-    buttons.append(button("scholium-config-save", save), button("scholium-config-cancel", done));
+    const buttons = node("hbox", "scholium-set-buttons");
+    const keep = button("scholium-config-save", save);
+    keep.setAttribute("default", "true");
+    buttons.append(button("scholium-config-cancel", done), keep);
     box.append(name.row, dir.row, wrong, buttons);
     return { box, input: name.input };
   };
   // the list drawn anew; `focus`: the agent whose Add button gets the focus
   const draw = (focus = null) => {
-    const plugin = Zotero.Scholium, box = document.getElementById("scholium-configs");
-    if (!plugin || !plugin.configs || !box) return;
-    box.replaceChildren();
+    const plugin = Zotero.Scholium;
+    if (!plugin || !plugin.configs) return;
     let target = null;
     for (const [agent, a] of Object.entries(plugin.configs())) {
-      const head = node("label", null, "font-weight: 600; margin-top: 8px");
-      head.textContent = a.label;
-      box.append(head);
+      const box = document.getElementById("scholium-configs-" + agent);
+      if (!box) continue;
+      const adding = !!form && form.agent === agent && form.id === null;
+      const head = node("hbox", "scholium-set-row"), title = node("label", "scholium-set-title");
+      const add = button("scholium-config-add", () => { form = { agent, id: null }; draw(); }, a.label);
+      title.textContent = a.label;
+      add.disabled = adding;
+      head.append(title, add);
+      box.replaceChildren(head);
+      if (focus === agent) target = add;
       for (const c of [{ id: "", name: "", dir: a.own }].concat(a.items)) {
         if (form && form.agent === agent && c.id && form.id === c.id) {
           const f = formNode(agent, c);
@@ -93,37 +102,30 @@
           target = f.input;
           continue;
         }
-        const row = node("hbox");
-        row.setAttribute("align", "center");
-        const radio = document.createElementNS(HTML, "input");
+        const row = node("hbox", "scholium-set-row");
+        const radio = html("input");
         radio.setAttribute("type", "radio");
         radio.setAttribute("name", "scholium-config-" + agent);
         radio.id = `scholium-config-${agent}-${c.id || "own"}`;
         radio.checked = a.chosen === c.id;
         radio.addEventListener("change", () => { if (radio.checked) plugin.chooseConfig(agent, c.id); });
-        const name = document.createElementNS(HTML, "label");
-        name.setAttribute("for", radio.id);
+        const label = html("label", "scholium-set-words"), dir = html("span", "scholium-set-dir");
+        const name = html("span", "", c.id ? null : "scholium-config-own");
+        label.setAttribute("for", radio.id);
         if (c.id) name.textContent = c.name;
-        else if (document.l10n) document.l10n.setAttributes(name, "scholium-config-own");
-        const dir = node("description", null, "flex: 1; color: var(--fill-secondary); overflow-wrap: anywhere; margin-inline-start: 8px");
         dir.textContent = c.dir;
-        row.append(radio, name, dir);
+        label.append(name, dir);
+        row.append(radio, label);
         if (c.id) {
-          row.append(button("scholium-config-edit", () => { form = { agent, id: c.id }; draw(); }, c.name),
-                     button("scholium-config-remove", () => { plugin.removeConfig(agent, c.id); draw(agent); }, c.name));
+          row.append(button("scholium-config-edit", () => { form = { agent, id: c.id }; draw(); }, c.name, "scholium-set-plain"),
+                     button("scholium-config-remove", () => { plugin.removeConfig(agent, c.id); draw(agent); }, c.name, "scholium-set-plain"));
         }
         box.append(row);
       }
-      if (form && form.agent === agent && form.id === null) {
+      if (adding) {
         const f = formNode(agent, { id: null, name: "", dir: "" });
         box.append(f.box);
         target = f.input;
-      } else {
-        const row = node("hbox");
-        const add = button("scholium-config-add", () => { form = { agent, id: null }; draw(); }, a.label);
-        row.append(add);
-        box.append(row);
-        if (focus === agent) target = add;
       }
     }
     if (target) { try { target.focus(); } catch (e) {} }
@@ -145,19 +147,17 @@
   // again, else Check
   let refocus = null, buttons = new Map();
   const lineNode = line => {
-    const row = document.createXULElement("hbox");
+    const row = node("hbox", "scholium-set-row");
     // a line with a button: the button in the middle of the line's height, as its words
     row.setAttribute("align", line.action ? "center" : "baseline");
     const mark = document.createXULElement("label");
     mark.textContent = MARKS[line.state] || MARKS.unknown;
     paintMark(mark, line.state);
     marks.push([mark, line.state]);
-    const name = document.createXULElement("label");
+    const name = node("label", "scholium-set-name");
     name.textContent = line.label;
-    name.setAttribute("style", "font-weight: 600");
-    const text = document.createXULElement("description");
+    const text = node("description", "scholium-set-text");
     text.textContent = line.text;
-    text.setAttribute("style", "flex: 1; overflow-wrap: anywhere");   // a long path wraps within the row
     row.append(mark, name, text);
     if (line.action) {
       const button = document.createXULElement("button");
@@ -237,7 +237,8 @@
       const input = document.getElementById(id);
       if (!input || !plugin) continue;
       plugin.found(agent).then(async path => {
-        input.placeholder = path || (document.l10n ? await document.l10n.formatValue("scholium-settings-not-found") : "");
+        input.placeholder = !document.l10n ? path || "" : path ? await document.l10n.formatValue("scholium-settings-found", { path })
+          : await document.l10n.formatValue("scholium-settings-not-found");
       }).catch(() => {});
     }
   };

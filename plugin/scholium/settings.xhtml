@@ -3,61 +3,84 @@
 </linkset>
 <vbox class="scholium-settings">
   <groupbox>
-    <label data-l10n-id="scholium-settings-send"/>
-    <description data-l10n-id="scholium-settings-send-desc"/>
-    <menulist preference="extensions.scholium.sendShortcut" native="true">
-      <menupopup>
-        <menuitem value="enter" data-l10n-id="scholium-settings-send-enter"/>
-        <menuitem value="cmdIfMultiline" data-l10n-id="scholium-settings-send-multiline"/>
-        <menuitem value="cmdAlways" data-l10n-id="scholium-settings-send-always"/>
-      </menupopup>
-    </menulist>
-    <label data-l10n-id="scholium-settings-followup"/>
-    <description data-l10n-id="scholium-settings-followup-desc"/>
-    <radiogroup preference="extensions.scholium.followUpMode" orient="horizontal">
-      <radio value="queue" data-l10n-id="scholium-settings-followup-queue"/>
-      <radio value="steer" data-l10n-id="scholium-settings-followup-steer"/>
-    </radiogroup>
-    <description data-l10n-id="scholium-followup-claude-note"/>
-    <checkbox preference="extensions.scholium.contextRing" data-l10n-id="scholium-settings-ring"/>
-    <label data-l10n-id="scholium-settings-runs"/>
-    <description data-l10n-id="scholium-settings-runs-desc"/>
-    <menulist preference="extensions.scholium.maxRuns" native="true">
-      <menupopup>
-        <menuitem value="1" label="1"/>
-        <menuitem value="2" label="2"/>
-        <menuitem value="3" label="3"/>
-        <menuitem value="4" label="4"/>
-        <menuitem value="5" label="5"/>
-        <menuitem value="6" label="6"/>
-      </menupopup>
-    </menulist>
+    <label><html:h2 data-l10n-id="scholium-settings-general"/></label>
+    <vbox class="scholium-set-card">
+      <hbox class="scholium-set-row">
+        <vbox class="scholium-set-words">
+          <label id="scholium-send-label" data-l10n-id="scholium-settings-send"/>
+          <description data-l10n-id="scholium-settings-send-desc"/>
+        </vbox>
+        <menulist preference="extensions.scholium.sendShortcut" native="true" aria-labelledby="scholium-send-label">
+          <menupopup>
+            <menuitem value="enter" data-l10n-id="scholium-settings-send-enter"/>
+            <menuitem value="cmdIfMultiline" data-l10n-id="scholium-settings-send-multiline"/>
+            <menuitem value="cmdAlways" data-l10n-id="scholium-settings-send-always"/>
+          </menupopup>
+        </menulist>
+      </hbox>
+      <hbox class="scholium-set-row">
+        <vbox class="scholium-set-words">
+          <label id="scholium-followup-label" data-l10n-id="scholium-settings-followup"/>
+          <description data-l10n-id="scholium-settings-followup-desc"/>
+          <description data-l10n-id="scholium-followup-claude-note"/>
+        </vbox>
+        <radiogroup preference="extensions.scholium.followUpMode" orient="horizontal" aria-labelledby="scholium-followup-label">
+          <radio value="queue" data-l10n-id="scholium-settings-followup-queue"/>
+          <radio value="steer" data-l10n-id="scholium-settings-followup-steer"/>
+        </radiogroup>
+      </hbox>
+      <hbox class="scholium-set-row">
+        <vbox class="scholium-set-words">
+          <label id="scholium-runs-label" data-l10n-id="scholium-settings-runs"/>
+          <description data-l10n-id="scholium-settings-runs-desc"/>
+        </vbox>
+        <menulist preference="extensions.scholium.maxRuns" native="true" aria-labelledby="scholium-runs-label">
+          <menupopup>
+            <menuitem value="1" label="1"/>
+            <menuitem value="2" label="2"/>
+            <menuitem value="3" label="3"/>
+            <menuitem value="4" label="4"/>
+            <menuitem value="5" label="5"/>
+            <menuitem value="6" label="6"/>
+          </menupopup>
+        </menulist>
+      </hbox>
+      <hbox class="scholium-set-row">
+        <checkbox preference="extensions.scholium.contextRing" native="true" data-l10n-id="scholium-settings-ring"/>
+      </hbox>
+    </vbox>
   </groupbox>
   <groupbox>
-    <label data-l10n-id="scholium-settings-claude"/>
-    <description data-l10n-id="scholium-settings-program-desc"/>
-    <hbox align="center">
-      <html:input id="scholium-claude-path" type="text" style="flex: 1" preference="extensions.scholium.claudePath"/>
-      <button id="scholium-claude-browse" data-l10n-id="scholium-settings-browse"/>
-    </hbox>
-    <label data-l10n-id="scholium-settings-codex"/>
-    <hbox align="center">
-      <html:input id="scholium-codex-path" type="text" style="flex: 1" preference="extensions.scholium.codexPath"/>
-      <button id="scholium-codex-browse" data-l10n-id="scholium-settings-browse"/>
-    </hbox>
+    <label><html:h2 data-l10n-id="scholium-settings-agents"/></label>
+    <description class="scholium-set-intro" data-l10n-id="scholium-settings-configs-desc"/>
+    <vbox class="scholium-set-card">
+      <vbox id="scholium-configs-claude"/>
+      <hbox class="scholium-set-row">
+        <html:label for="scholium-claude-path" data-l10n-id="scholium-settings-claude"/>
+        <html:input id="scholium-claude-path" type="text" preference="extensions.scholium.claudePath"/>
+        <button id="scholium-claude-browse" data-l10n-id="scholium-settings-browse"/>
+      </hbox>
+    </vbox>
+    <vbox class="scholium-set-card">
+      <vbox id="scholium-configs-codex"/>
+      <hbox class="scholium-set-row">
+        <html:label for="scholium-codex-path" data-l10n-id="scholium-settings-codex"/>
+        <html:input id="scholium-codex-path" type="text" preference="extensions.scholium.codexPath"/>
+        <button id="scholium-codex-browse" data-l10n-id="scholium-settings-browse"/>
+      </hbox>
+    </vbox>
   </groupbox>
   <groupbox>
-    <label data-l10n-id="scholium-settings-configs"/>
-    <description data-l10n-id="scholium-settings-configs-desc"/>
-    <vbox id="scholium-configs"/>
-  </groupbox>
-  <groupbox>
-    <label data-l10n-id="scholium-check"/>
-    <description data-l10n-id="scholium-check-desc"/>
-    <hbox>
-      <button id="scholium-check-run" data-l10n-id="scholium-check-run"/>
-      <button id="scholium-check-copy" data-l10n-id="scholium-check-copy" hidden="true"/>
-    </hbox>
-    <vbox id="scholium-check-lines"/>
+    <label><html:h2 data-l10n-id="scholium-check"/></label>
+    <vbox class="scholium-set-card">
+      <hbox class="scholium-set-row">
+        <vbox class="scholium-set-words">
+          <description data-l10n-id="scholium-check-desc"/>
+        </vbox>
+        <button id="scholium-check-copy" data-l10n-id="scholium-check-copy" hidden="true"/>
+        <button id="scholium-check-run" data-l10n-id="scholium-check-run"/>
+      </hbox>
+      <vbox id="scholium-check-lines"/>
+    </vbox>
   </groupbox>
 </vbox>

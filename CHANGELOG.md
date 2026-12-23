@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The settings page is laid out in cards: what a setting is on the left, its control on the right, in three groups
+  (General, Agents, Setup check). Claude Code and Codex have a card each, with their configurations and their program. An
+  empty program box says that the path it shows was found automatically.
+
 ## 0.2.4 (2026-12-23)
 
 ### Added

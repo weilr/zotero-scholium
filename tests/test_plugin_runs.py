@@ -346,7 +346,7 @@ def test_the_settings_page_chooses_the_number_of_runs_at_once():
     from plugin_harness import BOOTSTRAP
     root = BOOTSTRAP.parent
     page = (root / "settings.xhtml").read_text(encoding="utf-8")
-    assert '<menulist preference="extensions.scholium.maxRuns" native="true">' in page
+    assert '<menulist preference="extensions.scholium.maxRuns" native="true" aria-labelledby="scholium-runs-label">' in page
     assert all(f'<menuitem value="{n}" label="{n}"/>' in page for n in range(1, 7))
     assert 'pref("extensions.scholium.maxRuns", "3");' in (root / "prefs.js").read_text(encoding="utf-8")
     for ftl in sorted((root / "locale").glob("*/scholium.ftl")):

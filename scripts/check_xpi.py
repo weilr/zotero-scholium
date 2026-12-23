@@ -2,11 +2,12 @@
 
     python scripts/check_xpi.py scholium.xpi
 
-The package must hold manifest.json, bootstrap.js, prefs.js, settings.xhtml, settings.js, content/scholium.css, the
-icons, every locale's scholium.ftl, every other top-level entry of plugin/scholium, and no __pycache__; every module
-that MODULES in its bootstrap.js lists must be in modules/, which holds no other file; every file that SKILL_FILES in
-bootstrap.js and its modules lists must be under content/skill/zotero-scholium/ and identical to
-skills/zotero-scholium/, and every file of skills/zotero-scholium/ must be listed there. Prints the manifest's version.
+The package must hold manifest.json, bootstrap.js, prefs.js, settings.xhtml, settings.js, content/scholium.css,
+content/settings.css, the icons, every locale's scholium.ftl, every other top-level entry of plugin/scholium, and no
+__pycache__; every module that MODULES in its bootstrap.js lists must be in modules/, which holds no other file; every
+file that SKILL_FILES in bootstrap.js and its modules lists must be under content/skill/zotero-scholium/ and identical
+to skills/zotero-scholium/, and every file of skills/zotero-scholium/ must be listed there. Prints the manifest's
+version.
 
 Exit status: 0 the package is complete, 1 problems (listed), 2 error.
 """
@@ -18,7 +19,7 @@ import re
 import sys
 import zipfile
 
-REQUIRED = ["manifest.json", "bootstrap.js", "prefs.js", "settings.xhtml", "settings.js", "content/scholium.css"]
+REQUIRED = ["manifest.json", "bootstrap.js", "prefs.js", "settings.xhtml", "settings.js", "content/scholium.css", "content/settings.css"]
 SKILL_AT = "content/skill/zotero-scholium/"
 
 

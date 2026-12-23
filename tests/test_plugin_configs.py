@@ -369,10 +369,12 @@ class El {
   async fire(t, e = {}) { for (const f of this.listeners[t] || []) await f(Object.assign({ preventDefault() {}, stopPropagation() { e.stopped = true; } }, e)); await new Promise(r => setTimeout(r, 2)); }
   focus() { document.active = this; }
 }
+const boxes = { 'scholium-configs-claude': new El('vbox'), 'scholium-configs-codex': new El('vbox') };
 const box = new El('vbox');
+box.append(...Object.values(boxes));
 let listener = null, picked = null;
 const l10n = new Map();
-const document = { active: null, getElementById: id => (id === 'scholium-configs' ? box : null), createXULElement: t => new El(t), createElementNS: (ns, t) => new El(t),
+const document = { active: null, getElementById: id => boxes[id] || null, createXULElement: t => new El(t), createElementNS: (ns, t) => new El(t),
                    l10n: { setAttributes: (el, id) => l10n.set(el, id), formatValue: async id => id }, addEventListener: (t, f) => { listener = f; } };
 class FilePicker { init(w, title, mode) { this.mode = mode; } appendFilters() {} async show() { this.file = picked; return picked ? 0 : 1; } }
 Object.assign(FilePicker.prototype, { filterAll: 1, modeOpen: 0, modeGetFolder: 2, returnOK: 0 });
@@ -390,7 +392,7 @@ const find = id => all(box).filter(n => l10n.get(n) === id);
 const input = id => all(box).find(n => n.id === id);
 const rows = () => all(box).filter(n => n.attrs.type === 'radio').map(n => [n.id, n.checked]);
 (async () => {
-  const out = { first: rows(), heads: box.children.filter(n => n.localName === 'label').map(n => n.textContent), adds: find('scholium-config-add').length };
+  const out = { first: rows(), heads: all(box).filter(n => n.attrs.class === 'scholium-set-title').map(n => n.textContent), adds: find('scholium-config-add').length };
   const radio = all(box).find(n => n.id === 'scholium-config-claude-1'); radio.checked = true; await radio.fire('change');
   // add: refused without a folder, which the picker then gives; Enter saves
   await find('scholium-config-add')[1].fire('command');
@@ -400,7 +402,9 @@ const rows = () => all(box).filter(n => n.attrs.type === 'radio').map(n => [n.id
   const wrong = all(box).find(n => n.attrs.role === 'alert');
   out.refused = [wrong.textContent, wrong.hidden];
   picked = 'T'; await find('scholium-settings-browse')[0].fire('command');
-  const form = all(box).find(n => n.localName === 'vbox' && n !== box);
+  const formBox = () => all(box).find(n => n.attrs.class === 'scholium-set-form');
+  out.addOff = find('scholium-config-add').map(b => !!b.disabled);
+  const form = formBox();
   await form.fire('keydown', { key: 'Enter', target: input('scholium-config-name-input') });
   out.added = rows(); out.addFocus = document.active === find('scholium-config-add')[1];
   // edit, given up with Escape, which stays in the form
@@ -409,7 +413,7 @@ const rows = () => all(box).filter(n => n.attrs.type === 'radio').map(n => [n.id
   const esc = { key: 'Escape', target: input('scholium-config-name-input') };
   win.listeners.focus();   // the window's focus coming back leaves a form alone
   out.formStays = !!input('scholium-config-name-input');
-  await all(box).find(n => n.localName === 'vbox' && n !== box).fire('keydown', esc);
+  await formBox().fire('keydown', esc);
   out.escaped = [!input('scholium-config-name-input'), calls.filter(c => c[0] === 'save').length];
   state.codex.chosen = '9'; win.listeners.focus(); out.refreshed = rows();
   await find('scholium-config-remove')[0].fire('command');
@@ -425,7 +429,7 @@ def test_the_settings_page_adds_edits_chooses_and_removes():
     p = json.loads(done.stdout)
     assert p["first"] == [["scholium-config-claude-own", True], ["scholium-config-claude-1", False], ["scholium-config-codex-own", True]]
     assert p["heads"] == ["Claude Code", "Codex"] and p["adds"] == 2 and p["formFocus"] is True
-    assert p["refused"] == ["no folder", False]
+    assert p["refused"] == ["no folder", False] and p["addOff"] == [False, True]
     assert p["added"][-1] == ["scholium-config-codex-9", False] and p["addFocus"] is True
     assert p["editing"] == ["Work", "W"] and p["formStays"] is True and p["escaped"] == [True, 2]
     assert ["scholium-config-codex-9", True] in p["refreshed"]

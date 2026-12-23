@@ -1,0 +1,169 @@
+/* The Scholium page of Zotero's settings: cards of rows, what a setting is on the left, its control on the right. The
+   colours are Zotero's theme variables, so the page follows the light and the dark theme. */
+
+.scholium-settings [hidden] {
+  display: none !important;
+}
+
+.scholium-set-intro {
+  color: var(--fill-secondary);
+  max-width: none;
+  margin-block: 0 8px;
+}
+
+.scholium-set-card {
+  background: var(--material-background);
+  border: 1px solid var(--fill-quarternary);
+  border-radius: 8px;
+  margin-top: 4px;
+  overflow: clip;
+}
+
+.scholium-set-card + .scholium-set-card {
+  margin-top: 12px;
+}
+
+/* a control that does not fit beside its words goes under them */
+.scholium-set-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 14px;
+  min-height: 28px;
+}
+
+.scholium-set-card > * + *,
+.scholium-set-card .scholium-set-row + .scholium-set-row,
+.scholium-set-card .scholium-set-row + .scholium-set-form,
+.scholium-set-card .scholium-set-form + .scholium-set-row {
+  border-top: 1px solid var(--fill-quinary);
+}
+
+#scholium-check-lines:empty {
+  display: none;
+}
+
+.scholium-settings .scholium-set-row > *,
+.scholium-settings .scholium-set-row radiogroup {
+  margin: 0;
+}
+
+.scholium-set-words {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 260px;
+  min-width: 0;
+  gap: 2px;
+}
+
+.scholium-settings .scholium-set-words > * {
+  margin: 0;
+  max-width: none;
+}
+
+.scholium-set-words description,
+.scholium-set-dir {
+  color: var(--fill-secondary);
+  font-size: 0.92em;
+  line-height: 1.4;
+}
+
+/* an agent's name with its Add button */
+.scholium-set-title {
+  flex: 1;
+  max-width: none;
+  font-weight: 600;
+}
+
+/* a configuration: its name over its folder, both the radio button's label */
+.scholium-set-row > input[type="radio"] {
+  flex: none;
+}
+
+.scholium-set-dir {
+  overflow-wrap: anywhere;
+}
+
+/* Edit and Remove: words without a box until the pointer or the focus is there */
+.scholium-settings button.scholium-set-plain {
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+.scholium-settings button.scholium-set-plain:not(:hover, :active, :focus-visible) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.scholium-set-row button + button.scholium-set-plain {
+  margin-inline-start: -8px;
+}
+
+/* the box of a path takes the row */
+.scholium-set-row > input[type="text"] {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+/* the form: the labels in one column, the boxes in the next */
+.scholium-set-form {
+  display: grid;
+  grid-template-columns: minmax(7em, max-content) 1fr max-content;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  background: var(--fill-senary);
+}
+
+.scholium-set-field {
+  display: contents;
+}
+
+.scholium-set-field > input:last-child {
+  grid-column: 2 / -1;
+}
+
+.scholium-set-wrong,
+.scholium-set-buttons {
+  grid-column: 1 / -1;
+}
+
+.scholium-settings .scholium-set-form .scholium-set-field > *,
+.scholium-settings .scholium-set-form .scholium-set-buttons > * {
+  margin: 0;
+}
+
+.scholium-set-field > input {
+  min-width: 0;
+}
+
+.scholium-set-wrong {
+  color: var(--color-invalid, var(--accent-red));
+  margin: 0;
+}
+
+.scholium-set-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* the setup check's lines: the marks and the names in columns */
+#scholium-check-lines .scholium-set-row {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+#scholium-check-lines .scholium-set-name {
+  flex: 0 0 11em;
+  font-weight: 600;
+}
+
+#scholium-check-lines .scholium-set-text {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  overflow-wrap: anywhere;
+}

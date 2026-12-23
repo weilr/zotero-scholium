@@ -36,7 +36,8 @@ Object.assign(ScholiumRunner, {
     // the Scholium page of Zotero's settings; Zotero removes it when the plugin stops
     if (Zotero.PreferencePanes && this.rootURI) {
       Zotero.PreferencePanes.register({ pluginID, src: this.rootURI + "settings.xhtml", label: "Scholium",
-                                        image: this.chrome + "icon20.svg", scripts: [this.rootURI + "settings.js"] })
+                                        image: this.chrome + "icon20.svg", scripts: [this.rootURI + "settings.js"],
+                                        stylesheets: [this.chrome + "settings.css"] })
         .then(id => { this.prefPaneID = id; }, e => this.log("settings page not registered: " + e));
     }
     // the settings page asks what the plugin finds by itself, for the grey text of the program boxes, and runs the setup check

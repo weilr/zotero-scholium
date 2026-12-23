@@ -370,11 +370,11 @@ The Scholium page of Zotero's settings holds:
 |---|---|---|
 | Send shortcut | Enter / Ctrl + Enter for multiline prompts / Always use Ctrl + Enter | Always use Ctrl + Enter |
 | Follow-up behavior | Queue / Steer | Queue |
-| Show context window usage | on / off | on |
 | Runs at once | 1 to 6 | 3 |
+| Show context window usage | on / off | on |
+| Configuration, for each agent | its own folder or one added with a name and a folder (**Add configuration…**) | the agent's own folder |
 | Claude Code program | a path, or **Browse…** | empty: found automatically |
 | Codex program | a path, or **Browse…** | empty: found automatically |
-| Configurations | for each agent, its own folder or one added with a name and a folder | the agent's own folder |
 
 A configuration's folder must be there, and is only named: removing the configuration leaves it as it is, and a run whose
 folder is gone says so and starts nothing. A conversation's log names the folder of each run (`home`). Each folder has its
@@ -382,7 +382,7 @@ own session of the conversation: the first run with another one starts a session
 later run with an earlier one goes on in its session with the turns it has not seen. A Codex home folder set in an earlier
 version becomes a configuration, chosen as it was.
 
-When a program box is empty, it shows the program found, greyed, or `Not found`. When an agent's program is not found, the message points to this page.
+When a program box is empty, it shows the program found, greyed (`Automatic: <path>`), or `Not found`. When an agent's program is not found, the message points to this page.
 
 Every process the plugin starts gets `SCHOLIUM_ZOTERO_PORT`, the port of this Zotero's local server
 (`httpServer.port`), which the skill's script uses in place of 23119.
@@ -558,7 +558,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `annotations.js` | a paper's PDF attachments, the tool's annotations and notes and deleting them, the core colour, the warnings a run names |
 | `lifecycle.js` | the runner's start, hand-over and stop |
 
-`prefs.js` holds the defaults of the settings page's preferences, `settings.xhtml` and `settings.js` the page.
+`prefs.js` holds the defaults of the settings page's preferences, `settings.xhtml`, `settings.js` and `content/settings.css` the page.
 `content/` holds the section's icons and its stylesheet `scholium.css`, which uses Zotero's theme variables.
 `content/i18n/` holds the section's texts in each language but English and Simplified Chinese (those are in
 `modules/runner.js`), one file per folder of `locale/`, which holds the settings page's Fluent files.

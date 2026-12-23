@@ -21,7 +21,7 @@ SCENARIOS = r"""
     h.runner.start('scholium@zotero-scholium');
     await settle(20);
     const o = h.log.prefPanes[0];
-    facts.settingsPage = { src: o.src, scripts: o.scripts, label: o.label, pluginID: o.pluginID, id: h.runner.prefPaneID };
+    facts.settingsPage = { src: o.src, scripts: o.scripts, stylesheets: o.stylesheets, label: o.label, pluginID: o.pluginID, id: h.runner.prefPaneID };
     h.runner.openSettings();
     facts.settingsPage.opened = h.log.openedPrefs;
     facts.settingsPage.defaults = [h.runner.sendShortcut(), h.runner.followUpMode(), h.runner.contextRingOn()];
@@ -1084,6 +1084,7 @@ def facts(tmp_path_factory):
 def test_the_settings_page_is_registered_and_opened(facts):
     s = facts["settingsPage"]
     assert s["src"] == "jar:file:///x/scholium.xpi!/settings.xhtml" and s["scripts"] == ["jar:file:///x/scholium.xpi!/settings.js"]
+    assert [x.rsplit("/", 1)[1] for x in s["stylesheets"]] == ["settings.css"] and s["stylesheets"][0].startswith("chrome://"), "the package of this version"
     assert s["label"] == "Scholium" and s["pluginID"] == "scholium@zotero-scholium"
     assert s["multiline"] == "cmdIfMultiline" and s["afterStop"] is None
     assert s["id"] == "scholium-pane-id" and s["opened"] == ["scholium-pane-id"]
@@ -1197,17 +1198,27 @@ def test_the_settings_page_controls_show_their_words():
     assert numbers == [str(n) for n in range(1, 7)], "the number of runs at once: its numbers"
 
     picker = [i for i in re.findall(r'"(scholium-settings-[a-z-]+)"', (PLUGIN / "settings.js").read_text(encoding="utf8")) if i != "scholium-settings-browse"]
-    assert picker == ["scholium-settings-config-folder"] * 2 + ["scholium-settings-claude", "scholium-settings-codex", "scholium-settings-not-found"]
+    assert picker == ["scholium-settings-config-folder"] * 2 + ["scholium-settings-claude", "scholium-settings-codex", "scholium-settings-found",
+                                                                  "scholium-settings-not-found"]
     for locale in ("en-US", "zh-CN"):
         msgs = ftl_messages(locale)
         for i in labelled:
             assert msgs[i][0] is None and "label" in msgs[i][1], (locale, i, "a menu item, radio, checkbox or button shows its .label")
         for i in picker:
             assert msgs[i][0], (locale, i, "the file picker's title is a message's value")
-    assert not [el for el in root.iter() if el.tag == "{%s}h2" % ns["h"]], "the page's heading is Zotero's"
+    heads = [el.get("data-l10n-id") for el in root.iter() if el.tag == "{%s}h2" % ns["h"]]
+    assert heads == ["scholium-settings-general", "scholium-settings-agents", "scholium-check"], "the groups; the page's heading is Zotero's"
+    named = {el.get("id") for el in root.iter() if el.get("id")}
+    chosen = [el.get("aria-labelledby") for el in root.iter() if el.tag in ("{%s}menulist" % ns["x"], "{%s}radiogroup" % ns["x"])]
+    assert len(chosen) == 3 and set(chosen) <= named, "the choices are named by their words"
+    assert {el.get("for") for el in root.iter() if el.tag == "{%s}label" % ns["h"]} == {"scholium-claude-path", "scholium-codex-path"}
     inputs = [el for el in root.iter() if el.tag == "{%s}input" % ns["h"]]
     assert [el.get("id") for el in inputs] == ["scholium-claude-path", "scholium-codex-path"]
-    assert len(inputs) == 2 and all("flex: 1" in (el.get("style") or "") for el in inputs), "a path box takes the row"
+    css = (PLUGIN / "content" / "settings.css").read_text(encoding="utf8")
+    assert re.search(r'\.scholium-set-row > input\[type="text"\] \{\s+flex: 1 1 ', css), "a path box takes the row"
+    for loc in sorted(p.name for p in (PLUGIN / "locale").iterdir()):
+        msgs = ftl_messages(loc)
+        assert all(msgs[i][0] for i in heads) and "{ $path }" in msgs["scholium-settings-found"][0], loc
 
 
 def test_startup_gives_the_runner_its_root_before_it_starts():
@@ -1628,7 +1639,7 @@ const inputs = { 'scholium-claude-path': { placeholder: '' }, 'scholium-codex-pa
 let present = false, listener = null;
 const document = { getElementById: id => (present ? inputs[id] || ({ addEventListener() {} }) : null),
                    addEventListener: (t, f, capture) => { if (t === 'load' && capture) listener = f; },
-                   l10n: { formatValue: async id => (id === 'scholium-settings-not-found' ? 'NOT FOUND' : id) } };
+                   l10n: { formatValue: async (id, args) => (id === 'scholium-settings-not-found' ? 'NOT FOUND' : id === 'scholium-settings-found' ? 'auto ' + args.path : id) } };
 const found = { claude: 'C:/found/claude.exe', codex: null };
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
   window: {}, document, Zotero: { Prefs: { set() {} }, Scholium: { found: async agent => found[agent] } },
@@ -1647,4 +1658,4 @@ setTimeout(() => {
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
     assert got["before"] == ["", ""], "no boxes yet when the script runs"
-    assert got["after"] == ["C:/found/claude.exe", "NOT FOUND"]
+    assert got["after"] == ["auto C:/found/claude.exe", "NOT FOUND"]
