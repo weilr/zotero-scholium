@@ -331,7 +331,8 @@ Object.assign(ScholiumRunner, {
   chipLabel() {
     const agent = this.agent();
     const model = this.modelChoices(agent).find(m => m.value === this.modelPref(agent));
-    return [this.agentName(agent), model ? model.label : this.modelPref(agent), this.effort(agent)].filter(Boolean).join(" · ");
+    const config = this.config(agent);
+    return [this.agentName(agent), config && config.name, model ? model.label : this.modelPref(agent), this.effort(agent)].filter(Boolean).join(" · ");
   },
 
   // the chip: the model, cut with an ellipsis where the line is narrow, then the effort in small grey and ▾, which stay;
@@ -377,7 +378,8 @@ Object.assign(ScholiumRunner, {
       const note = doc.createElement("div");
       note.className = "scholium-note";
       note.textContent = this.text("agentSwitchNote");
-      node.append(this.paneField(doc, this.text("paneAgent"), pane.agent), note, this.paneField(doc, this.text("paneModel"), pane.model),
+      node.append(this.paneField(doc, this.text("paneAgent"), pane.agent), note, this.paneField(doc, this.text("paneConfig"), pane.config),
+                  this.paneField(doc, this.text("paneModel"), pane.model),
                   this.paneField(doc, this.text("paneEffort"), pane.effort));
     }, { focus: target });
   },
@@ -583,10 +585,12 @@ Object.assign(ScholiumRunner, {
     };
     const box = pane.box = div("scholium-pane");
     pane.agent = doc.createElement("select");
+    pane.config = doc.createElement("select");
     pane.model = doc.createElement("select");
     pane.effort = doc.createElement("select");
-    pane.agent.className = pane.model.className = pane.effort.className = "scholium-select";
+    pane.agent.className = pane.config.className = pane.model.className = pane.effort.className = "scholium-select";
     pane.agent.addEventListener("change", () => { this.switchAgent(pane, pane.agent.value).catch(e => this.log("switch failed: " + e)); });
+    pane.config.addEventListener("change", () => { this.configPicked(pane); });
     pane.model.addEventListener("change", () => { this.choose(this.agent() + "Model", pane.model.value); });
     pane.effort.addEventListener("change", () => { this.choose(this.agent() + "Effort", pane.effort.value); });
     this.fillSelects(pane);
@@ -648,7 +652,7 @@ Object.assign(ScholiumRunner, {
     pane.resume = this.paneButton(doc, this.text("resumeNow"), () => {
       const next = this.queue.find(j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === pane.tab && !this.isHeld(j));
       const hold = next && this.heldByLimit(next);
-      if (hold) this.resumeQueue(hold.agent);
+      if (hold) this.resumeQueue(hold.agent, hold.home);
     }, "quiet small");
     line.append(pane.chip, pane.state, pane.resume);
     // the chat view: the earlier conversations and the transcript; the annotation view: its own transcript

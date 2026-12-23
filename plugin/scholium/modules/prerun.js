@@ -89,10 +89,10 @@ Object.assign(ScholiumRunner, {
   // { status (its JSON, minified), lines (of sentences.txt), main, script } when both ran; { scanned } for a PDF without a text
   // layer; { cancelled } after ■; null otherwise, and the agent runs them itself. The live line says the PDF is read
   async preRun(job, ctx) {
-    const script = job.scriptRun && job.scriptRun.command ? await this.skillScript(job.agent) : null;
+    const script = job.scriptRun && job.scriptRun.command ? await this.skillScript(job.agent, job.home) : null;
     if (!script) return null;
     const key = this.keyOf(job.att), running = ctx.running;
-    const run = this.preRunner(job, ctx, script, await this.agentEnv(job.agent === "codex"));
+    const run = this.preRunner(job, ctx, script, await this.agentEnv(job.agent === "codex", job.home));
     const group = this.groupOf(job.att.libraryID);
     running.preRun = true;
     this.refresh();
@@ -145,9 +145,9 @@ Object.assign(ScholiumRunner, {
       (f || job).staleText = exists;
       papers.push(f);
     }
-    const script = papers.length && job.scriptRun && job.scriptRun.command ? await this.skillScript(job.agent) : null;
+    const script = papers.length && job.scriptRun && job.scriptRun.command ? await this.skillScript(job.agent, job.home) : null;
     if (!script || !this.alive(running)) return null;
-    const run = this.preRunner(job, ctx, script, await this.agentEnv(job.agent === "codex"));
+    const run = this.preRunner(job, ctx, script, await this.agentEnv(job.agent === "codex", job.home));
     const until = Date.now() + this.PRE_EXTRACT_MS;
     let pre = null;
     running.preRun = true;

@@ -147,10 +147,14 @@ Object.assign(ScholiumRunner, {
     // session given the conversation before it) when it answers the edit or its session moved on since: it saw the question
     // or what followed, waits to go back, or is another one now. An agent without a session there starts one from the
     // conversation kept. The first question leaves an empty log
-    const points = {};
+    // each point is one of the session in the folder the agent ran with then (homes)
+    const points = {}, homes = {};
     for (const a of this.AGENTS) {
-      const was = turn.sessions[a], now = log.agents[a];
-      if (was && (a === agent || now.session !== was || now.through >= at || now.rewind)) points[a] = turn.points[a] || null;
+      const was = turn.sessions[a], now = this.agentState(log, a, turn.homes[a]);
+      if (was && (a === agent || now.session !== was || now.through >= at || now.rewind)) {
+        points[a] = turn.points[a] || null;
+        if (turn.homes[a]) homes[a] = turn.homes[a];
+      }
     }
     // an edit before left its own marker at the end of the kept text: it goes, so that one marker is left, which still
     // takes back the agents only that one named (an earlier version's marker names the log's own agent)
@@ -159,10 +163,13 @@ Object.assign(ScholiumRunner, {
       const was = JSON.parse(kept.splice(1, 1)[0]);
       const named = was.points && typeof was.points === "object" ? was.points : { [this.convAgent(conv)]: was.point };
       for (const a of this.AGENTS) {
-        if (Object.prototype.hasOwnProperty.call(named, a) && !Object.prototype.hasOwnProperty.call(points, a)) points[a] = this.pointOf(named[a]);
+        if (Object.prototype.hasOwnProperty.call(named, a) && !Object.prototype.hasOwnProperty.call(points, a)) {
+          points[a] = this.pointOf(named[a]);
+          if (was.homes && typeof was.homes[a] === "string" && was.homes[a]) homes[a] = was.homes[a];
+        }
       }
     }
-    const marker = at === 0 ? "" : JSON.stringify({ type: "scholium", subtype: "rewind", points }) + "\n";
+    const marker = at === 0 ? "" : JSON.stringify(Object.assign({ type: "scholium", subtype: "rewind", points }, Object.keys(homes).length ? { homes } : {})) + "\n";
     try { await IOUtils.writeUTF8(path, kept.reverse().join("\n") + marker, { tmpPath: path + ".tmp" }); }
     catch (e) {
       this.log("conversation not cut: " + e);
@@ -230,7 +237,7 @@ Object.assign(ScholiumRunner, {
       let now = "";
       try { now = await IOUtils.readUTF8(r.path); } catch (e) {}
       const kept = this.codexThreads(r.text);
-      const gone = [...this.codexThreads(now)].filter(thread => !kept.has(thread));
+      const gone = [...this.codexThreads(now)].filter(([thread]) => !kept.has(thread));
       await IOUtils.writeUTF8(r.path, r.text, { tmpPath: r.path + ".tmp" });
       pending.unlogged.splice(0);
       this.parsedLogs.delete(r.path);
@@ -243,7 +250,7 @@ Object.assign(ScholiumRunner, {
       }
       this.pendingLogs.delete(r.path);
       this.replaced.delete(id);
-      for (const thread of gone) this.queueArchive(thread);
+      for (const [thread, home] of gone) this.queueArchive(thread, home);
       if (r.note) this.notes.set(`${r.key}/chat`, r.note);
       else this.notes.delete(`${r.key}/chat`);
       this.refresh();
@@ -294,7 +301,7 @@ Object.assign(ScholiumRunner, {
   archiveReplaced(r) {
     IOUtils.readUTF8(r.path).then(now => {
       const kept = this.codexThreads(now);
-      for (const thread of this.codexThreads(r.text)) if (!kept.has(thread)) this.queueArchive(thread);
+      for (const [thread, home] of this.codexThreads(r.text)) if (!kept.has(thread)) this.queueArchive(thread, home);
     }).catch(e => this.log("replaced threads not archived: " + e));
   },
 

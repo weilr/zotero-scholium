@@ -504,8 +504,8 @@ Object.assign(ScholiumRunner, {
     // the text arrives as it is written (stream events), and each whole message after it
     const args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                   "--permission-mode", this.getPref("claudePermissionMode") || "auto"];
-    // the skill's folder in Claude Code's own (CLAUDE_CONFIG_DIR, else ~/.claude), when it is there
-    const skills = this.skillsDir("claude");
+    // the skill's folder in the folder of the run's configuration, when it is there
+    const skills = this.skillsDir("claude", job ? job.home : undefined);
     const skill = skills ? PathUtils.join(skills, "zotero-scholium") : "";
     if (skill && (await this.exists(skill))) args.push("--add-dir", skill);
     const outRoot = this.root().replace(/\\/g, "/");

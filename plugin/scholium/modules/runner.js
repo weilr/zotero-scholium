@@ -129,8 +129,8 @@ var ScholiumRunner = {
   maxRunsObserver: null,    // of the settings' runs at once
   paneID: null,
   citations: new Map(),     // attachment key -> the last 20 papers' verified sentence and figure indexes
-  codexMcp: null,           // the names of the user's MCP servers to switch off in a Codex thread (codexServerNames)
-  codexListed: false,       // whether Codex listed them in this session, or the list after a run was tried
+  codexMcp: new Map(),      // a configuration's folder -> the names of its MCP servers to switch off in a Codex thread (codexServerNames)
+  codexListed: new Set(),   // the folders whose servers Codex listed in this session, or for which the list after a run was tried
   codexRefresh: null,       // the Codex server listing them after a run
   codexRefused: new Set(),  // the names a thread refused as servers of config.toml, in this session
   CODEX_LIST_MS: 10000,     // the longest a run waits for the servers' list, when Codex never listed them
@@ -143,7 +143,8 @@ var ScholiumRunner = {
   cites: null,              // { key, map, figures } the sentences and figures of the paper whose transcript is being drawn
   imageBase: null,          // the folder a relative image path in the answers being drawn starts from (withCites)
   viewer: null,             // the picture shown over a window (openImageViewer)
-  settingsApi: null,          // { found(agent), setupCheck(onLine), fix(action), copy(lines) } on Zotero.Scholium, for the settings page
+  settingsApi: null,          // { found(agent), setupCheck(onLine), fix(action), copy(lines), configs(), saveConfig(agent, config),
+                            // removeConfig(agent, id), chooseConfig(agent, id) } on Zotero.Scholium, for the settings page
   panes: new Map(),         // item pane section body -> { doc, keys, list, state, buttons, the conversation shown, seen }
   AGENTS: ["claude", "codex"],
   models: {},               // agent -> [{ value, label, title, efforts }] as the agent reports them; none until it answered
@@ -273,8 +274,13 @@ var ScholiumRunner = {
                            folders: zh ? "旧记录" : "Old records" })[id] || id,
       checkFoldersLeft: (n, list) => zh ? `有 ${n} 项没有移到 scholium 文件夹：${list}。关闭占用它们的程序后重启 Zotero。`
                                        : `Not moved to the scholium folder (${n}): ${list}. Close the programs that keep them open and restart Zotero.`,
-      codexHomeMissing: path => zh ? `设置里的 Codex 主目录不存在：${path}。改正路径，或清空以使用 ~/.codex。`
-                                   : `The Codex home folder in the settings does not exist: ${path}. Correct the path, or clear it to use ~/.codex.`,
+      paneConfig: zh ? "配置" : "Configuration",
+      configOwn: zh ? "默认" : "Default",
+      configManage: zh ? "管理配置…" : "Manage…",
+      configMissing: (name, path) => zh ? `配置「${name}」的文件夹不存在：${path}。请在设置里改正，或改用其他配置。`
+                                        : `The folder of the configuration “${name}” does not exist: ${path}. Correct it in the settings, or choose another configuration.`,
+      configNoFolder: zh ? "请选择一个已有的文件夹。" : "Choose a folder that exists.",
+      configTaken: name => zh ? `配置「${name}」已经在用这个文件夹。` : `The configuration “${name}” already uses this folder.`,
       checkApiOn: zh ? "已打开，Scholium 通过它读取论文。" : "On; Scholium reads papers through it.",
       checkApiOff: zh ? "已关闭，Scholium 读不到论文：点“打开”，或在 设置 → 高级 里勾选“允许此计算机上的其他应用程序与 Zotero 通讯”。"
                       : "Off, so Scholium cannot read papers: press Turn on, or tick “Allow other applications on this computer to communicate with Zotero” in Settings → Advanced.",

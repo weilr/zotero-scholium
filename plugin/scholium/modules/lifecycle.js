@@ -6,6 +6,7 @@ Object.assign(ScholiumRunner, {
   start(pluginID, update = false) {
     this.pluginID = pluginID;
     this.stopped = false;
+    this.adoptCodexHome();
     // Zotero keeps this recovery queue while a plugin copy is disabled or replaced.
     this.pendingLogs = Zotero.ScholiumPendingLogs || this.pendingLogs;
     Zotero.ScholiumPendingLogs = this.pendingLogs;
@@ -40,7 +41,8 @@ Object.assign(ScholiumRunner, {
     }
     // the settings page asks what the plugin finds by itself, for the grey text of the program boxes, and runs the setup check
     this.settingsApi = { found: agent => this.foundProgram(agent), setupCheck: onLine => this.setupCheck(onLine), fix: action => this.setupFix(action),
-                         copy: lines => this.copySetup(lines) };
+                         copy: lines => this.copySetup(lines), configs: () => this.configList(), saveConfig: (agent, c) => this.saveConfig(agent, c),
+                         removeConfig: (agent, id) => this.removeConfig(agent, id), chooseConfig: (agent, id) => this.chooseConfig(agent, id) };
     Zotero.Scholium = this.settingsApi;
     for (const win of this.windows()) this.addToWindow(win);
     if (!update) {
@@ -58,7 +60,7 @@ Object.assign(ScholiumRunner, {
   // for a limit and a wait for a second try go on
   async carryOver(runs) {
     const plain = j => ({ key: j.att.key, libraryID: j.att.libraryID, agent: j.agent, extra: j.extra || "", say: j.say || "",
-                          resume: j.resume || null, asked: !!j.asked, question: !!j.question, annotate: !!j.annotate, own: j.own || 0,
+                          resume: j.resume || null, home: j.home || "", asked: !!j.asked, question: !!j.question, annotate: !!j.annotate, own: j.own || 0,
                           interrupted: !!j.interrupted, updated: !!j.updated, fresh: !!j.fresh, conv: j.conv || null, asking: !!j.asking,
                           logged: !!j.logged, throttled: !!j.throttled, retried: !!j.retried, retryAt: j.retryAt || 0, kind: j.kind || "chat",
                           compact: !!j.compact, qid: j.qid || null, failed: !!j.failed, quote: j.quote || null, rewind: j.rewind || null,
@@ -88,8 +90,10 @@ Object.assign(ScholiumRunner, {
     // a job between the queue and its run (it waits for the folders or its log to be written): as it was queued
     const going = new Set([].concat(runs || []).map(r => r && r.source));
     for (const j of this.active || []) if (!going.has(j) && !this.queue.includes(j) && !j.ended) jobs.push(plain(j));
-    // each agent's pause: { <agent>: { until, known, throttled } }
-    const paused = this.paused ? Object.fromEntries(Object.entries(this.paused).map(([a, p]) => [a, { until: p.until, known: p.known, throttled: !!p.throttled }])) : null;
+    // each pause, by its agent and its configuration's folder (configKey): { until, known, throttled, agent and home when
+    // it is not the agent's own folder }
+    const paused = this.paused ? Object.fromEntries(Object.entries(this.paused).map(([k, p]) =>
+      [k, Object.assign({ until: p.until, known: p.known, throttled: !!p.throttled }, p.home ? { agent: p.agent, home: p.home } : {})])) : null;
     const held = [...this.heldQueues];
     // Stop clears the queue immediately. Keep its snapshot until the pending deletions have succeeded or failed.
     if (deleting.size) await Promise.allSettled([...deleting.values()].map(d => d.finishing));
@@ -128,7 +132,7 @@ Object.assign(ScholiumRunner, {
       if (!job || (!qid && (going
                             || jobs.some(j => !j.qid && this.keyOf(j.att) === this.keyOf(job.att) && j.kind === kind && (j.conv || null) === conv)))) continue;
       const agent = s.agent === "codex" ? "codex" : "claude";
-      Object.assign(job, { agent, extra: String(s.extra || ""), say: String(s.say || ""), resume: s.resume || null, asked: !!s.asked,
+      Object.assign(job, { agent, extra: String(s.extra || ""), say: String(s.say || ""), resume: s.resume || null, home: typeof s.home === "string" ? s.home : this.configDir(agent), asked: !!s.asked,
                            question: !!s.question, annotate: !!s.annotate, own: Number(s.own) || 0, updated: !!s.updated, fresh: !!s.fresh,
                            conv: typeof s.conv === "string" && s.conv ? s.conv : null, asking: !!(s.asking || s.question),
                            logged: !!s.logged, interrupted: !!s.interrupted, throttled: !!s.throttled, retried: !!s.retried,
@@ -170,11 +174,11 @@ Object.assign(ScholiumRunner, {
     const p = saved.paused && typeof saved.paused === "object" ? saved.paused : {};
     const head = (Array.isArray(saved.jobs) && saved.jobs[0]) || {};
     const pauses = "until" in p ? { [this.agentOf(head)]: p } : p;
-    for (const agent of this.AGENTS) {
-      const q = pauses[agent];
-      if (!q || !(q.until > Date.now()) || this.pauseOf(agent)) continue;
-      this.paused = Object.assign(this.paused || {}, { [agent]: { agent, until: q.until, known: !!q.known, throttled: !!q.throttled,
-                                                                  timer: setTimeout(() => { this.resumeQueue(agent); }, q.until - Date.now()) } });
+    for (const [k, q] of Object.entries(pauses)) {
+      const agent = q && typeof q.home === "string" ? q.agent : k, home = (q && typeof q.home === "string" && q.home) || "";
+      if (!this.AGENTS.includes(agent) || !q || !(q.until > Date.now()) || this.pauseOf(agent, home)) continue;
+      this.paused = Object.assign(this.paused || {}, { [this.configKey(agent, home)]: { agent, home, until: q.until, known: !!q.known, throttled: !!q.throttled,
+                                                                  timer: setTimeout(() => { this.resumeQueue(agent, home); }, q.until - Date.now()) } });
     }
     this.enqueue(jobs);
   },
@@ -207,7 +211,7 @@ Object.assign(ScholiumRunner, {
     if (this.migrateDone) this.migrateDone();   // what waits for the second try goes on, to find the plugin stopped
     if (this.editor) this.closeProfile(this.editor, false);
     this.closeImageViewer();
-    for (const agent of this.AGENTS) this.endPause(agent);
+    for (const p of Object.values(this.paused || {})) this.endPause(p.agent, p.home);
     this.paused = null;
     this.queue = [];
     for (const r of this.removedQueued.values()) clearTimeout(r.timer);

@@ -30,7 +30,18 @@ Object.assign(ScholiumRunner, {
     await this.repointPaper(key).catch(e => this.log("records not repointed: " + e));
     // the conversation goes on in its log; a new one starts its own when the run is under way
     const log = job.conv ? await this.readLog(key, job.conv) : null;
-    const mine = log ? log.agents[agent] : null;   // the agent's own session of the conversation
+    // the folder of the configuration the run uses, for its whole length. Another one chosen since the job was placed has
+    // a session of its own, or none
+    const home = this.homeOf(job);
+    if (typeof job.home === "string" && job.home !== home && !job.annotate) {
+      const there = this.agentState(log, agent, home);
+      job.resume = (!job.fresh && there.session) || null;
+      job.rewind = job.resume ? there.rewind : null;
+      running.session = job.resume;
+      running.step = job.resume ? "continuing" : "starting";
+    }
+    job.home = home;
+    const mine = log ? this.agentState(log, agent, home) : null;   // the agent's own session of the conversation
     // a new session of the conversation is given its turns, a session that goes on the turns after the last one it saw. A
     // second try, a new session after a gone one, and a message handed back before it reached the agent have their turn in
     // the log already, which is their message
@@ -157,7 +168,7 @@ Object.assign(ScholiumRunner, {
     // a log that refuses this line (locked a moment) has nothing of the run: its words go back, no end is logged (drain)
     try {
       if (job.annotate) this.checkedAnnotationQueue(job, key);
-      await IOUtils.writeUTF8(logPath, JSON.stringify(Object.assign({ type: "scholium", subtype: "run", agent, user, at: started },
+      await IOUtils.writeUTF8(logPath, JSON.stringify(Object.assign({ type: "scholium", subtype: "run", agent, user, at: started }, home ? { home } : {},
         job.compact ? { compact: true } : {}, job.rewind && job.resume ? { rewind: job.rewind } : {})) + "\n", { mode: "appendOrCreate" });
       if (job.annotate) this.discardAnnotationQueued(job, key);
     } catch (e) {
@@ -508,7 +519,14 @@ Object.assign(ScholiumRunner, {
   // Claude Code: `claude -p` with the prompt on stdin and its stream-json events on stdout
   async runClaude(claude, ctx) {
     const { job, key } = ctx;
-    const env = await this.agentEnv();
+    const problem = await this.configProblem("claude", job.home);
+    if (problem) {
+      ctx.current = { key, proc: null, cancelled: false };
+      ctx.exitCode = 1;
+      ctx.failure = problem;
+      return;
+    }
+    const env = await this.agentEnv(false, job.home);
     Object.assign(env.environment, this.runEnv(ctx));
     // a turn of an annotation or of words to its session writes at most MAX_OUTPUT_TOKENS, its thinking included, unless
     // the user's environment sets the limit
@@ -599,7 +617,7 @@ Object.assign(ScholiumRunner, {
             if (info.status === "rejected") ctx.limit = { until: info.resetsAt > 0 ? info.resetsAt * 1000 : null };
           }
           if (event.type === "assistant" && event.error === "rate_limit" && !ctx.limit) ctx.limit = { until: null };
-          if (event.type === "assistant" && event.error === "authentication_failed") ctx.failure = this.text("notSignedIn", "claude");
+          if (event.type === "assistant" && event.error === "authentication_failed") ctx.failure = this.loginText("claude", this.text("notSignedIn", "claude"), job.home);
           if (event.type === "system" && event.subtype === "api_retry") this.reconnecting(ctx, event.attempt, event.max_retries);
           else if (["assistant", "user", "result"].includes(event.type)) this.reconnected(ctx);
           this.appendEntries(ctx.running, this.entries(event));

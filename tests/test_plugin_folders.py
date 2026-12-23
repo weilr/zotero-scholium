@@ -235,7 +235,8 @@ const threadCalls = h => h.log.codexProcs.flatMap(p => p.sent).filter(m => typeo
     const env = (await h.runner.agentEnv(true)).environment;
     const plain = (await h.runner.agentEnv()).environment;
     facts.home = { codex: env.CODEX_HOME || null, claude: plain.CODEX_HOME || null, skills: h.runner.skillsDir('codex'),
-                   login: h.runner.codexLogin(h.runner.text('checkSignedOut', 'codex')) };
+                   login: h.runner.loginText('codex', h.runner.text('checkSignedOut', 'codex')),
+                   configs: h.runner.configs('codex'), chosen: h.runner.configDir('codex'), pref: h.store.get('extensions.scholium.codexHome') };
     h.runner.stop();
     const g = harness({ prefs: { 'extensions.scholium.agent': 'codex', 'extensions.scholium.codexHome': 'D:/Nowhere' } });
     g.runner.start('x');
@@ -388,6 +389,8 @@ def test_a_failed_runs_thread_is_archived_and_one_codex_could_not_take_waits(fac
 
 def test_the_codex_home_folder_of_the_settings(facts):
     h = facts["home"]
+    assert h["configs"] == [{"id": "1", "name": "CodexHome", "dir": "D:/CodexHome"}] and h["chosen"] == "D:/CodexHome" and h["pref"] == "", \
+        "an earlier version's setting became a configuration, and is the one chosen"
     assert h["codex"] == "D:/CodexHome" and h["claude"] is None, "Codex's processes only"
     assert h["skills"] == "D:/CodexHome/skills"
     assert '$env:CODEX_HOME="D:/CodexHome"; codex login' in h["login"]

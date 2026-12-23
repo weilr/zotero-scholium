@@ -342,7 +342,7 @@ const codexSays = text => [note('turn/started', { threadId: 'T1', turn: { id: 'T
         else if (how === 'end') h.runner.endReplaced('ATT1/' + conv);
         else h.runner.stop();
         await settle(200);
-        facts.archiving[name + '-' + how] = { used: [...used].sort(), archived: JSON.parse(h.store.get('extensions.scholium.codexArchive') || '[]') };
+        facts.archiving[name + '-' + how] = { used: [...used.keys()].sort(), archived: JSON.parse(h.store.get('extensions.scholium.codexArchive') || '[]') };
       }
     }
     // an end without a readable log does nothing
@@ -751,7 +751,7 @@ def facts(tmp_path_factory):
 
 def test_each_agent_has_its_own_session_of_a_conversation(facts):
     a = facts["agents"]
-    assert a["keys"] == ["agents", "cwds", "entries", "id", "papers", "path", "question", "result", "turns"]
+    assert a["keys"] == ["agents", "cwds", "entries", "id", "papers", "path", "question", "result", "states", "turns"]
     m = a["mix"]
     assert m["claude"] == {"session": "S1", "through": 2, "point": {"uuid": "u3"}, "rewind": None, "used": 31, "lastAt": 1003}
     assert m["codex"] == {"session": "T1", "through": 1, "point": {"turnId": "K2"}, "rewind": None, "used": 1000, "lastAt": 1002}

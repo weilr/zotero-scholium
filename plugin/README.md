@@ -72,7 +72,7 @@ Each Claude Code run:
 
 - works in the conversation's folder with `claude -p --output-format stream-json`, the permission
   mode `auto`, file writes pre-approved only inside `<data dir>/scholium/`, and the skill
-  directory (`skills/zotero-scholium` in `CLAUDE_CONFIG_DIR`, else in `~/.claude`) added when it is there; a session
+  directory (`skills/zotero-scholium` in the chosen configuration's folder, else in `CLAUDE_CONFIG_DIR` or `~/.claude`) added when it is there; a session
   that started in the data directory (before Scholium's folder) goes on there, as its log's start line names it, and so
   does an edit's fork of it;
 - runs without the user's MCP servers and hooks (`--strict-mcp-config`, `disableAllHooks`); the
@@ -95,7 +95,7 @@ Each Codex run:
   edit; a thread Codex could not archive (it ended, or gave no answer in 5 s) is archived at the next Codex run
   (preference `codexArchive`). The first Codex run of this version also archives the threads the conversations' logs
   name, but for those of runs going on (preference `codexArchivedOld`);
-- uses the Codex home folder of the settings when it names one (`CODEX_HOME`), as llm-for-zotero does: Codex keeps the
+- uses the folder of the configuration chosen for Codex (`CODEX_HOME`), when it is not Codex's own: Codex keeps the
   plugin's threads, its sign-in and its setup there; signing in there is the user's (`codex login` with `CODEX_HOME`
   set, which the setup check and a sign-in error give). A folder that is not there ends the run, named;
 - runs with the user's MCP servers and installed plugins switched off for the thread only; Codex's `config.toml` is
@@ -170,9 +170,14 @@ history and the annotation sessions are those of that PDF.
 - Two tabs: **Chat** for questions about the paper, **Annotations** for annotating it. A dot on a tab marks a
   run of that tab going on or waiting while the other tab is shown.
 - Under the tabs, the settings chip names the model and, smaller and grey, the effort (`Opus 5.5 medium ▾`); its tooltip
-  and its layer name the agent. It opens a layer with the three choices; a click outside the layer or Esc closes it:
+  and its layer name the agent. It opens a layer with the choices; a click outside the layer or Esc closes it:
   - **Agent**: Claude Code or Codex. The conversation shown stays, as the layer's note says; the next message goes to
     the agent chosen, and annotation sessions are per agent.
+  - **Configuration**: the agent's own folder (*Default*) or one of the configurations added on the settings page, which
+    *Manage…* opens. A configuration is a config folder of the agent with its own sign-in, endpoint and models
+    (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`); Scholium keeps its name and path, no keys, and reads nothing in it. The skill is
+    the one in the folder's `skills` (**Setup check** installs it there). Runs going on keep the configuration they
+    started with. Each keeps its model, its effort and its model list.
   - **Model**: the models the chosen agent reports, asked without calling a model when a section is drawn or
     this layer opens, and again once the list is ten minutes old, so a model released while Zotero runs is offered:
     Claude Code through the initialize request of its stream-json protocol, Codex through `model/list`
@@ -369,7 +374,13 @@ The Scholium page of Zotero's settings holds:
 | Runs at once | 1 to 6 | 3 |
 | Claude Code program | a path, or **Browse…** | empty: found automatically |
 | Codex program | a path, or **Browse…** | empty: found automatically |
-| Codex home folder | a folder, or **Browse…** | empty: `~/.codex` |
+| Configurations | for each agent, its own folder or one added with a name and a folder | the agent's own folder |
+
+A configuration's folder must be there, and is only named: removing the configuration leaves it as it is, and a run whose
+folder is gone says so and starts nothing. A conversation's log names the folder of each run (`home`). Each folder has its
+own session of the conversation: the first run with another one starts a session that is given the conversation, and a
+later run with an earlier one goes on in its session with the turns it has not seen. A Codex home folder set in an earlier
+version becomes a configuration, chosen as it was.
 
 When a program box is empty, it shows the program found, greyed, or `Not found`. When an agent's program is not found, the message points to this page.
 
@@ -402,7 +413,7 @@ overloaded or failing server) before the agent has used any tool, the paper is t
 wait. The transcript
 and the log keep the failed try.
 
-When the agent reports that the usage limit is reached, that agent's runs wait, and with them a message queued
+When the agent reports that the usage limit is reached, that agent's runs with that configuration wait, and with them a message queued
 behind the interrupted run on the same tab of that paper; the other agent's runs go on. The interrupted paper stays
 at the head of the queue, the state line (naming the agent) and a notice give the reset time, and a minute after the
 reset the paper continues its conversation where it stopped, followed by that agent's other waiting runs. Without a
@@ -439,7 +450,10 @@ no value of its own for. It then clears every preference of Scholium Bridge.
 | `extensions.scholium.claudeEffort` | `medium` | value of `--effort`; set in the Scholium section |
 | `extensions.scholium.claudePermissionMode` | `auto` | value of `--permission-mode` |
 | `extensions.scholium.codexPath` | the newest copy found | path of the `codex` executable; set on the settings page |
-| `extensions.scholium.codexHome` | empty (`~/.codex`) | the Codex home folder of the plugin's Codex processes (`CODEX_HOME`); set on the settings page |
+| `extensions.scholium.configs` | empty | the configurations as JSON, `{claude: [{id, name, dir}], codex: […]}`; set on the settings page |
+| `extensions.scholium.claudeConfig`, `extensions.scholium.codexConfig` | empty (the agent's own folder) | the id of the configuration chosen for each agent |
+| `extensions.scholium.configKept` | empty | for each agent and folder, the model, the effort, Codex's default model and the MCP servers' names kept while another one is chosen |
+| `extensions.scholium.modelLists` | empty | the model lists last shown, for each agent and folder |
 | `extensions.scholium.codexArchive` | empty | the Codex threads still to be archived at the next Codex run |
 | `extensions.scholium.codexArchivedOld` | empty | set once the threads of earlier versions' runs are archived |
 | `extensions.scholium.codexModel` | empty (Codex's default) | Codex model; set in the Scholium section |
@@ -520,6 +534,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `runner.js` | `ScholiumRunner`: its state and constants, the log, the languages and the section's texts in English and Simplified Chinese |
 | `folders.js` | the plugin's folder `<data dir>/scholium/` and the moves of an earlier version's folders into it |
 | `setup.js` | the preferences, the agent, model and effort chosen, finding Claude Code, Codex, uv and Python, installing the skill, the setup check |
+| `configs.js` | the configurations of Claude Code and Codex: the folders, the one chosen, what is kept of each |
 | `prompts.js` | a paper's PDF, key and library, the prompts, the agents' arguments, `paper.json` and `applied.json`, the words of the steps |
 | `menus.js` | the main windows, the items list's menu, the reader's selection and its menu |
 | `section.js` | the Scholium section's registration, layers and popovers, settings chip and settings layer, fit, tabs and frame |

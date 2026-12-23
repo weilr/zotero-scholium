@@ -4,6 +4,11 @@
 
 ### Added
 
+- Configurations of Claude Code and Codex to switch between, in the section's settings layer and on the settings page: a
+  name and a config folder each (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), with its own sign-in, endpoint and models. Scholium
+  keeps the name and the path, no keys, and reads nothing in the folder. Each keeps its model, effort and model list. A
+  conversation goes on across them: each has its own session of it, given what it has not seen, and a usage limit holds
+  the runs of its configuration only. The Codex home folder of the settings becomes one.
 - Pictures in answers: a Markdown image of a local picture file (an absolute path, a `file:///` address, or a path
   relative to the conversation's folder) is shown in the transcript, and a click shows it over the Zotero window,
   fitted to it or at its own size. A web image is not loaded (its address stays a link), nor a file of a shared folder.

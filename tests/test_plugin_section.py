@@ -1141,9 +1141,9 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
     assert got["before"] == [] and got["afterOther"] == [], "nothing is wired before the pane's markup is loaded"
-    assert got["ids"] == ["scholium-claude-browse", "scholium-codex-browse", "scholium-codex-home-browse"]
+    assert got["ids"] == ["scholium-claude-browse", "scholium-codex-browse"]
     assert got["filters"] == [0x001, 0x001], "all files, not only applications"
-    assert got["modes"] == [0, 0, 2], "the Codex home folder is a folder"
+    assert got["modes"] == [0, 0]
 
 
 def test_the_readme_says_how_an_interrupted_run_goes_on():
@@ -1158,8 +1158,7 @@ def test_the_settings_page_binds_every_preference():
     src = (PLUGIN / "settings.xhtml").read_text(encoding="utf8")
     root = ET.fromstring("<root xmlns='%s' xmlns:html='%s'>%s</root>" % (ns["x"], ns["h"], src))
     prefs = {el.get("preference") for el in root.iter() if el.get("preference")}
-    assert prefs == {"extensions.scholium." + p for p in ("sendShortcut", "followUpMode", "contextRing", "maxRuns", "claudePath", "codexPath",
-                                                          "codexHome")}
+    assert prefs == {"extensions.scholium." + p for p in ("sendShortcut", "followUpMode", "contextRing", "maxRuns", "claudePath", "codexPath")}
     ids = {el.get("data-l10n-id") for el in root.iter() if el.get("data-l10n-id")}
     for locale in ("en-US", "zh-CN"):
         ftl = (PLUGIN / "locale" / locale / "scholium.ftl").read_text(encoding="utf8")
@@ -1167,7 +1166,8 @@ def test_the_settings_page_binds_every_preference():
         assert ids <= defined, (locale, ids - defined)
     defaults = (PLUGIN / "prefs.js").read_text(encoding="utf8")
     for p, v in (("sendShortcut", '"cmdAlways"'), ("followUpMode", '"queue"'), ("contextRing", "true"), ("maxRuns", '"3"'),
-                 ("claudePath", '""'), ("codexPath", '""'), ("codexHome", '""'), ("savedPrompts", '""')):
+                 ("claudePath", '""'), ("codexPath", '""'), ("configs", '""'),
+                 ("claudeConfig", '""'), ("codexConfig", '""'), ("savedPrompts", '""')):
         assert f'pref("extensions.scholium.{p}", {v});' in defaults
 
 
@@ -1192,12 +1192,12 @@ def test_the_settings_page_controls_show_their_words():
     root = ET.fromstring("<root xmlns='%s' xmlns:html='%s'>%s</root>" % (ns["x"], ns["h"], src))
     controls = {"{%s}%s" % (ns["x"], t) for t in ("menuitem", "radio", "checkbox", "button")}
     labelled = [el.get("data-l10n-id") for el in root.iter() if el.tag in controls and el.get("data-l10n-id")]
-    assert len(labelled) == 11
+    assert len(labelled) == 10
     numbers = [el.get("label") for el in root.iter() if el.tag in controls and not el.get("data-l10n-id")]
     assert numbers == [str(n) for n in range(1, 7)], "the number of runs at once: its numbers"
 
-    picker = re.findall(r'"(scholium-settings-[a-z-]+)"', (PLUGIN / "settings.js").read_text(encoding="utf8"))
-    assert picker == ["scholium-settings-claude", "scholium-settings-codex", "scholium-settings-codex-home", "scholium-settings-not-found"]
+    picker = [i for i in re.findall(r'"(scholium-settings-[a-z-]+)"', (PLUGIN / "settings.js").read_text(encoding="utf8")) if i != "scholium-settings-browse"]
+    assert picker == ["scholium-settings-config-folder"] * 2 + ["scholium-settings-claude", "scholium-settings-codex", "scholium-settings-not-found"]
     for locale in ("en-US", "zh-CN"):
         msgs = ftl_messages(locale)
         for i in labelled:
@@ -1206,8 +1206,8 @@ def test_the_settings_page_controls_show_their_words():
             assert msgs[i][0], (locale, i, "the file picker's title is a message's value")
     assert not [el for el in root.iter() if el.tag == "{%s}h2" % ns["h"]], "the page's heading is Zotero's"
     inputs = [el for el in root.iter() if el.tag == "{%s}input" % ns["h"]]
-    assert [el.get("id") for el in inputs] == ["scholium-claude-path", "scholium-codex-path", "scholium-codex-home"]
-    assert len(inputs) == 3 and all("flex: 1" in (el.get("style") or "") for el in inputs), "a path box takes the row"
+    assert [el.get("id") for el in inputs] == ["scholium-claude-path", "scholium-codex-path"]
+    assert len(inputs) == 2 and all("flex: 1" in (el.get("style") or "") for el in inputs), "a path box takes the row"
 
 
 def test_startup_gives_the_runner_its_root_before_it_starts():

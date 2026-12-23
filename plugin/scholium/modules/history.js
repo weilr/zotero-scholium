@@ -177,7 +177,7 @@ Object.assign(ScholiumRunner, {
       if (pending.flushing) await pending.flushing;
     }
     // the Codex threads of the conversation are archived at the next Codex run, once its log is gone
-    let threads = new Set();
+    let threads = new Map();
     try { threads = this.codexThreads((await IOUtils.readUTF8(path)) + (pending ? pending.unlogged.join("\n") : "")
       + (pending && pending.restore ? pending.restore.text : "")); } catch (e) {}
     try {
@@ -185,7 +185,7 @@ Object.assign(ScholiumRunner, {
       entry.deleted = true;
       this.pendingLogs.delete(path);
       if (pending && pending.restore) this.replaced.delete(`${pending.restore.key}/${pending.restore.conv}`);
-      for (const thread of threads) this.queueArchive(thread);
+      for (const [thread, home] of threads) this.queueArchive(thread, home);
     } catch (e) {
       this.log("conversation not deleted: " + e);
       if (pending) { pending.held = wasHeld; if (!wasHeld) this.scheduleLogRetry(); }

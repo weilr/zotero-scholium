@@ -5,8 +5,9 @@ Object.assign(ScholiumRunner, {
   // `codex app-server`: JSON-RPC over stdin and stdout, one message per line. Answers settle their
   // requests, questions from Codex are answered by codexAnswer, and everything else goes to
   // onMessage([[message, line], …]) a chunk at a time.
-  async codexServer(codex, workdir, onMessage = null, more = {}) {
-    const env = await this.agentEnv(true);
+  // home: the folder of the configuration it runs with ("": Codex's own)
+  async codexServer(codex, workdir, onMessage = null, more = {}, home = this.configDir("codex")) {
+    const env = await this.agentEnv(true, home);
     const tools = await this.codexTools(codex);
     if (tools) {
       const name = this.pathName(), sep = Services.appinfo.OS === "WINNT" ? ";" : ":";
@@ -16,7 +17,7 @@ Object.assign(ScholiumRunner, {
     const proc = await this.subprocess().call(Object.assign({
       command: codex, arguments: ["app-server"], workdir, stderr: "pipe",
     }, env));
-    const rpc = { proc, next: 1, pending: new Map(), stderr: "" };
+    const rpc = { proc, next: 1, pending: new Map(), stderr: "", home };
     const send = msg => proc.stdin.write(JSON.stringify(msg) + "\n");
     rpc.request = (method, params) => new Promise((resolve, reject) => {
       // a server that has ended answers nothing more
@@ -131,45 +132,48 @@ Object.assign(ScholiumRunner, {
     return /(?:[Dd]elta|summaryPartAdded|startupStatus\/updated|remoteControl\/status\/changed|^turn\/diff\/updated)$/.test(String(msg.method || ""));
   },
 
-  // the Codex threads a log's runs used: the session of each Codex start line
+  // the Codex threads a log's runs used, each with the folder of the configuration that holds it ("": Codex's own): the
+  // session of each Codex start line
   codexThreads(text) {
-    const threads = new Set();
+    const threads = new Map();
     for (const line of String(text || "").split("\n")) {
       if (!line.includes('"codex"')) continue;
       try {
         const e = JSON.parse(line);
-        if (e && e.type === "system" && e.subtype === "init" && e.agent === "codex" && typeof e.session_id === "string" && e.session_id) threads.add(e.session_id);
+        if (e && e.type === "system" && e.subtype === "init" && e.agent === "codex" && typeof e.session_id === "string" && e.session_id) threads.set(e.session_id, typeof e.home === "string" ? e.home : "");
       } catch (err) {}
     }
     return threads;
   },
 
   // the Codex threads no conversation uses any more, archived at the next Codex run as llm-for-zotero archives them: a
-  // deleted conversation's, those only an edit's new run used (Undo), those only its replaced part used (once Undo is gone)
-  queueArchive(thread) {
-    let ids = [];
-    try { ids = JSON.parse(this.getPref("codexArchive") || "[]"); } catch (e) {}
-    if (!Array.isArray(ids)) ids = [];
-    if (!ids.includes(thread)) ids.push(thread);
-    try { Zotero.Prefs.set(this.pref + "codexArchive", JSON.stringify(ids.slice(-50)), true); } catch (e) { this.log("preference not saved: " + e); }
+  // deleted conversation's, those only an edit's new run used (Undo), those only its replaced part used (once Undo is gone).
+  // A thread is archived by a run with the configuration that holds it (home)
+  queueArchive(id, home = "") {
+    const list = this.archiveList();
+    if (!list.some(t => t.id === id)) this.keepArchiveList(list.concat({ id, home }));
   },
+
+  // [{ id, home }]; a thread of Codex's own folder is kept as its id alone
+  archiveList() {
+    let list = [];
+    try { list = JSON.parse(this.getPref("codexArchive") || "[]"); } catch (e) {}
+    return (Array.isArray(list) ? list : []).map(t => (typeof t === "string" ? { id: t, home: "" } : t))
+      .filter(t => t && typeof t.id === "string" && typeof t.home === "string");
+  },
+
+  keepArchiveList(list) { this.setPref("codexArchive", list.length ? JSON.stringify(list.slice(-50).map(t => (t.home ? t : t.id))) : ""); },
 
   // each thread leaves the list once Codex archived it or refused it (one it no longer has); once the server does not
   // answer, the rest stay for the next run
   async archiveThreads(rpc) {
-    let ids = [];
-    try { ids = JSON.parse(this.getPref("codexArchive") || "[]"); } catch (e) {}
-    if (!Array.isArray(ids) || !ids.length) return;
-    for (const threadId of ids) {
+    for (const { id: threadId } of this.archiveList().filter(t => t.home === rpc.home)) {
       try { await rpc.request("thread/archive", { threadId }); }
       catch (e) {
         this.log("thread not archived: " + e);
         if (!e || !e.refused) break;
       }
-      let left = [];
-      try { left = JSON.parse(this.getPref("codexArchive") || "[]"); } catch (e) {}
-      left = Array.isArray(left) ? left.filter(id => id !== threadId) : [];
-      try { Zotero.Prefs.set(this.pref + "codexArchive", left.length ? JSON.stringify(left) : "", true); } catch (e) {}
+      this.keepArchiveList(this.archiveList().filter(t => t.id !== threadId));
     }
   },
 
@@ -186,7 +190,7 @@ Object.assign(ScholiumRunner, {
       try { await this.within(rpc.request("thread/archive", { threadId }), this.ARCHIVE_MS); }
       catch (e) {
         if (e && e.refused) this.log("thread not archived: " + e);
-        else this.queueArchive(threadId);
+        else this.queueArchive(threadId, rpc.home);
       }
     }
   },
@@ -194,14 +198,14 @@ Object.assign(ScholiumRunner, {
   // once: the Codex threads the logs of the plugin's conversations name, which runs before this version left in the Codex
   // app's list, archived but for those of runs going on; when Codex stops answering, the next run goes on with it
   async archiveOldThreads(rpc) {
-    if (this.getPref("codexArchivedOld")) return;
+    if (rpc.home || this.getPref("codexArchivedOld")) return;
     const busy = new Set([...this.runs.values()].filter(r => !r.gone && r.agent === "codex" && r.session).map(r => r.session));
     const ids = new Set();
     for (const paper of await this.children(PathUtils.join(this.root(), "papers"))) {
       const logs = (await this.children(PathUtils.join(paper, "conversations"))).concat(await this.children(paper));
       for (const path of logs) {
         if (!/\.jsonl$/.test(path)) continue;
-        try { for (const id of this.codexThreads(await IOUtils.readUTF8(path))) if (!busy.has(id)) ids.add(id); } catch (e) {}
+        try { for (const [id, home] of this.codexThreads(await IOUtils.readUTF8(path))) if (!home && !busy.has(id)) ids.add(id); } catch (e) {}
       }
     }
     for (const threadId of ids) {
@@ -252,19 +256,19 @@ Object.assign(ScholiumRunner, {
   // for at most CODEX_LIST_MS, else the run goes on with them
   async codexQuiet(rpc) {
     const quiet = { config: null, plugins: [] };
-    let names = this.codexServerNames();
+    let names = this.codexServerNames(rpc.home);
     if (!names) {
       try {
         names = await this.within(this.listCodexServers(rpc), this.CODEX_LIST_MS);
-        this.keepCodexServers(names);
-        this.codexListed = true;
+        this.keepCodexServers(names, rpc.home);
+        this.codexListed.add(rpc.home);
       }
       catch (e) {
         this.log("mcpServerStatus/list failed: " + e);
-        this.codexMcp = [];   // for this session; the list after the run may name them
+        this.codexMcp.set(rpc.home, []);   // for this session; the list after the run may name them
       }
     }
-    quiet.listAfter = !this.codexListed;
+    quiet.listAfter = !this.codexListed.has(rpc.home);
     if (names && names.length) quiet.config = { mcp_servers: Object.fromEntries(names.map(name => [name, { enabled: false }])) };
     try {
       const installed = await rpc.request("plugin/installed", {});
@@ -277,16 +281,16 @@ Object.assign(ScholiumRunner, {
     return quiet;
   },
 
-  // the names of the user's MCP servers to switch off: as Codex listed them last (kept as names only), null when it
-  // never did
-  codexServerNames() {
-    if (!this.codexMcp) {
+  // the names of the user's MCP servers to switch off: as Codex listed them last for a configuration's folder (kept as
+  // names only), null when it never did
+  codexServerNames(home) {
+    if (!this.codexMcp.has(home)) {
       try {
-        const saved = JSON.parse(this.getPref("codexServers") || "null");
-        if (Array.isArray(saved)) this.codexMcp = saved.filter(n => typeof n === "string" && n);
+        const saved = home ? this.configKept("codex", home).codexServers : JSON.parse(this.getPref("codexServers") || "null");
+        if (Array.isArray(saved)) this.codexMcp.set(home, saved.filter(n => typeof n === "string" && n));
       } catch (e) {}
     }
-    return this.codexMcp;
+    return this.codexMcp.get(home) || null;
   },
 
   // the user's MCP servers as mcpServerStatus/list names them (it starts each to list its tools): those of config.toml,
@@ -305,21 +309,23 @@ Object.assign(ScholiumRunner, {
     return names;
   },
 
-  keepCodexServers(names) {
-    this.codexMcp = names;
-    try { Zotero.Prefs.set(this.pref + "codexServers", JSON.stringify(names), true); } catch (e) { this.log("preference not saved: " + e); }
+  keepCodexServers(names, home) {
+    this.codexMcp.set(home, names);
+    if (home) this.keepConfig("codex", home, { codexServers: names });
+    else this.setPref("codexServers", JSON.stringify(names));
   },
 
-  // the servers listed again once a Zotero session, after a Codex run, by a server of its own: no run waits for it
-  async refreshCodexServers(codex) {
-    if (this.codexListed || this.codexRefresh) return;
-    this.codexListed = true;   // once, whatever its end
+  // the servers listed again once a Zotero session for a configuration's folder, after a Codex run, by a server of its own:
+  // no run waits for it
+  async refreshCodexServers(codex, home) {
+    if (this.codexListed.has(home) || this.codexRefresh) return;
+    this.codexListed.add(home);   // once, whatever its end
     let rpc = null, timer = null;
     try {
-      rpc = this.codexRefresh = await this.codexServer(codex, this.codexRoots()[0]);
+      rpc = this.codexRefresh = await this.codexServer(codex, this.codexRoots()[0], null, {}, home);
       timer = setTimeout(() => rpc.close(), 60000);
       await this.codexHello(rpc);
-      this.keepCodexServers(await this.listCodexServers(rpc));
+      this.keepCodexServers(await this.listCodexServers(rpc), home);
     } catch (e) { this.log("MCP servers not listed: " + e); }
     finally {
       clearTimeout(timer);
@@ -350,8 +356,8 @@ Object.assign(ScholiumRunner, {
         if (named && named[1] in rest) {
           delete rest[named[1]];
           this.codexRefused.add(named[1]);
-          const names = this.codexServerNames();
-          if (names) this.keepCodexServers(names.filter(n => n !== named[1]));
+          const names = this.codexServerNames(rpc.home);
+          if (names) this.keepCodexServers(names.filter(n => n !== named[1]), rpc.home);
         }
         params = Object.assign({}, params);
         if (named && named[1] in servers && Object.keys(rest).length) params.config = Object.assign({}, params.config, { mcp_servers: rest });
@@ -391,12 +397,11 @@ Object.assign(ScholiumRunner, {
     for (const root of roots) await IOUtils.makeDirectory(root, { createAncestors: true, ignoreExisting: true });
     const cwd = this.workDir(key, job.conv);
     await IOUtils.makeDirectory(cwd, { createAncestors: true, ignoreExisting: true });
-    // the Codex home folder of the settings must be there: Codex would make an empty one, signed in to nothing
-    const home = this.codexHome();
-    if (home && !(await this.isFolder(home))) {
+    const home = job.home || "", problem = await this.configProblem("codex", home);
+    if (problem) {
       ctx.current = { key, proc: null, cancelled: false };
       ctx.exitCode = 1;
-      ctx.failure = this.text("codexHomeMissing", home);
+      ctx.failure = problem;
       return;
     }
     const state = { thread: null, turn: null, done: null, text: "", base: null, usage: null, calls: 0, limits: null, timer: null,
@@ -445,7 +450,7 @@ Object.assign(ScholiumRunner, {
         if (msg.method === "item/started" && !["userMessage", "agentMessage", "reasoning", "plan", "hookPrompt"].includes(item.type)) ctx.acted = true;
         this.advance(ctx, this.codexStep(msg));
       }
-    }, this.runEnv(ctx));
+    }, this.runEnv(ctx), home);
     if (!this.alive(ctx.running) || ctx.running.stopAsked) {   // the plugin stopped, or ■, while the server was being started
       rpc.close();
       ctx.current = { key, proc: rpc.proc, cancelled: true };
@@ -467,7 +472,7 @@ Object.assign(ScholiumRunner, {
       // says at once, which ends the run before a thread is opened or a turn begins
       let signedOut = false;
       this.codexSignedOut(rpc).then(out => { signedOut = out; });
-      const needAccount = () => { if (signedOut) throw new Error(this.codexLogin(this.text("notSignedIn", "codex"))); };
+      const needAccount = () => { if (signedOut) throw new Error(this.loginText("codex", this.text("notSignedIn", "codex"), home)); };
       await this.archiveThreads(rpc);
       const model = this.modelPref("codex");
       const settings = { cwd, approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandbox: "workspace-write",
@@ -499,14 +504,15 @@ Object.assign(ScholiumRunner, {
         catch (e) { ctx.gone = this.codexResumeGone(e, fork); throw e; }
       } else {
         opened = await this.codexOpen(rpc, "thread/start", settings);
-        if (!model && opened) this.noteCodexDefault(String(opened.model || ""));
+        if (!model && opened && home === this.configDir("codex")) this.noteCodexDefault(String(opened.model || ""));
       }
       const thread = opened && opened.thread && opened.thread.id;
       if (!thread) throw new Error(this.text("noThread"));
       state.used.add(thread);
       state.thread = ctx.session = ctx.running.session = thread;
       // the start of a run, as Claude Code's log has it: the model and the conversation
-      const init = { type: "system", subtype: "init", agent: "codex", model: (opened && opened.model) || model, session_id: thread };
+      const init = Object.assign({ type: "system", subtype: "init", agent: "codex", model: (opened && opened.model) || model, session_id: thread },
+                                 home ? { home } : {});
       await this.appendLog(ctx, [JSON.stringify(init)]);
       this.appendEntries(ctx.running, this.entries(init));
       // a new thread of a conversation is given its turns as items of the thread when all the answers are Codex's own, or
@@ -560,7 +566,7 @@ Object.assign(ScholiumRunner, {
       rpc.close();
       await rpc.done.catch(() => {});
       // the servers named from an earlier session, or not at all: listed again now, off the run's path
-      if (state.listAfter && this.alive(ctx.running)) this.refreshCodexServers(codex).catch(e => this.log("MCP servers not listed: " + e));
+      if (state.listAfter && this.alive(ctx.running)) this.refreshCodexServers(codex, home).catch(e => this.log("MCP servers not listed: " + e));
     }
     const turn = state.done;
     if (!turn || ctx.current.cancelled) {

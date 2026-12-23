@@ -3617,7 +3617,8 @@ def test_an_unchanged_log_is_parsed_once(facts):
     assert c["first"] == c["again"] and c["unchanged"] == 0
     assert c["after"] == c["first"] + 1 and c["reparsed"] == 7
     assert facts["quietTurn"] == [{"user": "只写入", "reply": "", "ended": "", "reached": True, "start": 0, "agent": "claude", "points": {"claude": None, "codex": None},
-                                  "sessions": {"claude": None, "codex": None}, "done": True}], \
+                                  "sessions": {"claude": None, "codex": None},
+                                  "homes": {"claude": "", "codex": ""}, "done": True}], \
         "a run that ended well without a word is not an unfinished one"
 
 

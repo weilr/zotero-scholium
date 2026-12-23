@@ -74,7 +74,11 @@ Object.assign(ScholiumRunner, {
   // conversation (conv null) starts when the job runs
   async place(job) {
     // the agent's own session of the conversation
-    const mine = log => (log && log.agents[job.agent === "codex" ? "codex" : "claude"]) || null;
+    const mine = log => {
+      const agent = job.agent === "codex" ? "codex" : "claude";
+      job.home = this.configDir(agent);   // the folder its session is in
+      return log ? this.agentState(log, agent, job.home) : null;
+    };
     if ((job.retry || job.compact || job.qid) && job.conv) {
       if (job.kind === "annotate") job.agent = this.convAgent(job.conv);   // an annotation session is its agent's own
       const log = await this.readLog(this.keyOf(job.att), job.conv), a = mine(log);
@@ -463,8 +467,8 @@ Object.assign(ScholiumRunner, {
     const coming = j => removed.some(a => a.annotate && !a.conv && !this.started(a) && this.keyOf(a.att) === this.keyOf(j.att));
     const toCome = this.queue.filter(j => j.qid && (j.kind || "chat") === "annotate" && !j.conv && coming(j));
     this.queue = this.queue.filter(j => !ours(j) && !toCome.includes(j));
-    for (const agent of Object.keys(this.paused || {})) {
-      if (!this.queue.some(j => !this.isHeld(j) && this.agentOf(j) === agent)) this.endPause(agent);
+    for (const p of Object.values(this.paused || {})) {
+      if (!this.queue.some(j => !this.isHeld(j) && this.pauseOfJob(j) === p)) this.endPause(p.agent, p.home);
     }
     this.refresh();
     for (const job of removed) {

@@ -133,7 +133,8 @@ Object.assign(ScholiumRunner, {
   },
 
   // the usage limit, or a limit of the service: the interrupted paper waits at the head of the queue and continues
-  // its conversation when the limit resets; no other run of its agent starts meanwhile, the other agent's go on
+  // its conversation when the limit resets; no other run of its agent with that configuration starts meanwhile, the other
+  // agent's go on, and so do the agent's own with another configuration
   pause(job, { until, session, throttled }) {
     this.endRun(this.runOfJob(job));
     // a question stays one when its conversation continues; an annotation that continued a question's conversation
@@ -146,10 +147,10 @@ Object.assign(ScholiumRunner, {
                                              : { interrupted: true, logged: true }));
     this.settleRun(this.tabOf(job));   // the paper waits: no retry
     const wait = until ? Math.max(until - Date.now(), 0) + 60000 : this.RETRY_MS;
-    const agent = this.agentOf(job);
-    this.endPause(agent);
-    const held = { agent, until: Date.now() + wait, known: !!until, throttled: !!throttled, timer: setTimeout(() => { this.resumeQueue(agent); }, wait) };
-    this.paused = Object.assign(this.paused || {}, { [agent]: held });
+    const agent = this.agentOf(job), home = job.home || "";
+    this.endPause(agent, home);
+    const held = { agent, home, until: Date.now() + wait, known: !!until, throttled: !!throttled, timer: setTimeout(() => { this.resumeQueue(agent, home); }, wait) };
+    this.paused = Object.assign(this.paused || {}, { [this.configKey(agent, home)]: held });
     const line = this.text(throttled ? "throttledState" : until ? "pausedState" : "pausedRetry", this.clock(held.until), this.agentName(agent));
     this.notice(job, line, true);
     if (!this.focused()) this.notify(this.text(throttled ? "throttleTitle" : "limitTitle", this.agentName(job.agent, true)), line);
@@ -167,36 +168,38 @@ Object.assign(ScholiumRunner, {
     return ms > 0 && ms <= 6 * 3600000 ? Date.now() + ms : null;
   },
 
-  // an agent's runs go on (Continue now, or its reset came); every agent's without one named
-  resumeQueue(agent = null) {
+  // an agent's runs with a configuration's folder go on (Continue now, or its reset came); all without an agent named
+  resumeQueue(agent = null, home = "") {
     if (!this.paused) return;
-    for (const a of agent ? [agent] : Object.keys(this.paused)) this.endPause(a);
+    for (const p of Object.values(this.paused)) if (!agent || (p.agent === agent && (p.home || "") === home)) this.endPause(p.agent, p.home);
     this.refresh();
     this.pump();
   },
 
   agentOf(job) { return job && job.agent === "codex" ? "codex" : "claude"; },
 
-  // the pause of an agent's runs while its limit holds, or null
-  pauseOf(agent) { return (this.paused && this.paused[agent]) || null; },
+  // the pause of an agent's runs with a configuration's folder ("": its own) while its limit holds, or null
+  pauseOf(agent, home = "") { return (this.paused && this.paused[this.configKey(agent, home)]) || null; },
 
-  endPause(agent) {
-    const p = this.pauseOf(agent);
+  pauseOfJob(job) { return this.pauseOf(this.agentOf(job), this.homeOf(job)); },
+
+  endPause(agent, home = "") {
+    const p = this.pauseOf(agent, home);
     if (!p) return;
     clearTimeout(p.timer);
-    delete this.paused[agent];
+    delete this.paused[this.configKey(agent, home)];
     if (!Object.keys(this.paused).length) this.paused = null;
   },
 
   // the pause a queued run waits for: its agent's, or that of a run of its paper's tab ahead of it, which goes first
   heldByLimit(job) {
     if (!this.paused) return null;
-    const own = this.pauseOf(this.agentOf(job));
+    const own = this.pauseOfJob(job);
     if (own) return own;
     const kind = job.kind || "chat";
     for (const j of this.queue) {
       if (j === job) break;
-      if (this.keyOf(j.att) === this.keyOf(job.att) && (j.kind || "chat") === kind && !this.isHeld(j) && this.pauseOf(this.agentOf(j))) return this.pauseOf(this.agentOf(j));
+      if (this.keyOf(j.att) === this.keyOf(job.att) && (j.kind || "chat") === kind && !this.isHeld(j) && this.pauseOfJob(j)) return this.pauseOfJob(j);
     }
     return null;
   },

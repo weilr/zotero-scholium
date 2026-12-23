@@ -88,9 +88,9 @@ SCENARIOS = r"""
     const old = plugin + '/1.9.2', next = plugin + '/1.10.0', project = '/data/.claude/skills/zotero-scholium';
     const dirs = { [cache]: [cache + '/market'], [cache + '/market']: [plugin], [plugin]: [old, next] };
     const files = new Set([old, next].flatMap(dir => required.map(rel => dir + '/skills/zotero-scholium/' + rel)));
-    const stats = [], runner = { SKILL_FILES: required };
+    const stats = [], runner = { SKILL_FILES: required, getPref: () => '' };
     const path = require('node:path');
-    vm.runInNewContext(fs.readFileSync(path.join(path.dirname(process.argv[2]), 'modules/setup.js'), 'utf8'), {
+    vm.runInNewContext(['setup.js', 'configs.js'].map(f => fs.readFileSync(path.join(path.dirname(process.argv[2]), 'modules', f), 'utf8')).join('\n'), {
       ScholiumRunner: runner,
       Zotero: { DataDirectory: { dir: '/data' } },
       PathUtils: { join: (...parts) => parts.join('/'), parent: p => p.slice(0, p.lastIndexOf('/')) },
@@ -127,9 +127,9 @@ SCENARIOS = r"""
                     runnable: await h.runner.skillScript('claude') };
   }
   {
-    const runner = { SKILL_FILES: required };
+    const runner = { SKILL_FILES: required, getPref: () => '' };
     const path = require('node:path');
-    vm.runInNewContext(fs.readFileSync(path.join(path.dirname(process.argv[2]), 'modules/setup.js'), 'utf8'), {
+    vm.runInNewContext(['setup.js', 'configs.js'].map(f => fs.readFileSync(path.join(path.dirname(process.argv[2]), 'modules', f), 'utf8')).join('\n'), {
       ScholiumRunner: runner,
       PathUtils: { join: (...parts) => parts.join('/') },
       IOUtils: { exists: async () => true, stat: async p => ({ type: p.endsWith('/scripts/scholium.py') ? 'directory' : 'regular', size: 8 }) },

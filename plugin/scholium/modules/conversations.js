@@ -133,8 +133,8 @@ Object.assign(ScholiumRunner, {
   },
 
   // a conversation as its log has it: the entries, the turns (the user's words and the answer), the result of its latest
-  // run, whether a question started it and no annotation followed, and each agent's own session of it (agents); null
-  // without a log
+  // run, whether a question started it and no annotation followed, and each agent's own session of it: agents, in the
+  // folder of the configuration chosen for it, and states, in each folder it ran with (agentState); null without a log
   async readLog(key, id) {
     if (!id) return null;
     await this.settled();
@@ -165,10 +165,21 @@ Object.assign(ScholiumRunner, {
       return null;
     }
     const copy = a => Object.assign({}, a, { context: a.context && Object.assign({}, a.context) });
-    const turns = log.turns.map(t => Object.assign({}, t, { points: Object.assign({}, t.points), sessions: Object.assign({}, t.sessions) }));
-    return { entries: log.entries.slice(), turns,
-             result: log.result, question: log.question, agents: { claude: copy(log.agents.claude), codex: copy(log.agents.codex) },
+    const turns = log.turns.map(t => Object.assign({}, t, { points: Object.assign({}, t.points), sessions: Object.assign({}, t.sessions), homes: Object.assign({}, t.homes) }));
+    const states = Object.fromEntries(this.AGENTS.map(a => [a, Object.fromEntries(Object.entries(log.states[a]).map(([home, s]) => [home, copy(s)]))]));
+    const chosen = a => this.agentState({ states }, a, this.configDir(a));
+    return { entries: log.entries.slice(), turns, states,
+             result: log.result, question: log.question, agents: { claude: chosen("claude"), codex: chosen("codex") },
              papers: (log.papers || []).map(r => Object.assign({}, r)), cwds: Object.assign({}, log.cwds), path, id };
+  },
+
+  // an agent's own session of a conversation in a configuration's folder, as parseLog gives it: none where it did not run
+  // with that folder. The runs of an earlier version with its Codex home folder set (adoptCodexHome) name no folder: theirs
+  // are in that one (a session it does not have is refused, and a new one goes on)
+  agentState(log, agent, home = "") {
+    const states = log && log.states && log.states[agent];
+    return (states && (states[home] || (home && agent === "codex" && home === this.getPref("codexHomeWas") && states[""])))
+      || { session: null, through: -1, point: null, rewind: null, context: null, lastAt: 0, lastEnd: 0, stale: null, cwd: null };
   },
 
   // what readLog gives of a log, read once; null when it cannot be read. agent: whose the runs of a log without run
@@ -186,6 +197,17 @@ Object.assign(ScholiumRunner, {
     // agent answered again since (Infinity: none)
     const blank = () => ({ session: null, through: -1, point: null, rewind: null, context: null, lastAt: 0, lastEnd: 0, stale: Infinity });
     const agents = { claude: blank(), codex: blank() };
+    // agents has each agent's session in the folder of its latest run (homes, "": its own); those in the other folders it
+    // ran with wait in others until it runs with their folder again
+    const homes = { claude: "", codex: "" }, others = { claude: new Map(), codex: new Map() };
+    const turnTo = (a, home) => {
+      home = typeof home === "string" ? home : "";
+      if (home === homes[a]) return;
+      others[a].set(homes[a], agents[a]);
+      agents[a] = others[a].get(home) || blank();
+      others[a].delete(home);
+      homes[a] = home;
+    };
     const cwds = {};   // the folder each session started in, as its start line names it
     let by = own(agent) || "claude";   // the agent of the run read
     // a log of an earlier version starts with an annotation unless the user's words come first; a run's session, and its
@@ -198,7 +220,8 @@ Object.assign(ScholiumRunner, {
     // a turn knows each agent's point and session at its start, which a cut before it goes back to
     const turn = (user, start) => ({ user, reply: "", ended: "", reached: false, start, agent: by,
                                      points: { claude: agents.claude.point, codex: agents.codex.point },
-                                     sessions: { claude: agents.claude.session, codex: agents.codex.session } });
+                                     sessions: { claude: agents.claude.session, codex: agents.codex.session },
+                                     homes: { claude: homes.claude, codex: homes.codex } });
     // an agent without its session, or without a point to go back to: a new session of it goes on with the conversation,
     // and the point of the old one names a message or turn the new one does not have
     const anew = a => {
@@ -217,6 +240,7 @@ Object.assign(ScholiumRunner, {
         // a run that did its work and was cut short without its end (Zotero closed during it) ended before this one
         if (runMine && !timed && event.at > 0) agents[by].lastEnd = event.at;
         by = own(event.agent) || own(agent) || "claude";
+        turnTo(by, event.home);
         opened = typeof event.user === "string";
         compacting = !!event.compact;
         bare = !opened && !event.compact ? start : null;
@@ -242,10 +266,13 @@ Object.assign(ScholiumRunner, {
         const marked = event.points && typeof event.points === "object" ? event.points : { [own(agent) || "claude"]: event.point };
         for (const a of this.AGENTS) {
           if (!Object.prototype.hasOwnProperty.call(marked, a)) continue;
+          turnTo(a, event.homes && event.homes[a]);
           const back = this.pointOf(marked[a]);
           if (back) agents[a].rewind = { point: back, from: agents[a].session };
           else anew(a);
         }
+        // a session in another folder may have seen what the cut took away: a new one goes on there
+        for (const a of this.AGENTS) others[a].clear();
         this.addEntries(entries, this.entries(event));
         continue;
       }
@@ -294,7 +321,7 @@ Object.assign(ScholiumRunner, {
             const k = turns.length - 1;
             Object.assign(me, { through: k, stale: Infinity });
             turns[k].agent = by;
-            for (const a of this.AGENTS) if (a !== by && agents[a].through >= k) agents[a].stale = Math.min(agents[a].stale, k);
+            for (const s of this.AGENTS.flatMap(a => [agents[a], ...others[a].values()])) if (s !== me && s.through >= k) s.stale = Math.min(s.stale, k);
           }
         }
       }
@@ -337,8 +364,8 @@ Object.assign(ScholiumRunner, {
     const out = a => ({ session: a.session, through: a.through, point: a.point, rewind: a.rewind ? a.rewind.point : null,
                         context: a.context, lastAt: a.lastAt, lastEnd: a.lastEnd, stale: a.stale === Infinity ? null : a.stale,
                         cwd: (a.session && cwds[a.session]) || null });
-    return { entries: entries.slice(-this.MAX_ENTRIES), turns, result, question, agents: { claude: out(agents.claude), codex: out(agents.codex) },
-             papers, cwds };
+    const states = Object.fromEntries(this.AGENTS.map(a => [a, Object.fromEntries([[homes[a], agents[a]], ...others[a]].map(([home, s]) => [home, out(s)]))]));
+    return { entries: entries.slice(-this.MAX_ENTRIES), turns, result, question, states, papers, cwds };
   },
 
   // the error lines of the latest run, which a new session took over: they leave the entries

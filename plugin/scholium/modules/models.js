@@ -5,15 +5,16 @@ Object.assign(ScholiumRunner, {
   // agent changes, and asked again once the list is MODELS_FRESH_MS old, so a model released while Zotero runs is offered;
   // the list shown stays until another arrives, and is kept for the next start of Zotero (savedModels)
   async loadModels(agent = this.agent()) {
-    const now = Date.now();
-    if (this.modelsLoading[agent] || now - (this.modelsAsked[agent] || 0) < 60000) return;
+    const now = Date.now(), home = this.configDir(agent), going = this.modelsLoading[agent];
+    if ((going && going.home === home) || now - (this.modelsAsked[agent] || 0) < 60000) return;
     if (this.models[agent] && now - (this.modelsAt[agent] || 0) < this.MODELS_FRESH_MS) return;
     this.savedModels(agent);
     this.modelsAsked[agent] = now;
-    this.modelsLoading[agent] = true;
+    const mine = this.modelsLoading[agent] = { home };
     try {
-      const models = agent === "codex" ? await this.askCodexModels() : await this.askModels();
-      if (models) {
+      // a configuration's folder that is not there: the agent would make an empty one
+      const models = (await this.configProblem(agent, home)) ? null : agent === "codex" ? await this.askCodexModels() : await this.askModels();
+      if (models && this.configDir(agent) === home) {
         const changed = JSON.stringify(models) !== JSON.stringify(this.models[agent] || null);
         this.models[agent] = models;
         this.modelsAt[agent] = Date.now();
@@ -23,15 +24,15 @@ Object.assign(ScholiumRunner, {
         }
       }
     } catch (e) { this.log("model list failed: " + ((e && e.message) || JSON.stringify(e))); }
-    finally { this.modelsLoading[agent] = false; }
+    finally { if (this.modelsLoading[agent] === mine) this.modelsLoading[agent] = false; }
   },
 
-  // the list an agent gave last, in this session or an earlier one: shown until it answers. The preference modelLists
-  // holds, for each agent, what the selects show of each model and nothing else
+  // the list an agent gave last with the configuration chosen, in this session or an earlier one: shown until it answers.
+  // The preference modelLists holds, for each agent and configuration, what the selects show of each model and nothing else
   savedModels(agent) {
     if (this.models[agent]) return this.models[agent];
     try {
-      const list = (JSON.parse(String(this.getPref("modelLists") || "{}")) || {})[agent];
+      const list = this.jsonPref("modelLists")[this.configKey(agent, this.configDir(agent))];
       const text = v => typeof v === "string";
       if (Array.isArray(list) && list.length && list.every(m => m && text(m.value) && text(m.label) && text(m.title) && Array.isArray(m.efforts) && m.efforts.every(text))
           && list.some(m => m.value === "")) this.models[agent] = list;
@@ -40,11 +41,9 @@ Object.assign(ScholiumRunner, {
   },
 
   saveModels() {
-    try {
-      let kept = {};
-      try { kept = JSON.parse(String(this.getPref("modelLists") || "{}")) || {}; } catch (e) {}
-      Zotero.Prefs.set(this.pref + "modelLists", JSON.stringify(Object.assign({}, kept, this.models)), true);
-    } catch (e) { this.log("preference not saved: " + e); }
+    const lists = this.jsonPref("modelLists");
+    for (const [agent, list] of Object.entries(this.models)) if (list) lists[this.configKey(agent, this.configDir(agent))] = list;
+    this.setPref("modelLists", JSON.stringify(this.ofConfigs(lists)));
   },
 
   // Claude Code's models: the initialize request of its stream-json protocol answers without calling
@@ -206,6 +205,10 @@ Object.assign(ScholiumRunner, {
       };
       pane.agent.replaceChildren(...this.AGENTS.map(a => option(a, this.agentName(a))));
       pane.agent.value = this.agent();
+      const agent = this.agent(), chosen = this.config(agent);
+      pane.config.replaceChildren(option("", this.text("configOwn"), this.ownConfigDir(agent)), ...this.configs(agent).map(c => option(c.id, c.name, c.dir)),
+                                  option(this.MANAGE_CONFIGS, this.text("configManage")));
+      pane.config.value = chosen ? chosen.id : "";
       pane.model.replaceChildren(...this.modelChoices().map(m => option(m.value, m.label, m.title)));
       pane.model.value = this.modelPref();
       const levels = this.effortChoices();

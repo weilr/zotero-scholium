@@ -119,25 +119,10 @@ Object.assign(ScholiumRunner, {
     return this.env("USERPROFILE") || this.env("HOME");
   },
 
-  // the agent's folder of the user's own skills: Claude Code's (CLAUDE_CONFIG_DIR when set), Codex's (the Codex home
-  // folder of the settings, else CODEX_HOME when set)
-  skillsDir(agent) {
-    const home = this.home();
-    const base = agent === "codex" ? this.codexHome() || this.env("CODEX_HOME") || (home ? PathUtils.join(home, ".codex") : "")
-      : this.env("CLAUDE_CONFIG_DIR") || (home ? PathUtils.join(home, ".claude") : "");
+  // the agent's folder of the user's own skills, in the folder of a configuration (the one chosen; "": the agent's own)
+  skillsDir(agent, dir = this.configDir(agent)) {
+    const base = dir || this.ownConfigDir(agent);
     return base ? PathUtils.join(base, "skills") : "";
-  },
-
-  // the Codex home folder of the settings (as llm-for-zotero's): the plugin's Codex processes keep their threads, sign-in
-  // and setup there instead of ~/.codex; "" when it is not set
-  codexHome() { return String(this.getPref("codexHome") || "").trim(); },
-
-  // a sentence that tells the user to run codex login, with that folder set for it when the settings name one
-  codexLogin(text) {
-    const home = this.codexHome();
-    if (!home) return text;
-    const cmd = Services.appinfo.OS === "WINNT" ? `$env:CODEX_HOME="${home}"; codex login` : `CODEX_HOME="${home}" codex login`;
-    return String(text).split("codex login").join(cmd);
   },
 
   // Files used by the skill's workflow; agents/openai.yaml is optional display metadata. Check only file presence and
@@ -399,6 +384,8 @@ Object.assign(ScholiumRunner, {
   async checkClaude(say) {
     const claude = await this.findClaude();
     if (!claude) return say("claude", "bad", this.text(this.getPref("claudePath") ? "checkProgramGone" : "checkNoProgram", "claude"));
+    const problem = await this.configProblem("claude", this.configDir("claude"));
+    if (problem) return say("claude", "bad", problem);
     const out = await this.checkOutput(claude, ["auth", "status"]);
     let signedIn = null;
     try {
@@ -407,15 +394,15 @@ Object.assign(ScholiumRunner, {
     } catch (e) {}
     if (signedIn === null) say("claude", "unknown", this.text("checkSignInUnknown", this.text("checkAuthSilent")));
     else if (signedIn) say("claude", "ok", this.text("checkSignedIn"));
-    else say("claude", "bad", this.text("checkSignedOut", "claude"));
+    else say("claude", "bad", this.loginText("claude", this.text("checkSignedOut", "claude")));
     await this.checkSkill(say, "claude", await this.claudeSkillDir());
   },
 
   // the folder of the zotero-scholium skill Claude Code finds: in its skills folder, in the data directory's project skills
   // (a run's working directory), or in a plugin of its cache (plugins/cache/<marketplace>/<plugin>/<version>/skills), the
   // highest version there of those Claude Code has not left behind as orphaned (.orphaned_at); null when there is none
-  async claudeSkillDir() {
-    const user = this.skillsDir("claude");
+  async claudeSkillDir(config = this.configDir("claude")) {
+    const user = this.skillsDir("claude", config);
     const dirs = (user ? [PathUtils.join(user, "zotero-scholium")] : [])
       .concat([PathUtils.join(Zotero.DataDirectory.dir, ".claude", "skills", "zotero-scholium")]);
     let incomplete = null;
@@ -455,6 +442,8 @@ Object.assign(ScholiumRunner, {
   async checkCodex(say) {
     const codex = await this.findCodex();
     if (!codex) return say("codex", "bad", this.text(this.getPref("codexPath") ? "checkProgramGone" : "checkNoProgram", "codex"));
+    const problem = await this.configProblem("codex", this.configDir("codex"));
+    if (problem) return say("codex", "bad", problem);
     const late = this.text("checkNoAnswer", Math.round(this.CHECK_MS / 1000));
     const first = e => String((e && e.message) || e).trim().split("\n")[0];
     const cwd = this.codexRoots()[0];
@@ -472,7 +461,7 @@ Object.assign(ScholiumRunner, {
       }
       said = true;
       if (why) say("codex", "unknown", this.text("checkSignInUnknown", why));
-      else if (this.codexNoAccount(account)) say("codex", "bad", this.codexLogin(this.text("checkSignedOut", "codex")));
+      else if (this.codexNoAccount(account)) say("codex", "bad", this.loginText("codex", this.text("checkSignedOut", "codex")));
       else say("codex", "ok", this.text("checkSignedIn"));
       const skill = await this.within(this.codexSkill(rpc, cwd), this.CHECK_MS, late);
       await this.checkSkill(say, "codex", skill ? PathUtils.parent(skill.path) : null);
@@ -535,9 +524,9 @@ Object.assign(ScholiumRunner, {
   // the options of Subprocess.call for an agent's process, or a program of the setup check: Zotero's environment with
   // Python's output in UTF-8, the port of this Zotero's local server for the skill's script (zoteroPort), and the agent's
   // PATH (agentPath) when it is not Zotero's own. Codex's: uv's cache and the Pythons uv installs in
-  // <data dir>/scholium/cache/uv, which its sandbox may write, unless the user set where they go, and CODEX_HOME when the
-  // settings name a Codex home folder
-  async agentEnv(codex = false) {
+  // <data dir>/scholium/cache/uv, which its sandbox may write, unless the user set where they go. `dir`: the folder of the
+  // agent's configuration (the one chosen; "": its own)
+  async agentEnv(codex = false, dir = this.configDir(codex ? "codex" : "claude")) {
     const environment = { PYTHONIOENCODING: "utf-8", SCHOLIUM_ZOTERO_PORT: String(this.zoteroPort()) };
     const path = await this.agentPath();
     if (path !== this.env("PATH")) environment[this.pathName()] = path;
@@ -545,8 +534,8 @@ Object.assign(ScholiumRunner, {
       const uv = this.uvDir();
       if (!this.env("UV_CACHE_DIR")) environment.UV_CACHE_DIR = PathUtils.join(uv, "cache");
       if (!this.env("UV_PYTHON_INSTALL_DIR")) environment.UV_PYTHON_INSTALL_DIR = PathUtils.join(uv, "python");
-      if (this.codexHome()) environment.CODEX_HOME = this.codexHome();
     }
+    if (dir) environment[this.CONFIG_DIRS[codex ? "codex" : "claude"]] = dir;
     return { environment, environmentAppend: true };
   },
 
@@ -599,14 +588,14 @@ Object.assign(ScholiumRunner, {
 
   // the skill's script the agent runs: in the skill folder Claude Code finds (claudeSkillDir), or for Codex in its skills
   // folder, ~/.agents/skills or the data directory's .agents/skills; null when none holds SKILL.md and scripts/scholium.py
-  async skillScript(agent) {
+  async skillScript(agent, config = this.configDir(agent)) {
     let dirs = [];
     if (agent === "codex") {
       const home = this.home();
-      dirs = [this.skillsDir("codex"), home ? PathUtils.join(home, ".agents", "skills") : "", PathUtils.join(Zotero.DataDirectory.dir, ".agents", "skills")]
+      dirs = [this.skillsDir("codex", config), home ? PathUtils.join(home, ".agents", "skills") : "", PathUtils.join(Zotero.DataDirectory.dir, ".agents", "skills")]
         .filter(Boolean).map(d => PathUtils.join(d, "zotero-scholium"));
     } else {
-      const dir = await this.claudeSkillDir();
+      const dir = await this.claudeSkillDir(config);
       if (dir) dirs = [dir];
     }
     for (const dir of dirs) {
