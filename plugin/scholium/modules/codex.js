@@ -482,7 +482,7 @@ Object.assign(ScholiumRunner, {
       state.listAfter = quiet.listAfter;
       if (quiet.config) settings.config = quiet.config;
       const skill = job.resume ? null : await this.codexSkill(rpc, cwd);
-      if (!job.resume && !skill) {
+      if (!job.resume && !skill && !job.paperText) {   // a question with the paper's text needs none
         ctx.noSkill = "codex";
         throw new Error(this.text("noSkill", "codex"));
       }
@@ -535,7 +535,7 @@ Object.assign(ScholiumRunner, {
         }
       } else {
         const input = [{ type: "text", text: this.prompt(job, job.own, asText), text_elements: [] }];
-        if (skill) input.push({ type: "skill", name: skill.name, path: skill.path });
+        if (skill && !job.paperText) input.push({ type: "skill", name: skill.name, path: skill.path });
         const params = { threadId: thread, input, sandboxPolicy: { type: "workspaceWrite", writableRoots: roots, networkAccess: true,
                                                                    excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
         if (model) params.model = model;

@@ -586,6 +586,20 @@ Object.assign(ScholiumRunner, {
     return { name: python ? python.split(/[\\/]/).pop().replace(/\.exe$/i, "") : "python", command: python, prefix: [] };
   },
 
+  // the skill's script that reads a question's papers before the agent starts: the agent's own (skillScript), else the copy of
+  // another configuration or of the other agent, which reads a PDF as well
+  async questionScript(job) {
+    const agent = this.agentOf(job), own = await this.skillScript(agent, job.home);
+    if (own) return own;
+    for (const a of [agent].concat(this.AGENTS.filter(x => x !== agent))) {
+      for (const dir of [""].concat(this.configs(a).map(c => c.dir))) {
+        const script = await this.skillScript(a, dir);
+        if (script) return script;
+      }
+    }
+    return null;
+  },
+
   // the skill's script the agent runs: in the skill folder Claude Code finds (claudeSkillDir), or for Codex in its skills
   // folder, ~/.agents/skills or the data directory's .agents/skills; null when none holds SKILL.md and scripts/scholium.py
   async skillScript(agent, config = this.configDir(agent)) {

@@ -213,6 +213,7 @@ Object.assign(ScholiumRunner, {
     const question = (job.kind || "chat") === "chat" && !!job.say && !job.compact && !job.annotate;
     job.pre = running.stopAsked ? null : job.annotate && !job.say && !job.compact ? await this.preRun(job, ctx)
       : question ? await this.preRunQuestion(job, ctx) : null;
+    job.paperText = question && !running.stopAsked ? await this.questionText(job) : null;
     if (!this.alive(running)) return;   // the plugin stopped meanwhile
     if (job.pre && job.pre.status && !running.stopAsked) this.advance(ctx, "reading");   // the agent reads the sentences next
     // what the user confirmed of what a run before held back (confirmedFor), once for the message, also for its second try;
@@ -602,8 +603,10 @@ Object.assign(ScholiumRunner, {
               await this.noteApplied(key, applied, "claude", job.conv, ctx.cwd || Zotero.DataDirectory.dir);
             }
           }
-          // the skills Claude Code loaded: without this one the run would only look for it
-          if (event.type === "system" && event.subtype === "init" && Array.isArray(event.skills)
+          // the skills Claude Code loaded: without this one the run would only look for it. A question with the paper's text
+          // needs none, nor does a message of a chat whose session goes on
+          const bare = (job.kind || "chat") === "chat" && !ctx.running.annotation && !!(job.paperText || job.resume);
+          if (event.type === "system" && event.subtype === "init" && Array.isArray(event.skills) && !bare
               && !event.skills.some(name => /(?:^|:)zotero-scholium$/.test(String(name)))) {
             ctx.failure = this.text("noSkill", "claude");
             ctx.noSkill = "claude";

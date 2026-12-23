@@ -22,17 +22,40 @@ Object.assign(ScholiumRunner, {
     };
   },
 
+  // the most of a paper's text a question's prompt carries, in characters of English (textSize): about 45,000 tokens
+  QUESTION_TEXT_CHARS: 160000,
+
+  // the text of the paper shown for the prompt of a question that starts a session, so that the agent answers from it instead
+  // of reading the skill's files and the text piece by piece: { text, lines }; of a longer paper its main text, with
+  // the lines it takes and what the file has after it: { text, lines, last }. null when neither fits, or without a
+  // text that is the PDF's of now
+  async questionText(job) {
+    if (job.resume || !(job.textReady || (job.pre && job.pre.lines >= 0))) return null;
+    try {
+      const all = (await IOUtils.readUTF8(PathUtils.join(this.outDir(this.keyOf(job.att)), "sentences.txt"))).replace(/\r\n?/g, "\n");
+      const lines = all.replace(/\n$/, "").split("\n");
+      if (!all.trim()) return null;
+      if (this.textSize(all) <= this.QUESTION_TEXT_CHARS) return { text: all.trimEnd(), lines: lines.length };
+      const main = /^main text: lines (\d+)-(\d+)$/m.exec(all.slice(0, 4000)), last = main ? Number(main[2]) : 0;
+      const text = last > 0 && last < lines.length ? lines.slice(0, last).join("\n") : "";
+      return text && this.textSize(text) <= this.QUESTION_TEXT_CHARS ? { text, lines: lines.length, last } : null;
+    } catch (e) { this.log("text not read: " + e); return null; }
+  },
+
   // the most of sentences.txt one read of Claude Code takes, in characters: Read refuses more than 25,000 tokens, and the
   // listing with Read's line numbers runs about 2.8 characters a token
   READ_PART_CHARS: 56000,
+
+  // a text's length in characters of English for the tokens it takes: a Chinese, Japanese or Korean character is about a
+  // token of its own
+  textSize(text) { return text.length + 2 * (text.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) || []).length; },
 
   // lines 1 to `last` of a file's lines as parts that one read each takes: [[offset, limit], ...], or null when one does
   readParts(lines, last) {
     const parts = [];
     let from = 1, size = 0;
     for (let i = 1; i <= last && i <= lines.length; i++) {
-      // the line and the number Read puts before it; a Chinese, Japanese or Korean character is about a token of its own
-      const add = lines[i - 1].length + 8 + 2 * (lines[i - 1].match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) || []).length;
+      const add = this.textSize(lines[i - 1]) + 8;   // the line and the number Read puts before it
       if (size + add > this.READ_PART_CHARS && i > from) { parts.push([from, i - from]); from = i; size = 0; }
       size += add;
     }
@@ -120,7 +143,8 @@ Object.assign(ScholiumRunner, {
     }
   },
 
-  // a question's first step, run by the plugin before the agent starts as preRun runs it: `extract` of each of its papers
+  // a question's first step, run by the plugin before the agent starts as preRun runs it, also with another agent's copy of
+  // the skill's script (questionScript): `extract` of each of its papers
   // without a matching text and index, the paper shown first, one after the other, all within PRE_EXTRACT_MS.
   // `status` is left to the agent: a question needs the paper's record (authors, venue, notes) only now and then. { lines,
   // script } when the paper shown was extracted; { scanned } when it has no text layer (its other papers are extracted all
@@ -130,7 +154,7 @@ Object.assign(ScholiumRunner, {
   async preRunQuestion(job, ctx) {
     const key = this.keyOf(job.att), running = ctx.running;
     const papers = [];
-    job.staleText = false;
+    job.staleText = job.textReady = false;
     for (const f of [null, ...(job.paperFiles || [])]) {
       const k = f ? f.key : key, txt = PathUtils.join(this.outDir(k), "sentences.txt");
       const exists = await this.exists(txt);
@@ -139,13 +163,14 @@ Object.assign(ScholiumRunner, {
         const index = await this.loadCitations(k, null, f ? f.pdf : job.path);
         if (index && index.textHash && index.textHash === await this.fileHash(txt).catch(() => null)) {
           if (f) f.sentences = true;
+          else job.textReady = true;
           continue;
         }
       }
       (f || job).staleText = exists;
       papers.push(f);
     }
-    const script = papers.length && job.scriptRun && job.scriptRun.command ? await this.skillScript(job.agent, job.home) : null;
+    const script = papers.length && job.scriptRun && job.scriptRun.command ? await this.questionScript(job) : null;
     if (!script || !this.alive(running)) return null;
     const run = this.preRunner(job, ctx, script, await this.agentEnv(job.agent === "codex", job.home));
     const until = Date.now() + this.PRE_EXTRACT_MS;

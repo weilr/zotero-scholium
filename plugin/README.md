@@ -48,7 +48,8 @@ a key is unique only in its library.
 Requirements: Claude Code or Codex installed and signed in, and the zotero-scholium skill installed for
 it (`~/.claude/skills/zotero-scholium` for Claude Code; for Codex, `~/.codex/skills/`,
 `~/.agents/skills/`, or `<data dir>/.agents/skills/`); a run whose agent does not find the skill ends at
-its start (with Codex, the start of a new thread) and says where to put it (when Codex cannot list its
+its start (with Codex, the start of a new thread) and says where to put it, except a question that has the paper's text,
+which needs none (the copy of another agent or configuration reads the paper for it) (when Codex cannot list its
 skills, lists them with errors or has the skill switched off, the run ends with what Codex said). The
 plugin starts the installed executable unchanged and does not read its credentials; the usage counts
 toward the signed-in account.
@@ -89,7 +90,7 @@ Each Claude Code run:
 Each Codex run:
 
 - talks to `codex app-server` over JSON-RPC, in a new thread or in the conversation's thread, in the conversation's
-  folder, with the zotero-scholium skill attached to the first message of a thread;
+  folder, with the zotero-scholium skill attached to the first message of a thread, unless that has the paper's text;
 - archives the threads it used as it ends (`thread/archive`), whatever the end, so that the Codex app does not list
   them, and brings the conversation's thread back first (`thread/unarchive`) when it goes on with it or forks it for an
   edit; a thread Codex could not archive (it ended, or gave no answer in 5 s) is archived at the next Codex run

@@ -1,8 +1,10 @@
 """A question's first step run by the plugin before the agent starts: `extract` of each of its papers whose output folder
 has no sentences.txt yet, the paper shown first, one after the other within one time, with the command the prompt names,
-the agent's environment and the skill's script the agent finds; `status` is left to the agent. On success the prompt says
-sentences.txt is written; for a scanned PDF it says the paper is a scan without a text layer; a failure or a timeout leaves extract
+the agent's environment and the skill's script the agent finds; `status` is left to the agent. On success the prompt has
+the paper's text; for a scanned PDF it says the paper is a scan without a text layer; a failure or a timeout leaves extract
 to the agent; ■ stops it; the live line says the PDF is being read."""
+import re
+
 import pytest
 
 from plugin_harness import NODE, run_scenarios
@@ -145,6 +147,18 @@ const askBoth = async (h, popup) => {
     facts.noSkill = { calls: h.log.scriptCalls.length, agent: h.log.calls.length };
     h.runner.stop();
   }
+  // a configuration without the skill: the script of the agent's own folder reads the paper, the answer comes
+  {
+    const B = 'D:/work/b';
+    const bare = ev({ type: 'system', subtype: 'init', model: 'claude-opus-5-5', session_id: 'S1', skills: ['other'] });
+    const h = harness(base({ scriptRuns: { extract: ['x', 0] }, logs: { [B + '/settings.json']: '{}' }, scripts: [[bare, ...ending('答。')]],
+                             prefs: { 'extensions.scholium.configs': JSON.stringify({ claude: [{ id: '1', name: 'Work', dir: B }], codex: [] }), 'extensions.scholium.claudeConfig': '1' } }));
+    h.runner.start('x');
+    await ask(h); await settle(600);
+    facts.borrowed = { calls: calls(h).map(c => c.args[1]), dir: h.log.calls[0].opts.environment.CLAUDE_CONFIG_DIR, text: (h.log.stdin[0] || '').includes('paper-text'),
+                       ends: convLines(h).filter(l => l.subtype === 'end').length };
+    h.runner.stop();
+  }
   // two papers: each one's extract, the paper shown first; the other's line says its sentences.txt is there
   {
     const h = harness(base({ scriptRuns: { extract: ['x', 0] } }));
@@ -191,11 +205,7 @@ const askBoth = async (h, popup) => {
 OUT = "/data/scholium/papers/ATT1"
 SCRIPT_PY = "/home/u/.claude/skills/zotero-scholium/scripts/scholium.py"
 EXTRACT_ARGS = ["run", SCRIPT_PY, "extract", "--config", OUT + "/paper.json", "--sentences", OUT + "/sentences.json", "--out", OUT + "/sentences.txt"]
-ZH_LINE = (f"\n插件已经运行了 extract，写好了 {OUT}/sentences.txt（2 行，开头几行是索引）和同一目录的 sentences.json：直接读 sentences.txt，"
-           "不要再运行 extract；问题要用题录（作者、出处、笔记）时再运行 status。\n")
-EN_LINE = (f"\nThe plugin has already run extract: it wrote {OUT}/sentences.txt (2 lines; its first lines are the index) and sentences.json "
-           "beside it. Read sentences.txt and do not run extract again; run status only when the question needs the paper's record "
-           "(authors, venue, notes).\n")
+TEXT = re.compile(r"\n<(paper-text-[a-z0-9]+)>\nIndex \(line numbers of this file\)\nmain text: lines 7-9\n</\1>\n")
 
 
 @pytest.fixture(scope="module")
@@ -206,8 +216,8 @@ def facts(tmp_path_factory):
 def test_a_first_question_runs_extract_before_the_agent_and_says_so(facts):
     f = facts["ok"]
     assert [(c["command"], c["args"], c["workdir"], c["port"]) for c in f["calls"]] == [("/w/bin/uv.exe", EXTRACT_ARGS, OUT, "23119")]
-    assert f["agent"] == 1 and f["prompt"].count(ZH_LINE) == 1
-    assert EN_LINE in facts["okEnglish"]["prompt"]
+    assert f["agent"] == 1 and len(TEXT.findall(f["prompt"])) == 1 and "不要再运行 extract" in f["prompt"]
+    assert TEXT.search(facts["okEnglish"]["prompt"]) and "do not run extract again" in facts["okEnglish"]["prompt"]
 
 
 def test_status_is_left_to_the_agent(facts):
@@ -234,11 +244,12 @@ def test_a_follow_up_revalidates_the_pdf_even_at_the_same_timestamp(facts):
     assert "旧的提取结果已失效" in r["prompt"]
 
 
-@pytest.mark.parametrize("name, ran", [("there", 0), ("fails", 1)])
-def test_a_paper_with_sentences_or_a_failed_extract_leaves_it_as_before(facts, name, ran):
-    f = facts[name]
-    assert len(f["calls"]) == ran and f["agent"] == 1 and "插件已经运行了 extract" not in f["prompt"]
-    assert "（已有就直接读 sentences.txt）" in f["prompt"]
+def test_a_text_already_there_goes_with_the_question_and_a_failed_extract_is_left_to_the_agent(facts):
+    t = facts["there"]
+    assert t["calls"] == [] and t["agent"] == 1 and re.search(r"\n<(paper-text-\w+)>\na\n</\1>\n", t["prompt"])
+    f = facts["fails"]
+    assert len(f["calls"]) == 1 and f["agent"] == 1 and "插件已经运行了 extract" not in f["prompt"]
+    assert "（已有就直接读 sentences.txt）" in f["prompt"] and "paper-text" not in f["prompt"]
 
 
 SCAN = {"zh-CN": "\n这篇论文的 PDF 是扫描件，没有文字层：extract 读不出它的正文，不要运行 extract。按它的题录和笔记（status）回答；"
@@ -278,11 +289,15 @@ def test_a_follow_up_and_a_missing_skill_run_nothing_before_the_agent(facts):
     assert facts["noSkill"] == {"calls": 0, "agent": 1}
 
 
+def test_a_configuration_without_the_skill_borrows_the_script(facts):
+    assert facts["borrowed"] == {"calls": [SCRIPT_PY], "dir": "D:/work/b", "text": True, "ends": 0}
+
+
 def test_a_question_about_two_papers_extracts_each_the_paper_shown_first(facts):
     b = facts["both"]
     assert [c["workdir"] for c in b["calls"]] == [OUT, "/data/scholium/papers/ATT2"] and b["agent"] == 1
     assert b["calls"][1]["args"][3:5] == ["--config", "/data/scholium/papers/ATT2/paper.json"]
-    assert ZH_LINE in b["prompt"] and "- /data/scholium/papers/ATT2/paper.json（Paper ITEM2；sentences.txt 已写好）\n" in b["prompt"]
+    assert TEXT.search(b["prompt"]) and "- /data/scholium/papers/ATT2/paper.json（Paper ITEM2；sentences.txt 已写好）\n" in b["prompt"]
     o = facts["otherThere"]
     assert o["calls"] == [OUT] and "- /data/scholium/papers/ATT2/paper.json（Paper ITEM2；sentences.txt 已写好）\n" in o["prompt"]
 
