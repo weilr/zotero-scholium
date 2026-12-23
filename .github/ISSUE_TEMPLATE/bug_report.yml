@@ -29,7 +29,7 @@ body:
     id: setup
     attributes:
       label: Setup check
-      description: In Zotero Settings → Scholium → Setup check, press Check, then Copy, and paste the lines here.
+      description: In Zotero Settings → Scholium → Setup check, press Report a problem, and paste here what it copied.
       render: text
     validations:
       required: true

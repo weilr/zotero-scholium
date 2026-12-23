@@ -463,7 +463,7 @@ def test_the_settings_pages_buttons_fix_and_check_again(facts):
 def test_copy_gives_the_lines_shown_with_the_versions(facts):
     c = facts["copy"]
     assert c["wired"] == 1 and c["before"] is True and c["during"] is True and c["after"] is False
-    lines = [f"{r[0]} {r[1]}: {r[2]}" for r in c["rows"]]
+    lines = [f"{r[0]} {r[1]}: {r[2]}".replace("/home/u/", "~/").replace("/data/", "<Zotero data>/") for r in c["rows"]]
     assert c["copied"] == ["\n".join(["Scholium 0.2.2 · Zotero 10.0.7 · Windows 11 26200"] + lines)]
     assert lines[0] == "✓ 本地 API: " + API_ON and lines[5].startswith("– uv: ")
     e = facts["copyEnglish"]

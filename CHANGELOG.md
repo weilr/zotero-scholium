@@ -12,6 +12,8 @@
 - Under an answer, on hover: ↻ (**Answer again**) on the last one, with the agent and the model chosen now and **Undo**,
   and a button that saves the question and its answer as a note.
 - The configuration's name on the chip, under its answers and in the usage limit's line.
+- **Report a problem** on the settings page copies the setup check, the versions and the last errors and opens the bug
+  report's form on GitHub.
 - A search box in the history finds words in the conversations of all papers and opens them; what runs or waits for other
   papers is listed there first. A click on the system's notification goes to its paper.
 
@@ -20,6 +22,8 @@
 - The first question of a conversation carries the paper's text (up to 160,000 characters, of a longer paper the main
   text), so that the agent answers at once instead of reading the skill, the profile and the text piece by piece first.
   Questions are answered also with a configuration that has no skill installed.
+- The setup check's copied text has `~` and `<Zotero data>` in place of the user's folders, and no PDF file names, mail
+  addresses or keys.
 - A saved note's page citations and figures are links that open the PDF at that page. A copied answer has its citations
   as pages (`[p.4]`) instead of sentence numbers.
 - A conversation is shown where it was left, and a message that starts from the queue leaves the reader's place alone.

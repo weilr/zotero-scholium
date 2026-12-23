@@ -296,7 +296,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
                 ftl: [], tabs: [], selected: [], opened: [], scrolled: [], modelCalls: [], modelStdin: [], modelStdinClosed: false, modelKills: 0,
                 prefPanes: [], openedPrefs: [], madeDirs: [], trashed: [], versionCalls: [], codexCalls: [], codexProcs: [], codexKills: 0, codexTurns: 0, steers: [],
                 mtimes: Object.assign({}, logTimes), clock: Date.now(), copied: [], removed: [], threads: 0, tmpPaths: [], reads: [], readerOpened: [], navigated: [], finds: [],
-                authCalls: [], pyCalls: [], checkKills: 0, shellCalls: [], shellKills: 0, uvCalls: [], scriptCalls: [], scriptKills: 0, moves: [] };
+                authCalls: [], pyCalls: [], checkKills: 0, shellCalls: [], shellKills: 0, uvCalls: [], scriptCalls: [], scriptKills: 0, moves: [], urls: [], errors: [] };
   const co = Object.assign({ versions: CODEX_VERSIONS, scripts: [], skillAt: '/data', fail: null, failMessage: '' }, codex);
   // the files there are: Claude Code, Codex's copies, and a test's own (present)
   const files = new Set((claudeExists ? [claudeAt] : []).concat(Object.keys(co.versions), present));
@@ -635,6 +635,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
       Groups: { getGroupIDFromLibraryID: id => { if (!groups[id] || !groups[id].groupID) throw Error('no group with library ' + id); return groups[id].groupID; },
                 getLibraryIDFromGroupID: gid => { const e = Object.entries(groups).find(([, g]) => g.groupID === gid); return e ? Number(e[0]) : false; } },
       PreferencePanes: { register: async o => { log.prefPanes.push(o); return 'scholium-pane-id'; } },
+      launchURL: url => log.urls.push(url), logError: e => log.errors.push(String(e)),
       Utilities: { Internal: { copyTextToClipboard: text => log.copied.push(text), openPreferences: (id, o) => log.openedPrefs.push(id) } },
       Prefs: { get: (n, g) => store.get(n),
                set: (n, v, g) => { store.set(n, v); for (const o of prefObservers.slice()) if (o.name === n) o.f(v); },

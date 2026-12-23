@@ -191,6 +191,8 @@
     checking = true;
     run.disabled = true;
     if (copy) copy.hidden = true;
+    const report = document.getElementById("scholium-check-report");   // it reports the check's lines: not before they are there
+    if (report) report.disabled = true;
     try {
       do {
         again = false;
@@ -203,6 +205,7 @@
     } finally {
       checking = false;
       run.disabled = false;
+      if (report) report.disabled = false;
       if (copy && plugin.copy) copy.hidden = !shown.length;
       if (refocus !== null) {
         const button = buttons.get(refocus);
@@ -212,16 +215,32 @@
     }
   };
   // the lines shown, with the versions, as plain text on the clipboard; the button says Copied for a moment
-  let copiedTimer = null;
+  const copiedTimers = {};
+  const copied = id => {
+    const button = document.getElementById(id);
+    if (!document.l10n || !button) return;
+    document.l10n.setAttributes(button, "scholium-check-copied");
+    clearTimeout(copiedTimers[id]);
+    copiedTimers[id] = setTimeout(() => { document.l10n.setAttributes(button, id); }, 1500);
+  };
   const copyLines = async () => {
     const plugin = Zotero.Scholium;
-    const copy = document.getElementById("scholium-check-copy");
-    if (!plugin || !plugin.copy || !copy || !shown.length) return;
+    if (!plugin || !plugin.copy || !shown.length) return;
     try { await plugin.copy(shown); } catch (e) { return; }
-    if (!document.l10n) return;
-    document.l10n.setAttributes(copy, "scholium-check-copied");
-    clearTimeout(copiedTimer);
-    copiedTimer = setTimeout(() => { document.l10n.setAttributes(copy, "scholium-check-copy"); }, 1500);
+    copied("scholium-check-copy");
+  };
+  // a problem's report: a check first when none was run, then its lines with the last failures on the clipboard and the
+  // form opened in the browser
+  const report = async () => {
+    const plugin = Zotero.Scholium, button = document.getElementById("scholium-check-report");
+    if (checking || !button) return;
+    button.disabled = true;
+    try {
+      if (!shown.length) await check();
+      await plugin.report(shown);
+      copied("scholium-check-report");
+    } catch (e) { Zotero.logError(e); }
+    finally { button.disabled = false; }
   };
   const wire = () => {
     document.getElementById("scholium-claude-browse")?.addEventListener("command", () => { browse("claudePath", "scholium-settings-claude"); });
@@ -232,6 +251,7 @@
     const plugin = typeof Zotero !== "undefined" ? Zotero.Scholium : null;
     if (plugin && plugin.setupCheck) document.getElementById("scholium-check-run")?.addEventListener("command", () => { check(); });
     if (plugin && plugin.copy) document.getElementById("scholium-check-copy")?.addEventListener("command", () => { copyLines(); });
+    if (plugin && plugin.report) document.getElementById("scholium-check-report")?.addEventListener("command", () => { report(); });
     // the boxes' grey text: the program the plugin finds by itself, or that it finds none
     for (const [id, agent] of [["scholium-claude-path", "claude"], ["scholium-codex-path", "codex"]]) {
       const input = document.getElementById(id);

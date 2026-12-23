@@ -52,3 +52,6 @@ scholium-check-copy =
     .label = Copy
 scholium-check-copied =
     .label = Copied
+scholium-check-report-desc = Copies the check, the versions and the last failures, and opens the form on GitHub to paste them into. Holds no paper text and no keys
+scholium-check-report =
+    .label = Report a problem

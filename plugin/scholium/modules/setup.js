@@ -298,14 +298,19 @@ Object.assign(ScholiumRunner, {
   },
 
   // a setup check's lines as plain text, for a bug report: Scholium's and Zotero's versions and the system, then a line
-  // per check with its mark
+  // per check with its mark; the user's folders by their names (redacted)
   async setupReport(lines) {
+    const marks = { ok: "✓", bad: "✗", unknown: "–" };
+    return [`Scholium ${this.version} · Zotero ${Zotero.version} · ${await this.osName()}`]
+      .concat((lines || []).map(l => `${marks[l.state] || marks.unknown} ${l.label}: ${this.redacted(l.text)}`)).join("\n");
+  },
+
+  // the operating system and its version
+  async osName() {
     let os = "";
     try { if (typeof Zotero.getOSVersion === "function") os = String(await Zotero.getOSVersion()).trim(); } catch (e) {}
     if (!os) { try { os = Services.appinfo.OS + " " + Services.sysinfo.getProperty("version"); } catch (e) { os = Services.appinfo.OS; } }
-    const marks = { ok: "✓", bad: "✗", unknown: "–" };
-    return [`Scholium ${this.version} · Zotero ${Zotero.version} · ${os}`]
-      .concat((lines || []).map(l => `${marks[l.state] || marks.unknown} ${l.label}: ${l.text}`)).join("\n");
+    return os;
   },
 
   // the setup check's text (setupReport) copied to the clipboard; the text

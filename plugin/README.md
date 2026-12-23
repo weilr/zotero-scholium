@@ -415,7 +415,10 @@ and PyMuPDF, with a button where the plugin can fix it; **Old records** names wh
 not be moved into `<data dir>/scholium/`, when something could not. The uv line gives uv's version and path, or the command that
 installs it on this system; with uv, a missing or old Python or PyMuPDF is no fault, since `uv run` provides them.
 Once a check has ended, **Copy** puts its lines on the clipboard as plain text, after a line with the versions of
-Scholium and Zotero and the operating system, for a bug report.
+Scholium and Zotero and the operating system. **Report a problem** runs the check when none was run, copies the same with
+the last five failures of the last 14 days (from the runs' logs: the time, the agent and the error) and opens the bug
+report's form on GitHub with the three versions filled in; the rest is pasted by hand. In both texts home folders are
+`~` and the data directory `<Zotero data>`, and PDF file names, mail addresses and keys are left out.
 
 While Zotero is in front, a notice in the corner of the window appears when a paper starts and when it
 ends, and closes by itself; while Zotero is in the background, a system notification reports the end
@@ -574,6 +577,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `runs.js` | starting runs, the pauses for usage limits, the end of a run |
 | `agents.js` | a run and its log, Claude Code, cancelling |
 | `prerun.js` | the plugin's own first steps of a run (the skill's extract), what the skill's script held back and the user confirmed |
+| `report.js` | Report a problem: the last failures, a text without the user's folders, the bug report's form |
 | `codex.js` | Codex: its app-server, threads and their archiving, the skill, MCP servers, usage limits and a run |
 | `annotations.js` | a paper's PDF attachments, the tool's annotations and notes and deleting them, the core colour, the warnings a run names |
 | `lifecycle.js` | the runner's start, hand-over and stop |

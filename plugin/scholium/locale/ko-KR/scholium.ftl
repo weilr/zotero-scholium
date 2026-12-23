@@ -52,3 +52,6 @@ scholium-check-copy =
     .label = 복사
 scholium-check-copied =
     .label = 복사됨
+scholium-check-report-desc = 점검 결과, 버전, 최근 실패 원인을 복사하고 GitHub 신고 양식을 엽니다. 붙여넣어 제출하세요. 논문 본문과 키는 포함되지 않습니다
+scholium-check-report =
+    .label = 문제 신고

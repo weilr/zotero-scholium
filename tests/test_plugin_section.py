@@ -1193,7 +1193,7 @@ def test_the_settings_page_controls_show_their_words():
     root = ET.fromstring("<root xmlns='%s' xmlns:html='%s'>%s</root>" % (ns["x"], ns["h"], src))
     controls = {"{%s}%s" % (ns["x"], t) for t in ("menuitem", "radio", "checkbox", "button")}
     labelled = [el.get("data-l10n-id") for el in root.iter() if el.tag in controls and el.get("data-l10n-id")]
-    assert len(labelled) == 10
+    assert len(labelled) == 11
     numbers = [el.get("label") for el in root.iter() if el.tag in controls and not el.get("data-l10n-id")]
     assert numbers == [str(n) for n in range(1, 7)], "the number of runs at once: its numbers"
 

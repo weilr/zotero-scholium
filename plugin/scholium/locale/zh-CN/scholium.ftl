@@ -52,3 +52,6 @@ scholium-check-copy =
     .label = 复制
 scholium-check-copied =
     .label = 已复制
+scholium-check-report-desc = 遇到问题时，复制检查结果、版本和最近的失败原因，并打开 GitHub 的反馈页，粘贴后提交。不含论文正文和密钥
+scholium-check-report =
+    .label = 报告问题

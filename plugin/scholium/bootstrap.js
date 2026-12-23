@@ -24,7 +24,7 @@
 var MODULES = ["endpoints.js", "toggle.js", "runner.js", "folders.js", "setup.js", "configs.js", "prompts.js", "menus.js",
                "section.js", "models.js", "profile.js", "markdown.js", "images.js", "compose.js", "conversations.js", "saved.js",
                "history.js", "finder.js", "entries.js", "transcript.js", "notes.js", "queue.js", "edit.js", "runs.js", "agents.js",
-               "prerun.js", "codex.js", "annotations.js", "lifecycle.js"];
+               "prerun.js", "codex.js", "annotations.js", "report.js", "lifecycle.js"];
 var modulesLoaded = false;   // a start after a disable finds them: Zotero keeps the scope, and the objects in it
 
 function loadModules(rootURI) {

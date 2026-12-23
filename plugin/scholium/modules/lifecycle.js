@@ -44,7 +44,7 @@ Object.assign(ScholiumRunner, {
     }
     // the settings page asks what the plugin finds by itself, for the grey text of the program boxes, and runs the setup check
     this.settingsApi = { found: agent => this.foundProgram(agent), setupCheck: onLine => this.setupCheck(onLine), fix: action => this.setupFix(action),
-                         copy: lines => this.copySetup(lines), configs: () => this.configList(), saveConfig: (agent, c) => this.saveConfig(agent, c),
+                         copy: lines => this.copySetup(lines), report: lines => this.reportProblem(lines), configs: () => this.configList(), saveConfig: (agent, c) => this.saveConfig(agent, c),
                          removeConfig: (agent, id) => this.removeConfig(agent, id), chooseConfig: (agent, id) => this.chooseConfig(agent, id) };
     Zotero.Scholium = this.settingsApi;
     for (const win of this.windows()) this.addToWindow(win);

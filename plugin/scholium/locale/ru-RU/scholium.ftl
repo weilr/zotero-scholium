@@ -52,3 +52,6 @@ scholium-check-copy =
     .label = Копировать
 scholium-check-copied =
     .label = Скопировано
+scholium-check-report-desc = Копирует результаты проверки, версии и последние ошибки и открывает форму на GitHub, куда их нужно вставить. Без текста статей и без ключей
+scholium-check-report =
+    .label = Сообщить о проблеме
