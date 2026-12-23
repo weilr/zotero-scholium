@@ -4205,6 +4205,8 @@ def _matches_update(a, fields, channel):
         return False
     expected = _expected(a, fields, channel)
     for field, value in fields.items():
+        if field == "sortIndex" and field not in a:   # an earlier plugin's listing does not give it
+            continue
         if field == "tags":
             if not tags.issuperset(value.get("add", [])) or tags.intersection(value.get("remove", [])):
                 return False

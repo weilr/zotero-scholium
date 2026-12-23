@@ -45,6 +45,24 @@
 
 ### Fixed
 
+- `--apply` with `cleanup` or `note_replace` writes only after it read what is on the attachment, over the same connection
+  to Zotero, and looks at each annotation again right before it deletes it: one changed meanwhile stays, and the run
+  says so. A write whose lock was taken over stops and leaves the new holder's record alone.
+- Annotations longer than 2000 characters are read whole, so that a change after them is seen. A rewrite in place is
+  recorded only when the read-back has every change: position, sort index, page label and tags as well.
+- Positions on PDF pages with a scale of their own (UserUnit) are right for highlights, notes, figures and citations.
+- An answer's citations and a question's text are used only when they were extracted from the PDF as it is now; a changed
+  PDF is extracted again.
+- The translation check reports a lost magnitude (6 billion given as 6), unless the comment names the unit on its own
+  (单位：百万).
+- Figure labels with a dot (Figure A.1, Figure 2.4) are matched whole.
+- *Delete annotations* leaves a paper alone while another PDF of it is being annotated or waits.
+- An edited question keeps the papers it was about, and undoing the edit brings them back. In an answer about several
+  papers a bare Fig. 3 stays text.
+- The messages waiting in a deleted conversation go only once its log is deleted, and an update of the plugin hands over
+  those that stay.
+- A message Codex does not take into the running turn waits in the conversation it was written in. A stopped Codex run
+  ends at once, also when a program it started still runs.
 - Claude Code's models are named with their version (Opus 5.6) also when Claude Code lists the family alone (Opus), as it
   does with an endpoint of the user's own in its settings.
 - A Codex turn that ends after its last reconnection attempt is tried once more also when Codex gives the error no kind
@@ -74,7 +92,6 @@
   (`<key>_l<library>`).
 - The smoke check of the setup check's Copy leaves alone a clipboard that holds more than plain text (SKIP), which it
   could not put back.
-
 - The records of papers moved from an earlier version's folders point to the new ones: a configuration's `out_dir`,
   `note_html` and `sentences`, the `config` of `applied.json` and `applied_keys.json`, and `paper.json`'s `out_dir`
   are rewritten when a run of the paper starts, so that a change to an older paper's annotations applies in its folder.
@@ -107,7 +124,6 @@
   watcher reads netstat ten times a second; a process table it cannot read (or that takes more than 30 seconds), an
   error in a sample, or a watcher that has not ended after the session leaves the session unverified, and the run's
   Zotero starts once the first sample is done.
-
 - The translation check reads superscript and subscript characters in a comment (T², x₁) both joined to their base and
   set apart, as it reads `<sup>`/`<sub>`: PDF text writes T² as “T 2”. 万亿 is read as a trillion (2 万亿 for 2 trillion),
   no longer as 2 万 and a stray 亿.

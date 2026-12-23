@@ -429,6 +429,15 @@ def test_an_unapplied_change_is_not_recorded_as_written(paper, monkeypatch, caps
     assert report["rewrite"]["updated"] == 0 and record(paper)["written"] == before
 
 
+def test_a_moved_annotation_is_verified_with_an_earlier_plugins_listing():
+    fields = {"position": {"pageIndex": 0, "rects": [[1, 2, 30, 40]]}, "sortIndex": "00000|000001|00002"}
+    listed = {"type": "highlight", "tags": [cli.TAG], "position": fields["position"]}
+    assert cli._matches_update(listed, fields, "plugin")   # its listing has no sortIndex
+    assert cli._matches_update(dict(listed, sortIndex="00000|000001|00002"), fields, "plugin")
+    assert not cli._matches_update(dict(listed, sortIndex="00000|000009|00009"), fields, "plugin")
+    assert not cli._matches_update(dict(listed, sortIndex=None), fields, "plugin")
+
+
 def test_plugin_verification_uses_the_sticky_icon_tolerance_and_the_requested_tag_changes():
     row = dict(TOOLS_A1, type="note", position={"pageIndex": 0, "rects": [[10.1, 8, 32, 30]]}, sortIndex="new",
                tags=[cli.TAG, "mine", "new"])
