@@ -101,6 +101,8 @@ var texts = h => {
     worked: d => `処理時間 ${d}`,
     working: "処理中",
     workingFor: d => `処理中 ${d}`,
+    workingShown: (d, n) => `処理中 ${d} · ${n} 件の注釈を表示済み`,
+    shownStay: n => `表示済みの注釈 ${n} 件は PDF に残ります`,
     workedPlain: "処理済み",
     preRun: "PDF を読み込み中…",
     profileOpen: "個人プロファイル ↗",
@@ -188,6 +190,8 @@ var texts = h => {
     extraLabel: "追加の指示：",
     continued: "利用上限がリセットされました。中断したところから続行します",
     continuedThrottle: "サービスが再びリクエストを受け付けています。中断したところから続行します",
+    continuedUnfinished: "注釈が終わっていなかったため、自動で続けます",
+    annotUnfinished: "注釈は終わっていません：エージェントが途中で終了しました",
     continuedUpdate: "プラグインが更新されました。中断したところから続行します",
     retrying: "接続に失敗しました。30 秒後にもう一度試します",
     goneStopped: agent => `${agent === "codex" ? "Codex の元のセッションはもう存在しません（例：Codex アプリで削除された）" : "Claude Code の元のセッションはもう存在しません（例：Claude Code によって整理された）"}。`

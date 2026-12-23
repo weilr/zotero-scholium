@@ -21,6 +21,8 @@
 | `summary_kind` | | `text` (default: visible margin text) or `note` (sticky notes) |
 | `preview_pages` | | pages rendered as PNG previews (default `[]`: none) |
 | `snap` | | accept phrases matching at similarity ≥ 0.95 and report them under `snapped` (default false) |
+| `parts` | | files beside the configuration (`["config-1.json", "config-2.json"]`), each an object with only `highlights`, `summaries` or `regions`: their entries are added to the configuration's own. To change an entry, edit its part. A file `config-3.json` beside `config.json` that `parts` does not name ends `--apply` |
+| `preview_of` | | set by the Scholium plugin when it shows the first parts of an annotation: the configuration whose set they belong to |
 | `comments` | true | `false`: the user wants highlights without translations; otherwise highlights without a `comment` are reported (`no_translation`) when most others have one or the notes are in another language than the paper |
 | `core_range` | | `[low, high]`: expected number of highlights in `core_color`; a count outside it is reported (`core_count`) without blocking `--apply` |
 | `banned_phrases` | | strings that must not occur in comments, margin texts or the note; each occurrence is a style warning |

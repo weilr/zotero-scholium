@@ -98,6 +98,8 @@ var texts = h => {
     worked: d => `已處理 ${d}`,
     working: "處理中",
     workingFor: d => `處理中 ${d}`,
+    workingShown: (d, n) => `處理中 ${d} · 已顯示 ${n} 則註解`,
+    shownStay: n => `已顯示的 ${n} 則註解保留在 PDF 裡`,
     workedPlain: "已處理",
     preRun: "正在讀取 PDF…",
     profileOpen: "個人設定檔 ↗",
@@ -184,6 +186,8 @@ var texts = h => {
     extraLabel: "附加要求：",
     continued: "額度已恢復，從中斷的地方繼續",
     continuedThrottle: "限流已解除，從中斷的地方繼續",
+    continuedUnfinished: "註解還沒寫完，自動繼續",
+    annotUnfinished: "註解沒有寫完：代理提前結束了",
     continuedUpdate: "外掛已更新，從中斷的地方繼續",
     retrying: "連線失敗，30 秒後自動重試一次",
     goneStopped: agent => `${agent === "codex" ? "Codex 裡原本的工作階段已經不存在了（例如在 Codex 應用程式裡刪除了）" : "Claude Code 裡原本的工作階段已經不存在了（例如已被 Claude Code 清理）"}`

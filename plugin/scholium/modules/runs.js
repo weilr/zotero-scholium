@@ -14,8 +14,9 @@ Object.assign(ScholiumRunner, {
     else this.notes.delete(`${key}/annotate`);
     if (job.conv) {
       const path = this.convPath(key, job.conv);
-      const marks = [await this.logEnd(path, "cancelled", this.text("cancelled")), { type: "scholium", subtype: "time", at: Date.now(), waited: true }];
-      await this.appendLog({ logPath: path }, [JSON.stringify(marks[1])]);
+      const marks = [await this.logEnd(path, "cancelled", this.text("cancelled"))]
+        .concat(job.shown && !job.wroteSet ? [{ type: "scholium", subtype: "shown", count: job.shown }] : [], [{ type: "scholium", subtype: "time", at: Date.now(), waited: true }]);
+      await this.appendLog({ logPath: path }, marks.slice(1).map(m => JSON.stringify(m)));
       const kept = this.lastEntries.get(path);   // the run that waited, as it was shown: with its end
       if (kept) this.addEntries(kept, marks.flatMap(m => this.entries(m)));
     }
@@ -116,6 +117,14 @@ Object.assign(ScholiumRunner, {
         this.settleRun(this.tabOf(job));   // its Retry is on its row
       }
       if (outcome && outcome.limited) this.pause(job, outcome);
+      if (outcome && outcome.unwritten) {   // an annotation that ended before it wrote: its session goes on, as after a pause
+        this.endRun(this.runOfJob(job));
+        this.queue.unshift(Object.assign({}, job, { resume: outcome.session, unfinished: { parts: !!outcome.parts }, say: "", extra: "", asked: false, annotate: false,
+                                                    question: false, fresh: false, logged: false, throttled: false, updated: false, retried: false,
+                                                    retryAt: 0, qid: null, rewind: null }));
+        this.refresh();
+        this.settleRun(this.tabOf(job));
+      }
       if (outcome && outcome.retry) {
         // the message was sent: what waits for the second try is no queued row
         this.queue.unshift(Object.assign({}, job, { retried: true, retryAt: Date.now() + this.NET_RETRY_MS, qid: null }));
@@ -333,7 +342,8 @@ Object.assign(ScholiumRunner, {
           for (const view of this.paneViews(pane)) {
             if (this.runOfView(view) !== run) continue;
             const t = view.liveTime;
-            if (t && t.node.isConnected) t.node.textContent = this.text(t.key || "workingFor", words);
+            const key = t && (t.key || "workingFor");
+            if (t && t.node.isConnected) t.node.textContent = this.text(key === "workingFor" && run.shown ? "workingShown" : key, words, run.shown);
           }
           this.paintRing(pane);
         } catch (e) {}

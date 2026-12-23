@@ -12,6 +12,13 @@
 - Under an answer, on hover: ↻ (**Answer again**) on the last one, with the agent and the model chosen now and **Undo**,
   and a button that saves the question and its answer as a note.
 - The configuration's name on the chip, under its answers and in the usage limit's line.
+- The annotations of a longer paper appear in the PDF while the agent writes the rest: it writes them in parts, and the
+  plugin shows each as soon as it is there. The line of the run says how many are shown. The agent's own `--apply` at the end checks
+  the whole set, keeps what is there and corrects it; what a chat wrote or you deleted meanwhile stays as it is. After ■
+  the ones already shown stay, and the run says so.
+- An annotation whose agent ends before it wrote anything of its own goes on by itself, once; one that is still not
+  finished then says so instead of "Annotated".
+- `parts` in a configuration: files beside it whose entries are added to its own.
 - **Report a problem** on the settings page copies the setup check, the versions and the last errors and opens the bug
   report's form on GitHub.
 - Highlights without their translation are reported (`no_translation`) and hold back the write when most others have one or
@@ -33,6 +40,7 @@
   that fails is in the run's log with its reason.
 - The setup check's copied text has `~` and `<Zotero data>` in place of the user's folders, and no PDF file names, mail
   addresses or keys.
+- `--apply` on a configuration without entries is an error instead of a success that wrote nothing.
 - When entries of a configuration cannot be located, the tool says to correct them or leave them out.
 - A saved note's page citations and figures are links that open the PDF at that page. A copied answer has its citations
   as pages (`[p.4]`) instead of sentence numbers.

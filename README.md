@@ -71,8 +71,9 @@ the Claude Code or Codex installed on your computer on the paper shown.
 
 **Annotations tab**
 
-- **Annotate** with extra instructions if you like, such as *pages 3–5 only*. A card at the end counts what is in
-  Zotero: highlights (and the core ones), margin notes, sticky notes and reading notes, with the turns and tokens.
+- **Annotate** with extra instructions if you like, such as *pages 3–5 only*. In a longer paper the first highlights appear
+  while the agent still writes the others. A card at the end counts what is in Zotero: highlights (and the core
+  ones), margin notes, sticky notes and reading notes, with the turns and tokens.
 - Words typed afterwards change the annotations in the same session, such as *shorten the translation on page 5*.
 - **Annotate again** deletes the paper's Scholium annotations and moves its Scholium reading notes to the trash, then
   annotates anew. **Delete annotations** in the ⋯ menu removes them without a new run. Your own annotations and notes

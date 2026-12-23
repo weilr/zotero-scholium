@@ -189,7 +189,7 @@ Object.assign(ScholiumRunner, {
 
   // what an annotation's agent reads before it writes, for its prompt (materialLines), so that it writes in its first
   // answers: { files: [{ path, text }] (the skill's description, the profile, paper.json and the templates), skill (its
-  // folder), text (the main text, questionText; null when it is too long) }. null without the skill's own files: the agent
+  // folder), parts (inParts), text (the main text, questionText; null when it is too long) }. null without the skill's own files: the agent
   // then reads them as the skill says
   async annotationMaterial(job) {
     const p = job.pre;
@@ -207,7 +207,9 @@ Object.assign(ScholiumRunner, {
         if (!files.length) return null;
       }
     }
-    return { files, skill, text: await this.questionText(job, true) };
+    // whether this copy of the skill's script takes an annotation in parts (parts.js): one of an earlier version does not
+    const parts = await IOUtils.readUTF8(p.script).then(s => s.includes("preview_of"), () => false);
+    return { files, skill, parts, text: await this.questionText(job, true) };
   },
 
   // an annotation's first steps, taken by the plugin before the agent starts: the paper's record, read from Zotero

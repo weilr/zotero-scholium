@@ -307,15 +307,17 @@ Object.assign(ScholiumRunner, {
     span.className = "scholium-working";
     // every redraw of the line starts the sweep at the same phase
     span.style.animationDelay = -(Date.now() % 2000) + "ms";
-    span.textContent = this.text(key, this.durationWords(this.elapsed(this.runOfView(view))));
+    const run = this.runOfView(view);
+    span.textContent = this.text(key, this.durationWords(this.elapsed(run)), run && run.shown);
     view.liveTime = { node: span, key };
     return span;
   },
 
-  // the words of a run under way: the PDF read before the agent starts (preRun), a compaction, or the agent's work
+  // the words of a run under way: the PDF read before the agent starts (preRun), a compaction, or the agent's work, with
+  // the annotations shown so far (showParts)
   liveKey(run, view) {
     const going = this.runOfView(view);
-    return going && going.preRun ? "preRun" : this.compactingNow(run) ? "compactingFor" : "workingFor";
+    return going && going.preRun ? "preRun" : this.compactingNow(run) ? "compactingFor" : going && going.shown ? "workingShown" : "workingFor";
   },
 
   // whether the agent compacts its context now, in a run under way: its last compaction line is the start of one

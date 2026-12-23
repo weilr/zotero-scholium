@@ -362,6 +362,8 @@ var ScholiumRunner = {
       worked: d => zh ? `已处理 ${d}` : `Worked for ${d}`,
       working: zh ? "正在处理" : "Working",
       workingFor: d => zh ? `正在处理 ${d}` : `Working for ${d}`,
+      workingShown: (d, n) => zh ? `正在处理 ${d} · 已显示 ${n} 条批注` : `Working for ${d} · ${n} annotations shown`,
+      shownStay: n => zh ? `已显示的 ${n} 条批注留在 PDF 里` : `the ${n} annotations already shown stay in the PDF`,
       workedPlain: zh ? "已处理" : "Worked",
       preRun: zh ? "正在读取 PDF…" : "Reading the PDF…",
       profileOpen: zh ? "个人配置 ↗" : "Personal profile ↗",
@@ -463,6 +465,8 @@ var ScholiumRunner = {
       extraLabel: zh ? "附加要求：" : "Extra instructions: ",
       continued: zh ? "额度已恢复，接着中断的地方继续" : "The usage limit has reset; continuing where the run stopped",
       continuedThrottle: zh ? "限流已解除，接着中断的地方继续" : "The service takes requests again; continuing where the run stopped",
+      continuedUnfinished: zh ? "批注还没写完，自动继续" : "The annotation was not finished: it goes on by itself",
+      annotUnfinished: zh ? "批注没有写完：智能体提前结束了" : "The annotation is not finished: the agent ended early",
       continuedUpdate: zh ? "插件已更新，接着中断的地方继续" : "The plugin was updated; continuing where the run stopped",
       retrying: zh ? "连接失败，30 秒后自动重试一次" : "The connection failed; trying once more in 30 seconds",
       goneStopped: agent => zh ? `${agent === "codex" ? "Codex 里原来的会话已经不存在了（例如在 Codex 应用里删掉了）" : "Claude Code 里原来的会话已经不存在了（例如已被 Claude Code 清理）"}，刚才的任务没法接着做；再发一条消息，会开一个新会话，带着这段对话接着聊。`

@@ -2309,6 +2309,53 @@ def _same_position(new, old, tol=0.5):
             and all(abs(x - y) <= tol for ra, rb in zip(a, b) for x, y in zip(ra, rb)))
 
 
+def recorded_keys(last):
+    return set().union(*(last.get(k) or [] for k in ("createdKeys", "updatedKeys", "keptKeys")))
+
+
+def shown_scope(listing, last, config_path):
+    """What a set shown part by part has to do with the annotations there are: the keys its earlier showings wrote (`mine`)
+    and still are there, the tool's other ones (`others`: a chat's, another configuration's), which it neither changes nor
+    deletes, and the fields of those of its own that the user deleted meanwhile (`gone`), which do not come back."""
+    going = last.get("config") == config_path and bool(last.get("preview"))
+    own = {a["key"] for a in listing.get("annotations", []) if set(a.get("tags") or []) & OWN_TAGS}
+    recorded = recorded_keys(last) if going else set()
+    prints = _written(last) if going else {}
+    gone = dict(last.get("deleted") or {}) if going else {}
+    gone.update({k: prints[k] for k in recorded - own if k in prints})
+    return {"mine": recorded & own, "others": own - recorded, "gone": gone}
+
+
+def as_theirs(listing, keys):
+    """The listing with the tool's annotations of these keys as if they were the user's: to be left alone."""
+    return dict(listing, annotations=[dict(a, tags=[t for t in a.get("tags") or [] if t not in OWN_TAGS]) if a["key"] in keys else a
+                                      for a in listing.get("annotations", [])])
+
+
+def leave_out(out, scope, view, preview):
+    """The entries without those whose annotation the user deleted while the set was being written, and for a preview also
+    without those over an annotation that is not its own, or with a note's words another one has: (entries, left out)."""
+    there = _existing_rects(view) if preview else {}
+    words = {(parse_position(a.get("position")).get("pageIndex"), _brief(a.get("comment"))) for a in view.get("annotations", [])
+             if a["key"] in scope["others"]} if preview else set()
+    keep, left = [], []
+    for a in out:
+        mark, page = a["type"] in MARK_TYPES, a["position"]["pageIndex"]
+        body = _annotation_print((a.get("text") if mark else a.get("comment")) or "")
+        why = None
+        if any(g.get("type") == a["type"] and g.get("text" if mark else "comment") == body for g in scope["gone"].values()):
+            why = "the user deleted it after it was shown: left out as they want, nothing to correct or to report"
+        elif mark and any(_covers(r, rs) for _, rs in there.get(page, []) for r in a["position"].get("rects") or []):
+            why = "over an annotation that is there"
+        elif not mark and (page, _brief(a.get("comment"))) in words:
+            why = "written there already"
+        if why:
+            left.append({"page": page_number(a), "text": ((a.get("text") if mark else a.get("comment")) or "")[:60], "reason": why})
+        else:
+            keep.append(a)
+    return keep, left
+
+
 def rewrite_plan(out, cfg, listing, last=None, note_html=None):
     """How a cleanup run rewrites the tool's annotations in place. Each new annotation is paired with at most one of the
     tool's annotations of the listing that it holds again: the same type and page, and (in this order of preference) the
@@ -4211,8 +4258,9 @@ def samples_main(argv):
 
 
 ADVISORY_STYLE = {"core_count"}   # style warnings that inform without blocking --apply
-CONFIG_KEYS = set(DEFAULTS) | {"pdf", "item_key", "attachment_key", "out_dir", "highlights", "summaries", "regions", "data_dir", "snap", "tags",
-                               "group_id", "library_id"}
+PART_KEYS = ("highlights", "summaries", "regions")   # what a file of `parts` holds
+CONFIG_KEYS = set(DEFAULTS) | {"pdf", "item_key", "attachment_key", "out_dir", *PART_KEYS, "data_dir", "snap", "tags",
+                               "group_id", "library_id", "parts", "preview_of"}
 HIGHLIGHT_KEYS = {"id", "ids", "page", "text", "occurrence", "core", "level", "color", "comment", "type", "tags"}
 SUMMARY_KEYS = {"id", "page", "anchor", "text", "place", "side", "kind", "color", "font_size", "rect", "occurrence", "tags"}
 REGION_KEYS = {"figure", "table", "page", "rect", "comment", "color", "tags"}
@@ -4380,6 +4428,42 @@ def _not_updated(plan, out, res, listed, channel="api"):
     return wrong
 
 
+def with_parts(raw, config_path):
+    """The configuration with what its `parts` hold added to its own lists, in their order: files beside it, each an object
+    of highlights, summaries and regions; and what is wrong with them."""
+    names = raw.get("parts") if isinstance(raw, dict) else None
+    if names is None:
+        return raw, []
+    if not isinstance(names, list) or not all(isinstance(n, str) and n and not re.search(r"[\\/:]", n) for n in names):
+        return raw, ["parts must be a list of names of files beside the configuration"]
+    raw, problems = dict(raw), []
+    for name in names:
+        try:
+            part = json.loads(read_text(os.path.join(os.path.dirname(os.path.abspath(config_path)), name)))
+        except (OSError, ValueError) as e:
+            problems.append(f"parts: {name}: {e}")
+            continue
+        wrong = [k for k in part if k not in PART_KEYS or not isinstance(part[k], list)] if isinstance(part, dict) else ["it"]
+        if wrong:
+            problems.append(f"parts: {name}: only lists of {', '.join(PART_KEYS)} belong in a part, not {', '.join(map(str, wrong))}")
+            continue
+        for k in part:
+            raw[k] = list(raw.get(k) or []) + part[k]
+    return raw, problems
+
+
+def unnamed_parts(raw, config_path):
+    """The files beside a configuration that are its parts by their name (config-1.json of config.json) and that it does not
+    name: a set written without them would lose their entries, those already shown included."""
+    folder, name = os.path.split(os.path.abspath(config_path))
+    stem = re.escape(os.path.splitext(name)[0])
+    named = set(raw.get("parts") or []) if isinstance(raw, dict) else set()
+    try:
+        return sorted(n for n in os.listdir(folder) if re.fullmatch(stem + r"-\d+\.json", n) and n not in named)
+    except OSError:
+        return []
+
+
 def config_problems(raw):
     """Mistakes a run would otherwise pass over in silence or end on with a traceback: unknown keys (a misspelt
     "cleanup" keeps its default), an unknown level, a colour that is not #rrggbb, a switch that is not true or false, a
@@ -4411,6 +4495,8 @@ def config_problems(raw):
     def whole(v, low=1):
         return isinstance(v, int) and not isinstance(v, bool) and v >= low
 
+    if raw.get("preview_of") is not None and not isinstance(raw["preview_of"], str):
+        problems.append("preview_of must be the path of a configuration")
     for k in ("group_id", "library_id"):
         if raw.get(k) is not None and not whole(raw[k]):
             problems.append(f"{k} must be a number from 1 (as paper.json gives it)")
@@ -4693,12 +4779,24 @@ def _main(argv, lock):
         raw = json.loads(read_text(args.config))
     except (OSError, ValueError) as e:
         sys.exit(f"config error: {e}")
-    problems = config_problems(raw)
+    raw, problems = with_parts(raw, args.config)
+    problems += config_problems(raw)
+    if args.apply and isinstance(raw, dict) and not raw.get("preview_of"):
+        problems += [f"{n} is beside the configuration but not in its parts: name it there, or delete the file when its entries are not wanted"
+                     for n in unnamed_parts(raw, args.config)]
     if problems:
         sys.exit("config error: " + "; ".join(problems))
+    # a preview is the first part of another configuration's set: what it writes is recorded as that one's
+    config_path = os.path.abspath(raw.get("preview_of") or args.config)
     cfg = dict(DEFAULTS); cfg.update({k: v for k, v in raw.items() if v is not None})   # null keeps the default
     normalize_config(cfg)
     cfg.update(paper_library(cfg))
+    record = _last_write(cfg)
+    shown = record.get("config") == config_path and bool(record.get("preview"))   # its first parts are in Zotero already
+    if args.apply and not any(cfg.get(k) for k in (*PART_KEYS, "note_html", *(() if shown else ("cleanup", "cleanup_external")))):
+        # the plugin's paper.json given in place of the agent's own: a write of nothing would read as a success
+        sys.exit(f"config error: {os.path.basename(args.config)} holds nothing to write (no {', '.join(PART_KEYS)} and no note_html): "
+                 "write a configuration of your own with them and give that one to --apply")
     if pymupdf is None and not args.list:
         sys.exit(PYMUPDF_MISSING)
 
@@ -4730,6 +4828,17 @@ def _main(argv, lock):
     def connection(name, handle):
         return name, getattr(handle, "server_id", None) if name == "api" else handle
 
+    # a preview, and the write of the whole set after previews: of the tool's annotations only those the previews wrote are
+    # kept, changed or deleted (shown_scope). A preview that got the lock after the whole set was written comes too late
+    last = _last_write(cfg)
+    preview = bool(cfg.get("preview_of"))
+    going = last.get("config") == config_path and bool(last.get("preview"))
+    if preview and last.get("config") == config_path and not going:
+        print(json.dumps({"applied": False, "apply_error": "the whole set was written meanwhile", "superseded": True}))
+        sys.exit(1)
+    scoped, scope, left_out = preview or (going and not cfg.get("cleanup")), None, []
+    if scoped:
+        cfg["cleanup"] = True
     replacing = cfg.get("cleanup") or (cfg.get("note_replace") and cfg.get("note_html"))
     obstacles, existing_info, listing, unread = {}, "not consulted (--ignore-existing)", None, None
     if not args.ignore_existing:
@@ -4743,6 +4852,9 @@ def _main(argv, lock):
                 why = err or why
         except Exception as e:
             listing, why = None, str(e)
+        if listing and scoped:
+            scope = shown_scope(listing, last, config_path)
+            listing = as_theirs(listing, scope["others"])
         if listing:
             obstacles = existing_obstacles(listing, keep_own=not cfg.get("cleanup", False))
             existing_info = {"annotations_in_zotero": len(listing["annotations"]),
@@ -4753,6 +4865,8 @@ def _main(argv, lock):
                 unread = why or "no listing available"
     pdf_before = _sha256(cfg["pdf"])
     out, missed = build(cfg, obstacles)
+    if scope:
+        out, left_out = leave_out(out, scope, listing, preview)
     if args.apply:
         lock.check()
     json.dump(out, open(os.path.join(cfg["out_dir"], "annotations.json"), "w", encoding="utf8"), ensure_ascii=False, indent=1)
@@ -4760,11 +4874,14 @@ def _main(argv, lock):
     note_html = read_text(cfg["note_html"]) if cfg.get("note_html") else None
     own_now = [a for a in (listing or {}).get("annotations", []) if set(a.get("tags") or []) & OWN_TAGS]
     # a cleanup, or a reading note replaced, rewrites in place what it holds again (rewrite_plan)
-    last = _last_write(cfg)
     rewritable = bool(listing) and (listing.get("backend") != "plugin" or listing.get("canUpdate") or args.backend == "js")
     plan = rewrite_plan(out, cfg, listing, last, note_html) if rewritable and (cfg.get("cleanup") or cfg.get("note_replace")) else None
+    others = sorted(scope["others"]) if scope else []
+    counts = rewrite_counts(plan) if plan else None
+    if plan:   # named, since a write refuses a plan that passes over one of the tool's
+        plan["keep"] += [{"key": k, "index": None} for k in others]
     js_path = None
-    if listing or not replacing:   # a manual fallback must not remove items that were never checked
+    if (listing or not replacing) and not (scoped and plan is None):   # a manual fallback must not remove items that were never checked
         js_path = os.path.join(cfg["out_dir"], "create_annotations.js")
         open(js_path, "w", encoding="utf8").write(render_js(cfg, out, plan))
     report = {"highlights": by_type.get("highlight", 0), "underlines": by_type.get("underline", 0),
@@ -4772,7 +4889,7 @@ def _main(argv, lock):
               "colors": dict(collections.Counter(a["color"] for a in out if a["type"] in ("highlight", "underline"))),
               "cleanup_removes": ((len(plan["remove"]) if plan else len(own_now)) if listing else None) if cfg.get("cleanup") else 0,
               "missed": missed, "translation_warnings": check_translations(out),
-              "style_warnings": check_style(out, cfg, listing, note_html, plan) + check_cleanup(out, cfg, listing, args.config),
+              "style_warnings": check_style(out, cfg, listing, note_html, plan) + check_cleanup(out, cfg, listing, config_path),
               "snapped": [{"page": page_number(a), "text": a["text"][:60], "similarity": a["snapped"]} for a in out if a.get("snapped")],
               "ambiguous_matches": [{"page": page_number(a), "text": (a.get("text") or a.get("comment", ""))[:60], "occurrences": a["occurrences"], "used": 1} for a in out if a.get("occurrences")],
               "layout_warnings": [{"page": page_number(a), "text": a["comment"][:60], "reason": a["layout_warning"]} for a in out if a.get("layout_warning")],
@@ -4781,7 +4898,9 @@ def _main(argv, lock):
               "as_notes": [{"page": page_number(a), "text": a["comment"][:60]} for a in out if a.get("as_note")],
               "existing_annotations": existing_info, "js": js_path}
     if plan and cfg.get("cleanup"):
-        report["rewrite"] = rewrite_counts(plan)
+        report["rewrite"] = counts
+    if left_out:
+        report["left_out"] = left_out
     previews = [os.path.join(cfg["out_dir"], f"preview_p{p}.png") for p in cfg["preview_pages"]]
     previews = [path for path in previews if os.path.exists(path)]   # pages outside the document are not rendered
     if previews:
@@ -4803,6 +4922,8 @@ def _main(argv, lock):
         if args.ignore_existing and replacing:
             option = "cleanup" if cfg.get("cleanup") else "note_replace"
             blockers.append(f"--ignore-existing cannot be combined with {option}: true; run without --ignore-existing")
+        if scoped and listing and plan is None:
+            blockers.append("the annotations shown before cannot be changed in place here")
         if unread == PLUGIN_MY_LIBRARY_ONLY:   # the plugin cannot write to this library either
             blockers.append(unread)
         elif unread:
@@ -4833,7 +4954,7 @@ def _main(argv, lock):
             written = None   # the keys the write left, for the record of applied_keys.json
             if res is not None:
                 report["result"] = res
-                created, updated, unchanged = res.get("createdKeys", []), res.get("updatedKeys", []), res.get("keptKeys", [])
+                created, updated, unchanged = res.get("createdKeys", []), res.get("updatedKeys", []), [k for k in res.get("keptKeys", []) if k not in others]
                 # the record: the keys of what the write left, with the configuration that wrote them, what its cleanup
                 # replaced (check_cleanup) and the fingerprints of what it left (user_edit), as the plan saw them until the
                 # read-back gives them. A write that wrote nothing leaves the record as it was
@@ -4841,15 +4962,15 @@ def _main(argv, lock):
                 if res.get("ok") and (created or updated or unchanged or res.get("noteKeys") or res.get("removed") or tried):
                     if name == "api" and plan and (res.get("removeError") or res.get("updateError")):
                         plan = dict(plan, remove=plan["remove"][:res["removed"]])   # only the batches that landed
-                    written = {"config": os.path.abspath(args.config), "printVersion": PRINT_VERSION,
+                    written = {"config": config_path, "printVersion": PRINT_VERSION,
                                "createdKeys": created, "updatedKeys": updated, "keptKeys": unchanged,
                                "replacedKeys": list(plan["remove"]) if plan and "updatedKeys" in res else [a["key"] for a in own_now] if cfg.get("cleanup") else [],
-                               "noteKeys": res.get("noteKeys", [])}
+                               "noteKeys": res.get("noteKeys", []), **({"preview": True, "deleted": scope["gone"]} if preview and scope else {})}
                     _plan_prints(written, last, plan, listing, name)
                     lock.record(keys_path, written)
                 elif created:   # part of a failed write: the keys it created, the rest of the record as it was
-                    same = last.get("config") == os.path.abspath(args.config)
-                    lock.record(keys_path, dict(last if same else {}, config=os.path.abspath(args.config),
+                    same = last.get("config") == config_path
+                    lock.record(keys_path, dict(last if same else {}, config=config_path, **({"preview": True} if preview else {}),
                                                 createdKeys=(last.get("createdKeys", []) if same else []) + created))
                 if created or updated or unchanged or res.get("noteKeys"):   # the report keeps counts
                     report["result"] = dict({k: v for k, v in res.items() if k not in ("createdKeys", "noteKeys", "updatedKeys", "keptKeys")},

@@ -56,7 +56,7 @@ Object.assign(ScholiumRunner, {
       out.push({ kind: "text", text: String(event.text).trim(), unfinished: true });
     }
     if (event.type === "scholium" && event.subtype === "continue") {
-      out.push({ kind: "info", text: this.text(event.reason === "update" ? "continuedUpdate" : event.reason === "throttle" ? "continuedThrottle" : "continued") });
+      out.push({ kind: "info", text: this.text(event.reason === "update" ? "continuedUpdate" : event.reason === "throttle" ? "continuedThrottle" : event.reason === "unfinished" ? "continuedUnfinished" : "continued") });
     }
     // the end of a run without a result of its own: cancelled, failed before a result, interrupted; with how long it ran
     if (event.type === "scholium" && event.subtype === "end") {
@@ -66,6 +66,7 @@ Object.assign(ScholiumRunner, {
                              Number.isFinite(event.duration_ms) && event.duration_ms >= 0 ? { duration: event.duration_ms } : {}));
     }
     if (event.type === "scholium" && event.subtype === "retry") out.push({ kind: "info", text: this.text("retrying") });
+    if (event.type === "scholium" && event.subtype === "shown" && event.count > 0) out.push({ kind: "info", text: this.text("shownStay", event.count) });
     // the numbers an annotation's card shows, as counted when it ended
     if (event.type === "scholium" && event.subtype === "counts") {
       const n = k => Number(event[k]) || 0;

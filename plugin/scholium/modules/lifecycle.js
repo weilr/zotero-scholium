@@ -68,7 +68,8 @@ Object.assign(ScholiumRunner, {
                           logged: !!j.logged, throttled: !!j.throttled, retried: !!j.retried, retryAt: j.retryAt || 0, kind: j.kind || "chat",
                           compact: !!j.compact, qid: j.qid || null, failed: !!j.failed, quote: j.quote || null, rewind: j.rewind || null,
                           turnAt: Number.isInteger(j.turnAt) ? j.turnAt : null, leftAt: this.leftOf(j.leftAt),
-                          newConv: !!j.newConv, papers: Array.isArray(j.papers) ? j.papers : null, annotationQueue: j.annotationQueue || null });
+                          newConv: !!j.newConv, papers: Array.isArray(j.papers) ? j.papers : null, annotationQueue: j.annotationQueue || null,
+                          whole: !!j.whole, partsScript: j.partsScript || null, shown: j.shown || 0, wroteSet: !!j.wroteSet, unfinished: j.unfinished || null });
     const jobs = [];
     for (const running of [].concat(runs || [])) {
       if (!running || !running.source) continue;
@@ -142,7 +143,9 @@ Object.assign(ScholiumRunner, {
                            retryAt: Number(s.retryAt) || 0, kind, compact: !!s.compact, qid, failed: !!(qid && s.failed),
                             quote: this.quoteOf(s.quote), rewind: this.pointOf(s.rewind),
                             annotationQueue: s.annotationQueue && typeof s.annotationQueue === "object" ? s.annotationQueue : null,
-                           turnAt: Number.isInteger(s.turnAt) ? s.turnAt : null, leftAt: this.leftOf(s.leftAt) },
+                           turnAt: Number.isInteger(s.turnAt) ? s.turnAt : null, leftAt: this.leftOf(s.leftAt),
+                           whole: !!s.whole, partsScript: typeof s.partsScript === "string" ? s.partsScript : null, shown: Number(s.shown) || 0, wroteSet: !!s.wroteSet,
+                           unfinished: s.unfinished && typeof s.unfinished === "object" ? { parts: !!s.unfinished.parts } : null },
                     Array.isArray(s.papers) ? { papers: s.papers.filter(r => r && typeof r.key === "string" && r.key) } : {});
       if (qid) this.qseq = Math.max(this.qseq, Number(qid) || 0);
       // a copy before the paper's conversations hands over its one conversation per agent, which became that agent's
@@ -239,6 +242,7 @@ Object.assign(ScholiumRunner, {
     this.cancel();
     for (const r of running) {
       try { if (r.current) r.current.proc.kill(); } catch (e) {}   // without waiting for Codex to end its turn
+      try { if (r.partsProc) r.partsProc.kill(); } catch (e) {}
       this.endRun(r);
     }
     this.katexLib = undefined;

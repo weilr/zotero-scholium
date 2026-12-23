@@ -134,7 +134,21 @@ the profile, the record, the samples and the main text (up to 160,000 characters
 it). It also says whether the paper is in the user's language, that is, whether each highlight needs a translation, as
 far as its letters and English's commonest words tell. When `extract` fails or does not end in 180 s, no skill or Python is
 found, or Codex uses another copy of the skill than the one that ran, the agent takes these steps itself, and the run's
-log keeps the step that failed and why (`prefailed`). For a question, the plugin checks the PDF and the full text against
+log keeps the step that failed and why (`prefailed`).
+
+A new annotation of a paper with 24,000 characters of main text or more, on a paper without annotations of the tool, is
+written in parts: the prompt asks for files `config-<conversation>-1.json`, `-2.json`, … with the highlights and margin notes
+of successive pages. As the agent writes each, the plugin applies all parts so far with a configuration of its own
+(`preview-config-<conversation>.json`, `preview_of`: the agent's), one at a time and with what cannot be placed
+left out. The agent's configuration names the files as `parts`; its `--apply` keeps, corrects or deletes what was shown.
+Both touch only what the showings wrote: annotations of a chat or of another configuration stay as they are, and one the
+user deleted meanwhile does not come back. A showing that gets its turn after the whole set was written does nothing.
+No part is shown once the agent's `--apply` began, after a failure (`prefailed`, step `parts`), or with a copy of the skill
+of before `parts`. An annotation that ends without having applied its configuration is continued once in its session, unless
+something on the computer was missing, changes wait for the user's confirmation, or it had extra instructions and no part
+was shown; when it ends so again with parts in the PDF, its card says that it is not finished.
+
+For a question, the plugin checks the PDF and the full text against
 the SHA-256 hashes in `sentences.json`. It extracts missing text for a new session and refreshes stale text for
 both new questions and follow-ups. Extraction starts with the paper shown and has a total budget of 180 seconds.
 The prompt identifies scans so the agent can answer from the record and notes. The agent runs `status` as needed.
@@ -580,6 +594,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `edit.js` | editing a question, undoing an edit |
 | `runs.js` | starting runs, the pauses for usage limits, the end of a run |
 | `agents.js` | a run and its log, Claude Code, cancelling |
+| `parts.js` | an annotation shown while it is written, part by part; one that ended early goes on |
 | `prerun.js` | the plugin's own first steps of a run (the paper's record, the skill's extract and samples) and what an annotation's prompt holds, what the skill's script held back and the user confirmed |
 | `report.js` | Report a problem: the last failures, a text without the user's folders, the bug report's form |
 | `codex.js` | Codex: its app-server, threads and their archiving, the skill, MCP servers, usage limits and a run |

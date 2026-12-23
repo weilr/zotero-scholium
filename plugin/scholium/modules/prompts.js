@@ -196,8 +196,8 @@ Object.assign(ScholiumRunner, {
     return zh ? [
       `动手前要读的都附在下面，内容完整：技能说明（SKILL.md，技能目录是 ${m.skill}）、配置和阅读笔记的模板、${job.profile ? "画像、" : ""}paper.json、`
         + `status 的输出${p.samples ? "、以往批注的样例（samples 的输出）" : ""}${t ? `、论文${t.last ? "正文" : "全文"}（<paper-text-${id}>，每句开头的数字是句子编号）` : ""}。`
-        + `不要再调用技能，不要再读这些文件，也不要再运行 status、extract${p.samples ? "、samples" : ""}（用户的附加要求需要 extract 的其他选项时除外）。`,
-      t ? "读完直接写阅读笔记和配置，能在同一次回复里写完就一起写，再运行 --apply。"
+        + `不要再调用技能，不要再读这些文件，也不要再运行 status、extract${p.samples ? "、samples" : ""}（用户的附加要求需要 extract 的其他选项时除外）。输出目录和里面的 sentences.json 都已就绪，不用先列目录或试运行脚本。`,
+      t ? job.parts ? "读完直接开始写，写的顺序和分份见下面的规则。" : "读完直接写阅读笔记和配置，能在同一次回复里写完就一起写，再运行 --apply。"
         : "论文正文太长，没有附上：",
       ...(t ? t.last ? [`论文正文到 ${txt} 的第 ${t.last} 行为止；后面的参考文献和附录（到第 ${t.lines} 行）在这个文件里，只读正文点名的必要部分和用户要求的部分。`] : []
             : this.readingLines(job)),
@@ -207,8 +207,8 @@ Object.assign(ScholiumRunner, {
       `All there is to read before you write is below, whole: the skill's description (SKILL.md; the skill's folder is ${m.skill}), the templates of the configuration and the reading note, `
         + `${job.profile ? "the profile, " : ""}paper.json, status's output${p.samples ? ", examples of earlier annotations (samples' output)" : ""}`
         + `${t ? ` and the paper's ${t.last ? "main" : "whole"} text (<paper-text-${id}>; the number that starts a sentence is its sentence number)` : ""}. `
-        + `Do not call the skill, read these files or run status${p.samples ? ", extract or samples" : " or extract"} again (unless the user's extra instructions need other extract options).`,
-      t ? "Then write the reading note and the configuration at once, both in one response where you can, and run --apply."
+        + `Do not call the skill, read these files or run status${p.samples ? ", extract or samples" : " or extract"} again (unless the user's extra instructions need other extract options). The output directory and its sentences.json are ready: no need to list folders or to try the script first.`,
+      t ? job.parts ? "Then start writing at once, in the order and the parts the rules below give." : "Then write the reading note and the configuration at once, both in one response where you can, and run --apply."
         : "The paper's text is too long to be included:",
       ...(t ? t.last ? [`The main text ends at line ${t.last} of ${txt}; the references and the appendix after it (up to line ${t.lines}) are in that file: read only the parts the main text names as essential and those the user asks for.`] : []
             : this.readingLines(job)),
@@ -292,6 +292,7 @@ Object.assign(ScholiumRunner, {
         ...this.scriptLines(job),
         ...(job.material ? [] : this.preRunLines(job)),
         ...this.writeLines(job),
+        ...this.partsLines(job),
         "不要用 --accept、--allow-warnings 或 --allow-missed：把报告里的问题改掉。",
         // What the user changed in Zotero requires the report's explicit pane action.
         "--apply 报告 user_edit 或 cleanup_other 时，在用户确认之前不要尝试 --accept：在配置里保留这些批注和笔记的现状（报告写了怎么做）；"
@@ -322,6 +323,7 @@ Object.assign(ScholiumRunner, {
       ...this.scriptLines(job),
       ...(job.material ? [] : this.preRunLines(job)),
       ...this.writeLines(job),
+      ...this.partsLines(job),
       "Do not pass --accept, --allow-warnings or --allow-missed: correct the findings instead.",
       "When --apply reports user_edit or cleanup_other, do not try --accept for them before the user confirms: keep those annotations and "
         + "notes as they are in the configuration (the report says how); where you cannot, write nothing and, in place of the closing line "
@@ -532,6 +534,7 @@ Object.assign(ScholiumRunner, {
   followUpPrompt(job) {
     const zh = this.zh();
     if (!job.say) {
+      if (job.unfinished) return this.unfinishedPrompt(job);
       if (job.updated) return zh ? "插件更新打断了上面的任务。请从中断的地方继续完成，规则不变。"
                                   : "A plugin update interrupted the task above. Continue it from where it stopped; the rules are unchanged.";
       if (job.throttled) return zh ? "服务已恢复。请从中断的地方继续完成上面的任务，规则不变。"
@@ -674,7 +677,9 @@ Object.assign(ScholiumRunner, {
   // the configuration a command of the tool writes to Zotero from, as the command names it; null for other commands
   appliedConfig(cmd) {
     if (this.commandStep(cmd) !== "applying") return null;
-    const m = /--config(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/.exec(cmd);
+    // of several commands in one line, the one that applies
+    const own = String(cmd).split(/&&|\|\||;|\n/).filter(c => /--apply\b/.test(c)).pop() || cmd;
+    const m = /--config(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/.exec(own);
     return (m && (m[1] || m[2] || m[3])) || null;
   },
 

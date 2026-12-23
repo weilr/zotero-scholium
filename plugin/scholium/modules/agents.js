@@ -207,7 +207,7 @@ Object.assign(ScholiumRunner, {
       : job.annotate ? Object.assign(prompted(this.annotateWords(job)), { annotate: true, extra: job.extra || "" })
       : job.question ? Object.assign(prompted(job.say), { question: true }, quoted)
       : job.say ? Object.assign(prompted(job.say), quoted)
-      : job.resume ? { type: "scholium", subtype: "continue", reason: job.updated ? "update" : job.throttled ? "throttle" : undefined } : null;
+      : job.resume ? { type: "scholium", subtype: "continue", reason: job.unfinished ? "unfinished" : job.updated ? "update" : job.throttled ? "throttle" : undefined } : null;
     if (mark) {
       await IOUtils.writeUTF8(logPath, JSON.stringify(mark) + "\n", { mode: "append" });
       const made = this.entries(mark);
@@ -228,6 +228,7 @@ Object.assign(ScholiumRunner, {
       : question ? await this.preRunQuestion(job, ctx) : null;
     job.paperText = question && !running.stopAsked ? await this.questionText(job) : null;
     job.material = job.annotate && !running.stopAsked ? await this.annotationMaterial(job) : null;
+    this.settleParts(job, running);
     if (!this.alive(running)) return;   // the plugin stopped meanwhile
     if (job.pre && job.pre.status && !running.stopAsked) this.advance(ctx, "reading");   // the agent reads the sentences next
     // what the user confirmed of what a run before held back (confirmedFor), once for the message, also for its second try;
@@ -236,8 +237,11 @@ Object.assign(ScholiumRunner, {
     if (await this.exists(this.heldPath(key, job.conv))) await IOUtils.remove(this.heldPath(key, job.conv), { ignoreAbsent: true }).catch(() => {});
     if (running.stopAsked || (job.pre && job.pre.cancelled)) ctx.current = { key, proc: null, cancelled: true };
     else if (job.pre && job.pre.scanned && !question) this.scannedEnd(ctx);   // a question goes on, told the PDF is a scan
-    else if (agent === "codex") await this.runCodex(program, ctx);
-    else await this.runClaude(program, ctx);
+    else {
+      try { await (agent === "codex" ? this.runCodex(program, ctx) : this.runClaude(program, ctx)); }
+      catch (e) { await this.endParts(ctx, true); throw e; }
+      await this.endParts(ctx);
+    }
     await this.appendLog(ctx, []);   // what the log could not take during the run
     await this.keepHeld(ctx);
     running.current = null;
@@ -256,11 +260,15 @@ Object.assign(ScholiumRunner, {
     const answered = !!(job.say || job.asked) && exitCode === 0 && !!result && !result.is_error && ctx.lastStep < this.STEPS.indexOf("applying");
     const summary = answered ? this.opening(text) : text.split("\n").pop();
     let ok = false, message, successNotice = null, scannedNotice = false;
+    const fine = exitCode === 0 && !!result && !result.is_error, half = fine && !current.cancelled && !this.unwritten(ctx) && this.halfDone(ctx);
+    if (half) ctx.failure = this.text("annotUnfinished");
     if (current.cancelled) {
       message = this.text("cancelled");
       this.appendEntries(running, this.entries(await this.logEnd(logPath, "cancelled", message, started)));
       if (!job.undone) this.notice(job, message, true);   // Undo of an edit stops it without a word
-    } else if (exitCode === 0 && result && !result.is_error) {
+    } else if (fine && this.unwritten(ctx)) {
+      return { exitCode, result, unwritten: true, parts: !!job.parts, session, delivered: true };
+    } else if (fine && !half) {
       ok = true;
       message = job.compact ? (ctx.compacted ? this.compactSizes(ctx.compacted).replace(/^ · /, "") : "") : summary;
       // a scanned PDF the pre-run found: its whole message, as an error
@@ -281,7 +289,7 @@ Object.assign(ScholiumRunner, {
         await this.appendLog(ctx, [JSON.stringify(counts)]);
         this.appendEntries(running, this.entries(counts));
       }
-    } else if (limit) {
+    } else if (limit && !half) {
       // a limit of the service ("not your usage limit") names no reset time, its message may name a wait
       const said = text + "\n" + ctx.stderr;
       const throttled = !limit.until && /not your usage limit|temporarily limiting|限流/i.test(said);
@@ -317,6 +325,11 @@ Object.assign(ScholiumRunner, {
         return { exitCode, result, retry: true };
       }
       this.notice(job, `${this.text("failed")} · ${message}`, true);
+    }
+    if (!ok && job.shown && !job.wroteSet) {   // the parts shown before a run that did not write the whole set ended
+      const mark = { type: "scholium", subtype: "shown", count: job.shown };
+      await this.appendLog(ctx, [JSON.stringify(mark)]);
+      this.appendEntries(running, this.entries(mark));
     }
     const time = { type: "scholium", subtype: "time", at: Date.now() };
     await this.appendLog(ctx, [JSON.stringify(time)]);
@@ -611,9 +624,12 @@ Object.assign(ScholiumRunner, {
             if (event.type === "user" && c && c.type === "tool_result") ctx.missing = this.missingAfter(ctx.commands[c.tool_use_id], c.content, ctx.missing);
             const config = event.type === "assistant" && c && c.type === "tool_use" && this.appliedConfig(String((c.input || {}).command || ""));
             if (config && c.id) ctx.applies[c.id] = config;
+            if (config) ctx.running.partsOver = true;   // the agent writes the whole set itself now
+            if (event.type === "assistant" && c && c.type === "tool_use" && c.name === "Write" && c.input) await this.partWritten(ctx, c.input.file_path, String(c.input.content || ""));
             const applied = event.type === "user" && c && c.type === "tool_result" && ctx.applies[c.tool_use_id];
             if (applied && this.wrote(c.content, !c.is_error)) {
               ctx.wrote = true;
+              job.wroteSet = job.wroteSet || this.ownConfig(applied);
               await this.noteApplied(key, applied, "claude", job.conv, ctx.cwd || Zotero.DataDirectory.dir);
             }
           }

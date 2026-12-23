@@ -437,11 +437,16 @@ Object.assign(ScholiumRunner, {
         if (msg.method === "account/rateLimits/updated" && p.rateLimits) state.limits = p.rateLimits;
         ctx.running.context = this.contextAfter(msg, ctx.running.context);
         // a write to Zotero, kept with its configuration once its command wrote, in the folder it ran in
+        if (msg.method === "item/started" && item.type === "commandExecution" && this.appliedConfig(this.shellCommand(item.command))) ctx.running.partsOver = true;
+        if (msg.method === "item/completed" && item.type === "fileChange" && item.status !== "failed") {
+          for (const c of item.changes || []) await this.partWritten(ctx, c && c.path);
+        }
         if (msg.method === "item/completed" && item.type === "commandExecution") {
           ctx.missing = this.missingAfter(this.shellCommand(item.command), item.aggregatedOutput, ctx.missing);
           const config = this.appliedConfig(this.shellCommand(item.command));
           if (config && this.wrote(item.aggregatedOutput, item.exitCode === 0 && item.status !== "failed")) {
             ctx.wrote = true;
+            job.wroteSet = job.wroteSet || this.ownConfig(config);
             await this.noteApplied(key, config, "codex", job.conv, item.cwd || cwd);
           }
         }
@@ -496,7 +501,7 @@ Object.assign(ScholiumRunner, {
         throw new Error(this.text("noSkill", "codex"));
       }
       // the pre-run's results are the agent's only when they came from the skill copy Codex uses; else it runs them itself
-      if (skill && job.pre && job.pre.script && !this.sameDir(PathUtils.parent(PathUtils.parent(job.pre.script)), PathUtils.parent(skill.path))) job.pre = job.material = null;
+      if (skill && job.pre && job.pre.script && !this.sameDir(PathUtils.parent(PathUtils.parent(job.pre.script)), PathUtils.parent(skill.path))) { job.pre = job.material = job.partsScript = null; job.parts = job.whole = false; }
       let opened = null;
       needAccount();
       if (job.resume) {
