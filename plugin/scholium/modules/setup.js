@@ -272,6 +272,19 @@ Object.assign(ScholiumRunner, {
     return best ? best.path : null;
   },
 
+  // the folder of the search program (rg) that comes with a codex executable, for Codex's PATH: codex-path (path in earlier
+  // packages) beside the executable's folder in npm's package, the executable's own folder, or the one above it (the Codex
+  // app's). null when the agent's PATH has rg, or none is there
+  async codexTools(codex) {
+    const rg = Services.appinfo.OS === "WINNT" ? "rg.exe" : "rg";
+    if (await this.onPath([rg])) return null;
+    const own = PathUtils.parent(codex), above = own && PathUtils.parent(own);
+    for (const dir of [above && PathUtils.join(above, "codex-path"), above && PathUtils.join(above, "path"), own, above]) {
+      if (dir && (await this.exists(PathUtils.join(dir, rg)))) return dir;
+    }
+    return null;
+  },
+
   // the program of an agent the plugin finds by itself, whatever the settings page names: its grey text there
   foundProgram(agent) { return agent === "codex" ? this.autoCodex() : this.autoClaude(); },
 

@@ -542,7 +542,7 @@ SCENARIOS = r"""
     }
     h.runner.stop();
   }
-  for (const openPipe of ['stdout', 'stderr']) for (const held of ['account/read', 'turn/interrupt']) {
+  for (const openPipe of ['stdout', 'stderr']) for (const held of ['skills/list', 'turn/interrupt']) {
     const h = harness({ prefs: { 'extensions.scholium.agent': 'codex' },
       codex: { openPipe, scripts: [['WAIT']], answers: { [held]: () => 'HOLD' } } });
     h.runner.start('x');
@@ -1710,7 +1710,7 @@ def test_steer_retried_in_order_after_a_log_lock(facts):
 
 
 @pytest.mark.parametrize("pipe", ["stdout", "stderr"])
-@pytest.mark.parametrize("held,turns", [("account/read", 0), ("turn/interrupt", 1)])
+@pytest.mark.parametrize("held,turns", [("skills/list", 0), ("turn/interrupt", 1)])
 def test_cancel_codex_frees_slot_even_with_an_open_pipe(facts, pipe, held, turns):
     assert facts["stopCodex_" + pipe + held] == {"busy": True, "turns": turns, "after": False, "active": 0, "runs": 0}
 

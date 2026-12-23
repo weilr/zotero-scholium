@@ -379,6 +379,7 @@ Linux the PATH of the user's login shell (`$SHELL`, else `/bin/zsh`, read once a
 not printed it after 5 s) before Zotero's, then
 `~/.local/bin` and `~/.cargo/bin` when they exist; on Windows Zotero's PATH and `%USERPROFILE%\.local\bin`. Claude
 Code and Codex are also looked for in their usual install folders (see the notes for plugin authors for Codex).
+Codex's PATH also gets the folder of the search program (`rg`) that comes with it, when no other folder has one.
 
 **Setup check** lists, a line each: Zotero's local API, Claude Code and Codex (found, signed in, the skill), uv, Python
 and PyMuPDF, with a button where the plugin can fix it; **Old records** names what of an earlier version's folders could

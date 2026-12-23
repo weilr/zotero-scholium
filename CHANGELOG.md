@@ -14,6 +14,8 @@
 
 ### Changed
 
+- A message to Codex is sent sooner: whether Codex has an account is asked without waiting for the answer, which took
+  1 to 3 seconds before every message.
 - When the paper's index names where the main text ends and references or an appendix follow, the annotation prompt
   gives those lines: a whole-paper annotation reads up to the end of the main text first, and of the appendix only
   what the main text calls essential. A main text longer than one read of Claude Code takes (25,000 tokens) is given
@@ -37,6 +39,9 @@
 
 ### Fixed
 
+- A Codex turn that ends after its last reconnection attempt is tried once more also when Codex gives the error no kind
+  (workspace routing discovery failed).
+- Codex finds the search program (rg) that comes with it.
 - Figures found by their captions: a box drawn round a caption (as AIP's journals set captions) is not taken for the
   figure, which put most figures of such a paper at its caption and the page's foot; a figure's drawings stop at the
   caption of the figure above or below it instead of taking both; a caption ends before a heading, the main text or a

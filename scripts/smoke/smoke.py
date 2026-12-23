@@ -394,7 +394,7 @@ def netstat_output(tries=5, pause=1.0):
         if i:
             time.sleep(pause)
         try:
-            r = subprocess.run("netstat -ano", capture_output=True, text=True, shell=True, timeout=60)
+            r = subprocess.run("netstat -ano", capture_output=True, text=True, errors="replace", shell=True, timeout=60)
         except (OSError, subprocess.SubprocessError):
             continue
         if r.returncode == 0 and any(l.split()[:1] == ["TCP"] for l in (r.stdout or "").splitlines()):

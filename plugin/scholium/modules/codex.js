@@ -7,6 +7,11 @@ Object.assign(ScholiumRunner, {
   // onMessage([[message, line], …]) a chunk at a time.
   async codexServer(codex, workdir, onMessage = null, more = {}) {
     const env = await this.agentEnv(true);
+    const tools = await this.codexTools(codex);
+    if (tools) {
+      const name = this.pathName(), sep = Services.appinfo.OS === "WINNT" ? ";" : ":";
+      env.environment[name] = [env.environment[name] || this.env("PATH"), tools].filter(Boolean).join(sep);
+    }
     Object.assign(env.environment, more);   // a run's (runEnv)
     const proc = await this.subprocess().call(Object.assign({
       command: codex, arguments: ["app-server"], workdir, stderr: "pipe",
@@ -395,6 +400,7 @@ Object.assign(ScholiumRunner, {
       return;
     }
     const state = { thread: null, turn: null, done: null, text: "", base: null, usage: null, calls: 0, limits: null, timer: null,
+                    lost: null,          // the kind of the connection error Codex last tried again after, until it goes on
                     used: new Set() };   // the threads the run opened, archived when it ends
     let ended;
     const over = new Promise(resolve => { ended = resolve; });
@@ -430,7 +436,8 @@ Object.assign(ScholiumRunner, {
         if (msg.method === "error" && p.willRetry) {
           const n = /(\d+)\s*\/\s*(\d+)/.exec(String((p.error && p.error.message) || ""));
           this.reconnecting(ctx, n && n[1], n && n[2]);
-        } else if (/^item\//.test(String(msg.method || ""))) this.reconnected(ctx);
+          state.lost = (p.error && p.error.codexErrorInfo) || null;
+        } else if (/^item\//.test(String(msg.method || ""))) { state.lost = null; this.reconnected(ctx); }
         // the message as it is written, until the whole message replaces it
         if (msg.method === "item/agentMessage/delta") this.growDraft(ctx.running, String(p.delta || ""), p.itemId);
         if (msg.method === "item/completed" && item.type === "agentMessage") this.dropDraft(ctx.running);
@@ -456,7 +463,11 @@ Object.assign(ScholiumRunner, {
     this.refresh();
     try {
       await this.codexHello(rpc);
-      if (await this.codexSignedOut(rpc)) throw new Error(this.codexLogin(this.text("notSignedIn", "codex")));
+      // asked now and not waited for, since it takes Codex a second or more when there is an account; that there is none it
+      // says at once, which ends the run before a thread is opened or a turn begins
+      let signedOut = false;
+      this.codexSignedOut(rpc).then(out => { signedOut = out; });
+      const needAccount = () => { if (signedOut) throw new Error(this.codexLogin(this.text("notSignedIn", "codex"))); };
       await this.archiveThreads(rpc);
       const model = this.modelPref("codex");
       const settings = { cwd, approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandbox: "workspace-write",
@@ -473,6 +484,7 @@ Object.assign(ScholiumRunner, {
       // the pre-run's results are the agent's only when they came from the skill copy Codex uses; else it runs them itself
       if (skill && job.pre && job.pre.script && !this.sameDir(PathUtils.parent(PathUtils.parent(job.pre.script)), PathUtils.parent(skill.path))) job.pre = null;
       let opened = null;
+      needAccount();
       if (job.resume) {
         // a missing thread is rebuilt with the conversation; an edited question forks through the turn before it
         // the turns stay with the server: a long conversation is not sent back whole
@@ -524,6 +536,7 @@ Object.assign(ScholiumRunner, {
         if (quiet.plugins.length) params.disabledPluginIds = quiet.plugins;
         const effort = this.effort("codex");
         if (effort) params.effort = effort;
+        needAccount();
         if (!ctx.current.cancelled) {
           const begun = await rpc.request("turn/start", params);
           state.turn = (begun && begun.turn && begun.turn.id) || null;
@@ -557,7 +570,8 @@ Object.assign(ScholiumRunner, {
     }
     const failed = turn.status !== "completed";
     const error = turn.error || {};
-    ctx.errorInfo = error.codexErrorInfo || null;
+    // a turn that ends after the last "Reconnecting" may say no more than "other": the lost connection is its cause
+    ctx.errorInfo = (error.codexErrorInfo !== "other" && error.codexErrorInfo) || state.lost || error.codexErrorInfo || null;
     if (failed && (error.codexErrorInfo === "usageLimitExceeded" || error.codexErrorInfo === "rateLimitExceeded")) {
       ctx.limit = { until: this.codexReset(state.limits) };
     }
