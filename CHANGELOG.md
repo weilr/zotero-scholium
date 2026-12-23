@@ -12,6 +12,9 @@
 - Under an answer, on hover: ↻ (**Answer again**) on the last one, with the agent and the model chosen now and **Undo**,
   and a button that saves the question and its answer as a note.
 - The configuration's name on the chip, under its answers and in the usage limit's line.
+- The plugin brings the skill along: runs need none installed in Claude Code or Codex. One that is installed still gives its
+  words, which you may have changed; its script is used unless the plugin's is of a later version, so that a skill
+  installed long ago no longer keeps new functions away.
 - Questions about a figure or table are answered from its image: those a question names (图 2, Fig. 3a, Table II) are cut from
   the PDF with their axes and captions before the agent starts and attached to the message for Codex, or opened by Claude
   Code; the others are drawn meanwhile for a later "this figure". The answer shows the figure it explains.

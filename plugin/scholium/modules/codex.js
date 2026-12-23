@@ -495,13 +495,13 @@ Object.assign(ScholiumRunner, {
       const quiet = await this.codexQuiet(rpc);
       state.listAfter = quiet.listAfter;
       if (quiet.config) settings.config = quiet.config;
-      const skill = job.resume ? null : await this.codexSkill(rpc, cwd);
-      if (!job.resume && !skill && !job.paperText) {   // a question with the paper's text needs none
+      const skill = job.resume ? null : await this.codexSkill(rpc, cwd).catch(e => { if (job.skill) return null; throw e; });
+      if (!job.resume && !skill && !job.paperText && !job.skill) {   // a question with the paper's text needs none
         ctx.noSkill = "codex";
         throw new Error(this.text("noSkill", "codex"));
       }
-      // the pre-run's results are the agent's only when they came from the skill copy Codex uses; else it runs them itself
-      if (skill && job.pre && job.pre.script && !this.sameDir(PathUtils.parent(PathUtils.parent(job.pre.script)), PathUtils.parent(skill.path))) { job.pre = job.material = job.partsScript = null; job.parts = job.whole = false; }
+      // Codex may find another copy than the one the prompt names (skillLines): that one is not attached
+      const attach = skill && (!job.skill || this.sameDir(job.skill.dir, PathUtils.parent(skill.path)));
       let opened = null;
       needAccount();
       if (job.resume) {
@@ -549,7 +549,7 @@ Object.assign(ScholiumRunner, {
         }
       } else {
         const input = [{ type: "text", text: this.prompt(job, job.own, asText), text_elements: [] }];
-        if (skill && !job.paperText && !job.material) input.push({ type: "skill", name: skill.name, path: skill.path });
+        if (attach && !job.paperText && !job.material) input.push({ type: "skill", name: skill.name, path: skill.path });
         for (const f of (job.figures && job.figures.ready) || []) input.push({ type: "localImage", path: f.path });
         if (job.areaThere) input.push({ type: "localImage", path: job.quote.image });
         const params = { threadId: thread, input, sandboxPolicy: { type: "workspaceWrite", writableRoots: roots, networkAccess: true,

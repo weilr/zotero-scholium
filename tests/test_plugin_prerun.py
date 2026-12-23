@@ -155,7 +155,7 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
     facts.standalone = { calls: calls(h), agent: h.log.calls.length, prompt: h.log.stdin[0] || null };
     h.runner.stop();
   }
-  // Codex: the pre-run's lines go into the prompt only when Codex uses the skill copy the pre-run ran
+  // Codex: the prompt names the script the pre-run ran when Codex finds another copy of the skill
   for (const [name, dir] of [['codexOther', '/home/u/.agents/skills/zotero-scholium'], ['codexSame', '/home/u/.codex/skills/zotero-scholium']]) {
     const h = harness({ env: { PATH: '/w/bin' }, present: ['/w/bin/uv.exe', dir + '/SKILL.md', dir + '/scripts/scholium.py'],
                         prefs: { 'extensions.scholium.agent': 'codex' }, codex: { skillAt: 'workdir' },
@@ -163,7 +163,7 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
     h.runner.start('x');
     await annotate(h); await settle(800);
     const start = h.log.codexProcs.flatMap(pr => pr.sent).find(m => m.method === 'turn/start');
-    facts[name] = { script: (calls(h)[0] || {}).args, skill: start && start.params.input.find(i => i.type === 'skill').path,
+    facts[name] = { script: (calls(h)[0] || {}).args, skill: start && (start.params.input.find(i => i.type === 'skill') || {}).path || null,
                     prompt: start ? start.params.input[0].text : null };
     h.runner.stop();
   }
@@ -395,11 +395,12 @@ def test_a_pdf_without_a_parent_has_a_record_without_an_item(facts):
     assert s["agent"] == 1 and "插件已经运行了 status" in s["prompt"]
 
 
-def test_codex_gets_the_pre_runs_lines_only_from_the_skill_copy_it_uses(facts):
+def test_codex_is_told_which_copys_script_ran_when_it_finds_another(facts):
     other, same = facts["codexOther"], facts["codexSame"]
     assert other["script"][1] == "/home/u/.agents/skills/zotero-scholium/scripts/scholium.py"
-    assert other["skill"] == "/home/u/.codex/skills/zotero-scholium/SKILL.md"
-    assert "插件已经运行了 status" not in other["prompt"], "another copy ran: the agent runs them itself"
+    assert other["skill"] is None, "not a second description beside the one named"
+    assert "插件已经运行了 status" in other["prompt"] and "scholium.py 是 /home/u/.agents/skills/zotero-scholium/scripts/scholium.py：" in other["prompt"]
+    assert "scholium.py 是 /home/u/.codex/skills/zotero-scholium/scripts/scholium.py：" in same["prompt"] and same["skill"] == "/home/u/.codex/skills/zotero-scholium/SKILL.md"
     assert same["script"][1] == "/home/u/.codex/skills/zotero-scholium/scripts/scholium.py"
     assert "插件已经运行了 status" in same["prompt"]
 

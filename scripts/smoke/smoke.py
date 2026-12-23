@@ -633,8 +633,8 @@ def run_session(a, name, checks, runner_checks=()):
     except (OSError, ValueError):
         pass
     results = {f["check"]: f for f in facts if f.get("what") == "result"}
-    if "skill" in results and carried:   # the files installed are the package's, byte for byte
-        installed = os.path.join(dirs["claude-config"], "skills", "zotero-scholium")
+    if "skill" in results and carried:   # the plugin's own copy has the package's files, byte for byte
+        installed = os.path.join(dirs["profile"], "scholium", "skill", "zotero-scholium")
         got = sha256s(skill_entries(installed)) if os.path.isdir(installed) else {}
         same = got == sha256s(skill)
         results["skill"]["info"]["identical"] = same

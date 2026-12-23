@@ -129,6 +129,7 @@ var ScholiumRunner = {
   maxRunsObserver: null,    // of the settings' runs at once
   paneID: null,
   citations: new Map(),     // attachment key -> the last 20 papers' verified sentence and figure indexes
+  ownSkillReady: null,      // the promise of the plugin's own copy of the skill, looked at once a session (ownSkill)
   figuresDrawn: new Map(),  // a paper's key -> { hash (its PDF's), proc } of the images drawn of its figures this session (drawFigures)
   codexPlugins: new Map(),  // a configuration's folder -> the ids of the Codex plugins switched on, as listed last this session (codexQuiet)
   codexMcp: new Map(),      // a configuration's folder -> the names of its MCP servers to switch off in a Codex thread (codexServerNames)
@@ -305,6 +306,12 @@ var ScholiumRunner = {
       checkCodexFailed: msg => zh ? `出错：${msg}` : `Failed: ${msg}`,
       checkNoAnswer: s => zh ? `${s} 秒内没有回答` : `no answer in ${s} s`,
       checkSkillAt: dir => zh ? `已找到：${dir}` : `Found: ${dir}`,
+      checkSkillOwn: agent => zh ? `没有装在 ${this.agentName(agent)} 里，不影响使用：Scholium 自带一份。只有要在 Zotero 之外使用时才需要安装。`
+                                 : `Not installed in ${this.agentName(agent)}, which is fine: Scholium brings its own. Install it only to use it outside Zotero.`,
+      checkSkillOlder: (dir, version, own) => zh ? `已找到：${dir}（版本 ${version}）。Scholium 使用自带的 ${own} 版脚本。`
+                                                 : `Found: ${dir} (version ${version}). Scholium uses the script of its own version ${own}.`,
+      checkSkillUnused: agent => zh ? `${this.agentName(agent)} 里的技能用不了（不完整、已停用或列不出来），不影响使用：Scholium 使用自带的一份。`
+                                    : `The skill in ${this.agentName(agent)} cannot be used (incomplete, switched off or not listed), which is fine: Scholium uses its own.`,
       checkSkillIncomplete: (dir, missing, target) => zh ? `技能文件不完整：${dir}；缺少或不可用 ${missing}。修复将向 ${target} 补充缺少的文件，保留已有文件。`
         : `Skill files are incomplete at ${dir}; missing or unusable: ${missing}. Repair adds missing files to ${target} and keeps existing files.`,
       skillIncomplete: zh ? "技能文件仍不完整，请在环境检查中查看缺失或不可用的文件。" : "Skill files are still incomplete. Check the missing or unusable files in the setup check.",

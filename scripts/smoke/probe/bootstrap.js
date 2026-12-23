@@ -541,6 +541,16 @@ const CHECKS = {
   async skill() {
     const box = await selectItem(items.S);
     await showTab(box, "annot");
+    if (CFG.skillCarried) {   // the plugin's own copy is enough: the run goes through though the agent lists no skill
+      await annotateHere(box, "noskill");
+      await delay(1500);
+      const root = PathUtils.join(Zotero.Profile.dir, "scholium", "skill", "zotero-scholium");
+      const own = await listFiles(root), agents = (await listFiles(CFG.claudeConfig)).filter(f => f.startsWith("skills/zotero-scholium/"));
+      await shot("skill-own", box);
+      result("skill", !q(box, ".scholium-card.failed") && own.length === CFG.skillFileCount && agents.length === 0,
+             { failed: txt(q(box, ".scholium-card.failed")), own, installed: agents, calls: await fakeCalls() });
+      return;
+    }
     await annotateHere(box, "noskill");
     const card = q(box, ".scholium-card.failed");
     const button = card && [...card.querySelectorAll("button")].find(b => txt(b) === E().installSkill);
@@ -559,8 +569,7 @@ const CHECKS = {
     const files = (await listFiles(CFG.claudeConfig)).filter(f => f.startsWith("skills/zotero-scholium/"));
     await shot("skill-after", box);
     const info = Object.assign(before, { secondRun: !!again, newCalls: calls, hints, installed: files });
-    if (CFG.skillCarried) result("skill", !!again && calls.some(c => /annotate-ok/.test(c)) && files.length === CFG.skillFileCount, info);
-    else result("skill", !again && files.length === 0 && hints.includes(E().skillNotCarried), info);
+    result("skill", !again && files.length === 0 && hints.includes(E().skillNotCarried), info);
   },
 
   async setup() {

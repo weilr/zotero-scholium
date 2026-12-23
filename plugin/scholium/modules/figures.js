@@ -67,7 +67,7 @@ Object.assign(ScholiumRunner, {
       const index = await this.loadCitations(key, null, job.path);
       const list = (index && index.listed) || [];
       if (!list.length || !job.scriptRun || !job.scriptRun.command) return null;
-      const script = await this.questionScript(job);
+      const script = job.skill ? job.skill.script : await this.questionScript(job);
       if (!script || !(await IOUtils.readUTF8(script).then(s => s.includes("def figures_main"), () => false))) return null;
       const words = [job.quote && job.quote.text, job.say].filter(Boolean).join("\n");
       const several = (job.paperFiles || []).length > 0;

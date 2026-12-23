@@ -194,7 +194,7 @@ Object.assign(ScholiumRunner, {
   async annotationMaterial(job) {
     const p = job.pre;
     if (!p || !p.status || !p.script || job.resume) return null;
-    const skill = PathUtils.parent(PathUtils.parent(p.script)), at = (...parts) => PathUtils.join(skill, ...parts);
+    const skill = job.skill ? job.skill.dir : PathUtils.parent(PathUtils.parent(p.script)), at = (...parts) => PathUtils.join(skill, ...parts);
     const paths = [at("SKILL.md"), at("examples", "config.template.json"), at("examples", "reading_note.template.html"),
                    this.zh() ? at("references", "style-zh.md") : null, this.paperPath(this.keyOf(job.att)), job.profile];
     const files = [];
@@ -214,12 +214,12 @@ Object.assign(ScholiumRunner, {
 
   // an annotation's first steps, taken by the plugin before the agent starts: the paper's record, read from Zotero
   // (paperRecord); `extract` within PRE_EXTRACT_MS and, when there is a profile, which may ask to follow earlier
-  // annotations, `samples` within PRE_SAMPLES_MS, by the skill's script the agent runs (skillScript, preRunner).
+  // annotations, `samples` within PRE_SAMPLES_MS, by the script the agent runs (skillFor, preRunner).
   // { status (the record as JSON), samples (JSON), lines (of sentences.txt), main, parts, script }; { scanned } for a PDF
   // without a text layer; { cancelled } after ■; null when extract failed, and the agent runs it itself. The live line says
   // the PDF is read
   async preRun(job, ctx) {
-    const script = job.scriptRun && job.scriptRun.command ? await this.skillScript(job.agent, job.home) : null;
+    const script = job.scriptRun && job.scriptRun.command && job.skill ? job.skill.script : null;
     if (!script) {
       await this.preFailed(ctx, job.scriptRun && job.scriptRun.command ? "skill" : "python", null);
       return null;
@@ -274,7 +274,7 @@ Object.assign(ScholiumRunner, {
       (f || job).staleText = exists;
       papers.push(f);
     }
-    const script = papers.length && job.scriptRun && job.scriptRun.command ? await this.questionScript(job) : null;
+    const script = papers.length && job.scriptRun && job.scriptRun.command ? (job.skill ? job.skill.script : await this.questionScript(job)) : null;
     if (!script || !this.alive(running)) return null;
     const run = this.preRunner(job, ctx, script, await this.agentEnv(job.agent === "codex", job.home));
     const until = Date.now() + this.PRE_EXTRACT_MS;

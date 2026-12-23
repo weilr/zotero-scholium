@@ -106,6 +106,7 @@ Object.assign(ScholiumRunner, {
     }
     job.scriptRun = await this.scriptProgram();   // the prompt says how the script runs here
     job.script = job.scriptRun.name;
+    job.skill = await this.skillFor(agent, job.home);
     await IOUtils.makeDirectory(this.outDir(key), { createAncestors: true, ignoreExisting: true });
     if (!this.alive(running) || running.stopAsked) return this.halted(job, running);   // the plugin stopped, or ■, while the folder was prepared
     await this.writePaper(job.att, job.path, job.parentKey);
@@ -637,9 +638,9 @@ Object.assign(ScholiumRunner, {
             }
           }
           // the skills Claude Code loaded: without this one the run would only look for it. A question with the paper's text
-          // needs none, nor does a message of a chat whose session goes on
+          // needs none, nor does a message of a chat whose session goes on; nor any run the plugin gives its own to (skillFor)
           const bare = (job.kind || "chat") === "chat" && !ctx.running.annotation && !!(job.paperText || job.resume);
-          if (event.type === "system" && event.subtype === "init" && Array.isArray(event.skills) && !bare
+          if (event.type === "system" && event.subtype === "init" && Array.isArray(event.skills) && !bare && !job.skill
               && !event.skills.some(name => /(?:^|:)zotero-scholium$/.test(String(name)))) {
             ctx.failure = this.text("noSkill", "claude");
             ctx.noSkill = "claude";

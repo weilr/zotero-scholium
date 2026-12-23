@@ -264,6 +264,7 @@ ON_PATH = "Scholium 找到的 Python，智能体的终端可能用另一个"
 API_ON = "已打开，Scholium 通过它读取论文。"
 API_OFF = "已关闭，Scholium 读不到论文：点“打开”，或在 设置 → 高级 里勾选“允许此计算机上的其他应用程序与 Zotero 通讯”。"
 SKILL_MISSING = "未找到：点“安装”，或在终端运行 npx skills add weilr/zotero-scholium -g -y。"
+SKILL_OWN = "没有装在 Claude Code 里，不影响使用：Scholium 自带一份。只有要在 Zotero 之外使用时才需要安装。"
 INSTALL = {"label": "安装", "kind": "skill"}
 USER_SKILL = ["claudeSkill", "ok", "Claude Code 的技能", "已找到：/home/u/.claude/skills/zotero-scholium"]
 UV_WINDOWS = 'powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"'
@@ -435,7 +436,7 @@ def test_the_settings_page_shows_the_lines_as_they_come(facts):
     assert p["running"]["rows"] == [
         ["✗", "本地 API", API_OFF, "[打开]"],
         ["✓", "Claude Code", "已登录。"],
-        ["✗", "Claude Code 的技能", SKILL_MISSING, "[安装]"],
+        ["✓", "Claude Code 的技能", SKILL_OWN, "[安装]"],
         ["✓", "Codex", "已登录。"],
         ["✓", "Codex 的技能", "已找到：/data/.agents/skills/zotero-scholium"],
         ["–", "uv", NO_UV],

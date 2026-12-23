@@ -115,10 +115,10 @@ Object.assign(ScholiumRunner, {
   // the prompt's line on how the skill's script runs here (scriptProgram), once the run has looked it up
   scriptLines(job) {
     const s = job.script;
-    if (!s) return [];
+    if (!s) return this.skillLines(job);
     const zh = this.zh();
-    if (s === "uv run") return [zh ? "这台电脑装了 uv：用 uv run 运行 scholium.py。" : "uv is installed here: run scholium.py with uv run."];
-    return [zh ? `这台电脑没有装 uv：用 ${s} 运行 scholium.py。` : `uv is not installed here: run scholium.py with ${s}.`];
+    if (s === "uv run") return [zh ? "这台电脑装了 uv：用 uv run 运行 scholium.py。" : "uv is installed here: run scholium.py with uv run."].concat(this.skillLines(job));
+    return [zh ? `这台电脑没有装 uv：用 ${s} 运行 scholium.py。` : `uv is not installed here: run scholium.py with ${s}.`].concat(this.skillLines(job));
   },
 
   // Codex writes a file it makes with apply_patch: text built in a shell command or a script fails on its quoting, and
@@ -143,7 +143,7 @@ Object.assign(ScholiumRunner, {
   preRunLines(job) {
     const p = job.pre;
     if (!p || !p.status) return [];
-    const skill = p.script ? PathUtils.parent(PathUtils.parent(p.script)) : null;
+    const skill = job.skill ? job.skill.dir : p.script ? PathUtils.parent(PathUtils.parent(p.script)) : null;
     const at = (...parts) => PathUtils.join(skill, ...parts), paper = this.paperPath(this.keyOf(job.att));
     return this.zh() ? ["插件已经运行了 status（第 1 步）和 extract（第 2 步），不要再运行它们（用户的附加要求需要 extract 的其他选项时除外）：", `- status 的输出：${p.status}`]
                          .concat(this.readingLines(job))
@@ -570,6 +570,7 @@ Object.assign(ScholiumRunner, {
         "下面是用户在 Zotero 里针对这篇论文发来的后续消息。仍是无人值守：不要向用户提问，不要启动子代理。"
           + "只是提问就直接回答；用户明确要求写批注或笔记时，才按技能的流程写入 Zotero。",
         ...this.languageLines(),
+        ...this.skillLines(job),
         ...changed,
         ...this.writeLines(job),
         ...this.questionPreLines(job),
@@ -583,6 +584,7 @@ Object.assign(ScholiumRunner, {
         "Below is a follow-up message about this paper, sent from Zotero. It is still unattended: do not ask the user anything and do not start sub-agents. "
           + "Answer a question directly; write annotations or a note only when the user asks for them, and then write to Zotero as the skill describes.",
         ...this.languageLines(),
+        ...this.skillLines(job),
         ...changed,
         ...this.writeLines(job),
         ...this.questionPreLines(job),
@@ -607,6 +609,7 @@ Object.assign(ScholiumRunner, {
         + `（页码、开头几个字、用户改了什么），并告诉用户点击消息框上方的“${this.text("heldConfirm")}”可同意整组修改，或点击“${this.text("heldKeep")}”保留原样。`
         + "普通回复不会授权；只同意部分时先按新要求缩小配置并重新报告，等待新按钮确认。只有 SCHOLIUM_CONFIRMED 中列出的那些批注和笔记"
         + "才可使用 --accept user_edit 或 --accept cleanup_other；其他仍须保留。不要向用户提参数、脚本、命令行、权限或“自动模式”。",
+      ...this.skillLines(job),
       ...changed,
       ...this.writeLines(job),
       ...this.papersLines(job),
@@ -631,6 +634,7 @@ Object.assign(ScholiumRunner, {
         + "Ordinary replies grant no permission. For a partial request, narrow the configuration and report again, then wait for the new button confirmation. "
         + "Only the annotations and notes listed in SCHOLIUM_CONFIRMED allow --accept user_edit or --accept cleanup_other; preserve all others. "
         + "Never mention flags, scripts, shells, permissions or “auto mode” to the user.",
+      ...this.skillLines(job),
       ...changed,
       ...this.writeLines(job),
       ...this.papersLines(job),

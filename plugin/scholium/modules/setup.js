@@ -140,13 +140,22 @@ Object.assign(ScholiumRunner, {
   },
 
   async checkSkill(say, agent, dir) {
-    if (!dir) return say(agent + "Skill", "bad", this.text("checkSkillMissing"), { kind: "skill", agent });
+    const own = await this.ownSkill();
+    if (!dir) {
+      return own ? say(agent + "Skill", "ok", this.text("checkSkillOwn", agent), { kind: "skill", agent })
+                 : say(agent + "Skill", "bad", this.text("checkSkillMissing"), { kind: "skill", agent });
+    }
     const missing = await this.missingSkillFiles(dir);
-    if (!missing.length) return say(agent + "Skill", "ok", this.text("checkSkillAt", dir));
-    const own = this.skillsDir(agent);
-    if (!own) return say(agent + "Skill", "bad", this.text("skillNoHome"));
+    if (!missing.length) {
+      const version = await this.scriptVersion(PathUtils.join(dir, "scripts", "scholium.py"));
+      const mine = own ? await this.scriptVersion(PathUtils.join(own, "scripts", "scholium.py")) : "";
+      return say(agent + "Skill", "ok", version && this.higher(mine, version) ? this.text("checkSkillOlder", dir, version, mine) : this.text("checkSkillAt", dir));
+    }
+    if (own) return say(agent + "Skill", "ok", this.text("checkSkillUnused", agent));
+    const folder = this.skillsDir(agent);
+    if (!folder) return say(agent + "Skill", "bad", this.text("skillNoHome"));
     say(agent + "Skill", "bad", this.text("checkSkillIncomplete", dir, missing.join(", "),
-        PathUtils.join(own, "zotero-scholium")), { kind: "skill", agent, repair: true });
+        PathUtils.join(folder, "zotero-scholium")), { kind: "skill", agent, repair: true });
   },
 
   // Install or repair only the user's skills folder, never a project or package cache. Add missing packaged files
@@ -468,8 +477,15 @@ Object.assign(ScholiumRunner, {
       if (why) say("codex", "unknown", this.text("checkSignInUnknown", why));
       else if (this.codexNoAccount(account)) say("codex", "bad", this.loginText("codex", this.text("checkSignedOut", "codex")));
       else say("codex", "ok", this.text("checkSignedIn"));
-      const skill = await this.within(this.codexSkill(rpc, cwd), this.CHECK_MS, late);
-      await this.checkSkill(say, "codex", skill ? PathUtils.parent(skill.path) : null);
+      let skill = null, unused = false;
+      try { skill = await this.within(this.codexSkill(rpc, cwd), this.CHECK_MS, late); }
+      catch (e) {   // switched off, or not to be listed: runs have the plugin's own
+        if (first(e) === late || !(await this.ownSkill())) throw e;
+        this.log("setup check, Codex's skill: " + e);
+        unused = true;
+      }
+      if (unused) say("codexSkill", "ok", this.text("checkSkillUnused", "codex"));
+      else await this.checkSkill(say, "codex", skill ? PathUtils.parent(skill.path) : null);
     } catch (e) {
       this.log("setup check of Codex: " + e);
       // a server that ended: the first line it wrote to stderr (a config.toml error, say), else the error's first line
@@ -606,7 +622,8 @@ Object.assign(ScholiumRunner, {
   },
 
   // the skill's script the agent runs: in the skill folder Claude Code finds (claudeSkillDir), or for Codex in its skills
-  // folder, ~/.agents/skills or the data directory's .agents/skills; null when none holds SKILL.md and scripts/scholium.py
+  // folder, ~/.agents/skills or the data directory's .agents/skills, a complete one before one that lacks files; null when
+  // none holds SKILL.md and scripts/scholium.py
   async skillScript(agent, config = this.configDir(agent)) {
     let dirs = [];
     if (agent === "codex") {
@@ -617,9 +634,8 @@ Object.assign(ScholiumRunner, {
       const dir = await this.claudeSkillDir(config);
       if (dir) dirs = [dir];
     }
-    for (const dir of dirs) {
-      const script = PathUtils.join(dir, "scripts", "scholium.py");
-      if (!(await this.missingSkillFiles(dir, ["SKILL.md", "scripts/scholium.py"])).length) return script;
+    for (const files of [this.SKILL_FILES, ["SKILL.md", "scripts/scholium.py"]]) {
+      for (const dir of dirs) if (!(await this.missingSkillFiles(dir, files)).length) return PathUtils.join(dir, "scripts", "scholium.py");
     }
     return null;
   },

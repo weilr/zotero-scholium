@@ -21,7 +21,7 @@
 // the plugin's objects, in modules/ beside this file: ScholiumEndpoints (endpoints.js), ScholiumToggle (toggle.js) and
 // ScholiumRunner (runner.js, and the methods the modules after it add). startup() loads them into this scope once, in
 // this order, past the script cache as Zotero loads this file: an update in place keeps the files' addresses
-var MODULES = ["endpoints.js", "toggle.js", "runner.js", "folders.js", "setup.js", "configs.js", "prompts.js", "menus.js",
+var MODULES = ["endpoints.js", "toggle.js", "runner.js", "folders.js", "setup.js", "skill.js", "configs.js", "prompts.js", "menus.js",
                "section.js", "models.js", "profile.js", "markdown.js", "images.js", "compose.js", "conversations.js", "saved.js",
                "history.js", "finder.js", "entries.js", "transcript.js", "notes.js", "queue.js", "edit.js", "runs.js", "agents.js",
                "prerun.js", "figures.js", "parts.js", "codex.js", "annotations.js", "report.js", "lifecycle.js"];

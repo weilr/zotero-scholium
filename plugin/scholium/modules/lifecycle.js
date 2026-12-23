@@ -253,6 +253,7 @@ Object.assign(ScholiumRunner, {
     this.citations.clear();
     for (const d of this.figuresDrawn.values()) { try { if (d.proc) d.proc.kill(); } catch (e) {} }
     this.figuresDrawn.clear();
+    this.ownSkillReady = null;
     try { if (this.codexRefresh) this.codexRefresh.close(); } catch (e) {}
     this.unsent.clear();
     for (const win of this.windows()) this.removeFromWindow(win);

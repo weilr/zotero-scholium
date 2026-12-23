@@ -628,7 +628,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
   const context = vm.createContext({
     setTimeout: laterTimeout, clearTimeout: clearLater,
     Zotero: {
-      debug() {}, locale, DataDirectory: { dir: '/data' },
+      debug() {}, locale, DataDirectory: { dir: '/data' }, Profile: { dir: '/profile' },
       CreatorTypes: { getName: id => ({ 1: 'author', 2: 'editor' })[id] },
       Libraries: { userLibraryID: 1,
                    get: id => (id === 1 ? { libraryID: 1, libraryType: 'user', editable: true, filesEditable: true }
@@ -764,6 +764,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
         if (holds(p)) return { type: 'directory', lastModified: 0, size: 0 };
         throw Error('NotFoundError');
       },
+      read: async p => { if (!(p in log.writes)) throw Error('NotFoundError'); const w = log.writes[p]; return typeof w === 'string' ? new TextEncoder().encode(w) : w; },
       copy: async (from, to) => { if (!(from in log.writes)) throw Error('NotFoundError'); log.writes[to] = log.writes[from]; },
       readUTF8: async p => {
         if (readFails && p === PROFILE_PATH) throw Error('NotReadableError');

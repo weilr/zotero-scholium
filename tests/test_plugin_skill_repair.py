@@ -13,6 +13,7 @@ SCENARIOS = r"""
                     'references/style-zh.md', 'references/zotero-annotations.md'];
   const fill = (h, dir, omit = []) => { for (const rel of required) if (!omit.includes(rel)) h.log.writes[dir + '/' + rel] = 'custom ' + rel; };
   const carried = (h, during = () => {}) => {
+    h.runner.ownSkill = async () => null;   // the repair is for where the plugin's own copy cannot be used
     h.zotero.HTTP = { request: async (method, url) => {
       const rel = url.split('/zotero-scholium/')[1];
       (h.log.fetched || (h.log.fetched = [])).push(rel);
@@ -47,11 +48,13 @@ SCENARIOS = r"""
     h.log.writes[USER + '/custom.txt'] = 'my extra';
     carried(h);
     const result = await h.runner.installSkill('claude');
-    facts.repair = { result, files: h.log.writes, fetched: h.log.fetched, line: await skillLine(h) };
+    const fetched = h.log.fetched.slice();   // the setup check looks at the plugin's own copy as well
+    facts.repair = { result, files: h.log.writes, fetched, line: await skillLine(h) };
   }
   {
     const h = fresh(); fill(h, USER); carried(h);
-    facts.complete = { line: await skillLine(h), result: await h.runner.installSkill('claude'), fetched: h.log.fetched || [] };
+    const result = await h.runner.installSkill('claude'), fetched = (h.log.fetched || []).slice();
+    facts.complete = { line: await skillLine(h), result, fetched };
   }
   {
     const h = fresh(); h.log.writes[USER + '/scripts/scholium.py'] = 'my existing script'; carried(h);

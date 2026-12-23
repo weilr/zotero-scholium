@@ -45,13 +45,14 @@ annotation tab says so and has no **Annotate** and no message box; questions in 
 names the library (`library_id`, `group_id`), and the paper's runs and files are kept under `<key>_g<group id>`, since
 a key is unique only in its library.
 
-Requirements: Claude Code or Codex installed and signed in, and the zotero-scholium skill installed for
-it (`~/.claude/skills/zotero-scholium` for Claude Code; for Codex, `~/.codex/skills/`,
-`~/.agents/skills/`, or `<data dir>/.agents/skills/`); a run whose agent does not find the skill ends at
-its start (with Codex, the start of a new thread) and says where to put it, except a question that has the paper's text,
-which needs none (the copy of another agent or configuration reads the paper for it) (when Codex cannot list its
-skills, lists them with errors or has the skill switched off, the run ends with what Codex said). The
-plugin starts the installed executable unchanged and does not read its credentials; the usage counts
+Requirements: Claude Code or Codex installed and signed in. The zotero-scholium skill need not be installed for it: the
+plugin carries one and keeps it in `<Zotero profile>/scholium/skill/zotero-scholium/`, outside the folder the agents write to, looked at once a session and written
+again where it differs from the package. A complete skill that is installed (`~/.claude/skills/zotero-scholium` for Claude
+Code; for Codex, `~/.codex/skills/`, `~/.agents/skills/`, or `<data dir>/.agents/skills/`) gives its words, templates and
+references, which may be the user's; its script runs too, unless the plugin's is of a later version. Every
+message names the description and the script to use. Only a package
+without the skill needs one installed: a run whose agent does not find it then ends at its start and says where to put it.
+The plugin starts the installed executable unchanged and does not read its credentials; the usage counts
 toward the signed-in account.
 
 Everything the plugin keeps is in `<data dir>/scholium/`: the profile (`profile.md`), each paper's folder
@@ -128,13 +129,12 @@ PDF's path. It is the plugin's and read-only: only `extract` (in place of `--pdf
 question's prompts say how the script runs on this computer: with `uv run` when uv is on the agents' PATH, else with
 the Python found there. Before a new annotation's agent starts, the plugin reads the paper's record (what `status` prints)
 from Zotero and runs the skill's `extract`, and with a profile its `samples`, with that command, the agent's environment
-and the skill's script the agent finds (■ stops them); a scanned PDF ends the run there with its card. The prompt then
+and the script the prompt names (■ stops them); a scanned PDF ends the run there with its card. The prompt then
 holds all there is to read before writing: `SKILL.md`, the templates, the Chinese style guide for Chinese, `paper.json`,
 the profile, the record, the samples and the main text (up to 160,000 characters; of a longer one only where to read
 it). It also says whether the paper is in the user's language, that is, whether each highlight needs a translation, as
-far as its letters and English's commonest words tell. When `extract` fails or does not end in 180 s, no skill or Python is
-found, or Codex uses another copy of the skill than the one that ran, the agent takes these steps itself, and the run's
-log keeps the step that failed and why (`prefailed`).
+far as its letters and English's commonest words tell. When `extract` fails or does not end in 180 s, or no Python is
+found, the agent takes these steps itself, and the run's log keeps the step that failed and why (`prefailed`).
 
 A new annotation of a paper with 24,000 characters of main text or more, on a paper without annotations of the tool, is
 written in parts: the prompt asks for files `config-<conversation>-1.json`, `-2.json`, … with the highlights and margin notes
@@ -607,6 +607,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `agents.js` | a run and its log, Claude Code, cancelling |
 | `figures.js` | the paper's figures and tables as images for a question |
 | `parts.js` | an annotation shown while it is written, part by part; one that ended early goes on |
+| `skill.js` | the skill a run uses: the plugin's own copy, or an installed one's words with the later script |
 | `prerun.js` | the plugin's own first steps of a run (the paper's record, the skill's extract and samples) and what an annotation's prompt holds, what the skill's script held back and the user confirmed |
 | `report.js` | Report a problem: the last failures, a text without the user's folders, the bug report's form |
 | `codex.js` | Codex: its app-server, threads and their archiving, the skill, MCP servers, usage limits and a run |

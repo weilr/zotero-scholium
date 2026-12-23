@@ -128,11 +128,11 @@ In China, set the environment variable `UV_DEFAULT_INDEX` to a mirror such as `h
 2. Download [`scholium.xpi`](https://github.com/weilr/zotero-scholium/releases/latest/download/scholium.xpi) and install it in Zotero: Tools → Plugins → ⚙ → Install Plugin From File.
 3. Select a paper, open the **Scholium** section and press **Annotate** on its **Annotations** tab. To ask about the paper, type the question on its **Chat** tab and send it.
 
-The first run asks to turn on Zotero's local API, and offers **Install the skill and retry** when the agent does not have the skill. Zotero Settings → Scholium → **Setup check** shows what is missing and how to fix it.
+The first run asks to turn on Zotero's local API. The plugin brings the skill along: there is nothing to install in the agent. Zotero Settings → Scholium → **Setup check** shows what is missing and how to fix it.
 
 ### From your agent
 
-Install the skill:
+To annotate from a conversation with your agent, outside Zotero, install the skill:
 
 ```bash
 npx skills add weilr/zotero-scholium -g -y
@@ -160,7 +160,7 @@ The annotations appear in an open PDF by themselves; with the plugin, the eye bu
 
 **Manual:** copy [`skills/zotero-scholium/`](skills/zotero-scholium/) into the agent's skills directory: `~/.claude/skills/` for Claude Code, `~/.codex/skills/` for Codex, `~/.agents/skills/` for other agents. The directory is self-contained.
 
-**Updating:** `npx skills update zotero-scholium`, or `/plugin update zotero-scholium@zotero-scholium`. The plugin updates itself through Zotero's add-on updater.
+**Updating:** `npx skills update zotero-scholium`, or `/plugin update zotero-scholium@zotero-scholium`. The plugin updates itself through Zotero's add-on updater, and its own copy of the skill with it.
 
 **From Scholium Bridge (0.1.9 or earlier):** Scholium Bridge does not update to Scholium by itself. Install Scholium as in step 2: it removes Scholium Bridge and keeps its settings and conversations; a run under way in Scholium Bridge stops, and its queued messages are not kept.
 

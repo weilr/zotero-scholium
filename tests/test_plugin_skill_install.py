@@ -1,5 +1,6 @@
-"""An agent without the zotero-scholium skill: the run's failure offers Install the skill and retry, which copies the
-skill the plugin carries into the agent's skills folder (never over one already there) and runs again."""
+"""An agent without the zotero-scholium skill where the plugin's own copy cannot be used either: the run's failure offers
+Install the skill and retry, which copies the skill the plugin carries into the agent's skills folder (never over one
+already there) and runs again."""
 import re
 import subprocess
 from pathlib import Path
@@ -15,6 +16,7 @@ SCENARIOS = r"""
   const facts = {};
   const noSkill = [ev({ type: 'system', subtype: 'init', model: 'claude-opus-5-5', session_id: 'S1', skills: ['other'] }), 'WAIT'];
   const carried = h => {
+    h.runner.ownSkill = async () => null;   // its folder cannot be written
     h.zotero.HTTP = { request: async (method, url, o) => {
       h.log.fetched = (h.log.fetched || []).concat([[url, o && o.responseType]]);
       return { response: new TextEncoder().encode('file ' + url.split('/zotero-scholium/')[1]).buffer };
