@@ -108,17 +108,30 @@ Object.assign(ScholiumRunner, {
     const item = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
     const width = space => space.replace(/\t/g, "    ").length;
     const items = [];
-    let blank = false;
+    let blank = false, fence = null;   // the marks of a code block in an item, which has every line up to its end
+    // the marks a line opens a code block with; none when they close on it (```x```)
+    const opens = s => { const f = /^\s*(```|~~~)/.exec(s); return f && !s.slice(f[0].length).includes(f[1]) ? f[1] : null; };
+    // a line of an item without the item's own indentation
+    const inner = (line, by) => { let k = 0; while (k < by && /\s/.test(line[k] || "")) k++; return line.slice(k); };
     for (; i < lines.length; i++) {
       const line = lines[i];
+      const last = items[items.length - 1];
+      if (fence) {
+        last.text.push(inner(line, last.by));
+        if (line.trim().startsWith(fence)) fence = null;
+        continue;
+      }
       const m = item.exec(line);
       if (m) {
-        items.push({ indent: width(m[1]), ordered: /\d/.test(m[2]), start: parseInt(m[2], 10), text: [m[3]] });
+        items.push({ indent: width(m[1]), ordered: /\d/.test(m[2]), start: parseInt(m[2], 10), text: [m[3]], by: line.length - m[3].length });
+        fence = opens(m[3]);
         blank = false;
       } else if (!line.trim()) {
         blank = true;
       } else if (items.length && (width(/^\s*/.exec(line)[0]) >= 2 || (!blank && !this.markdownBlock(line)))) {
-        items[items.length - 1].text.push(line.trim());   // the item's text goes on
+        if (blank) last.text.push("");
+        last.text.push(inner(line, last.by));   // the item's text goes on
+        fence = opens(line);
         blank = false;
       } else {
         break;
@@ -142,7 +155,10 @@ Object.assign(ScholiumRunner, {
         open.push(top);
       }
       const li = doc.createElement("li");
-      this.inlineMarkdown(doc, li, it.text.join("\n"));
+      // its text, and from its first code block, table or quote on, blocks
+      const block = it.text.findIndex((l, k) => !!opens(l) || (k > 0 && (/^\s{0,3}>/.test(l) || this.markdownTableStart(it.text, k))));
+      this.inlineMarkdown(doc, li, (block < 0 ? it.text : it.text.slice(0, block)).map(l => l.trim()).filter(Boolean).join("\n"));
+      if (block >= 0) for (const n of this.renderMarkdown(doc, it.text.slice(block).join("\n"))) li.append(n);
       top.list.append(li);
       top.li = li;
     }
@@ -247,7 +263,7 @@ Object.assign(ScholiumRunner, {
   },
 
   // `code` (a colour code with a swatch of its colour), formulas (\( \), $ $, and set apart \[ \], $$ $$),
-  // backslash escapes, **bold**, *italics*, [links](…) (the address may be in <…>), ![images](…) (imageNode), bare web
+  // backslash escapes, **bold**, *italics*, __bold__, _italics_ (emphasis), [links](…) (the address may be in <…>), ![images](…) (imageNode), bare web
   // addresses, the paper's figures and tables named as Fig. 3, Table 2, 图 3 or 表 2 (figureNode), and <sub>…</sub> and
   // <sup>…</sup> as subscript and superscript (other tags stay text). A link shows its text with the address as tooltip; the
   // transcript and the profile preview open web and zotero: addresses on a click (followLinks). A $ opens a formula before a
@@ -260,18 +276,23 @@ Object.assign(ScholiumRunner, {
       "\\\\\\(([\\s\\S]+?)\\\\\\)",                    // 4 formula
       "\\$(?=[^\\s$])([^$\\n]*?[^\\s$\\\\])\\$(?!\\d)", // 5 formula
       "\\\\([!-/:-@[-`{-~])",                          // 6 an escaped punctuation mark
-      "\\*\\*([^*\\n]+?)\\*\\*",                       // 7 bold
-      "\\*([^*\\s][^*\\n]*?)\\*",                      // 8 italics
-      "\\[([^\\]\\n]+)\\]\\((<[^<>\\n]+>|[^)\\s]+)\\)",  // 9, 10 link
-      "((?:https?|zotero)://[^\\s<>\"'`()（）\\[\\]{}，。；：！？、]+)",   // 11 a bare address
+      "(\\*{1,3}(?=[^\\s*])|(?<![A-Za-z0-9_])_{1,3}(?=[^\\s_]))",   // 7 where bold or italics may start (emphasis)
+      "(\\*+|_+)",                                     // 8 other stars and underscores
+      `\\[([^\\]\\n]+)\\]\\((${this.ADDRESS})(?:\\s+"[^"\\n]*")?\\)`,   // 9, 10 link
+      // 11 a bare address; brackets in it come in pairs (10.1016/S0140-6736(20)30183-5)
+      "((?:https?|zotero)://(?:[^\\s<>\"'`()（）\\[\\]{}，。；：！？、]|\\([^\\s<>\"'`()\\[\\]{}\\u2e80-\\uffff]*\\))+)",
       "\\[#(\\d{1,6})\\]",                             // 12 a sentence of the paper
       "<(sub|sup)>([^<>\\n]+?)</\\13>",                // 13, 14 subscript, superscript
-      "!\\[([^\\]\\n]*)\\]\\((<[^<>\\n]+>|[^)\\s]+)(?:\\s+\"[^\"\\n]*\")?\\)",   // 15, 16 image
+      `!\\[([^\\]\\n]*)\\]\\((${this.ADDRESS})(?:\\s+"[^"\\n]*")?\\)`,   // 15, 16 image
       this.FIGURE_REF,                                 // 17, 18, 19, 20 a figure or table of the paper
     ].join("|"), "g");
+    const ends = new Map();   // where the marks of this text close, found once (emphasis)
     let at = 0;
     let m;
     while ((m = re.exec(text))) {
+      // stars and underscores that mark nothing stay in the text around them
+      const marked = m[7] !== undefined ? this.emphasis(text, m.index, m[7], ends) : null;
+      if (m[8] !== undefined || (m[7] !== undefined && !marked)) continue;
       let before = m.index > at ? text.slice(at, m.index) : "", open = "";
       // an opening bracket right before citations stays with them
       if (m[12] !== undefined && this.cites) {
@@ -333,6 +354,13 @@ Object.assign(ScholiumRunner, {
         parent.append(doc.createTextNode(m[6]));
         continue;
       }
+      if (marked) {
+        let into = parent;
+        for (const tag of marked.tags) { const el = doc.createElement(tag); into.append(el); into = el; }
+        this.inlineMarkdown(doc, into, text.slice(m.index + marked.mark.length, marked.end), inLink);
+        at = re.lastIndex = marked.end + marked.mark.length;
+        continue;
+      }
       if (m[1] !== undefined) {
         const code = doc.createElement("code");
         if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(m[1])) {
@@ -343,14 +371,6 @@ Object.assign(ScholiumRunner, {
         }
         code.append(doc.createTextNode(m[1]));
         parent.append(code);
-      } else if (m[7] !== undefined) {
-        const strong = doc.createElement("strong");
-        this.inlineMarkdown(doc, strong, m[7]);
-        parent.append(strong);
-      } else if (m[8] !== undefined) {
-        const em = doc.createElement("em");
-        this.inlineMarkdown(doc, em, m[8]);
-        parent.append(em);
       } else if (inLink) {
         this.inlineMarkdown(doc, parent, m[9], true);
       } else {
@@ -360,6 +380,56 @@ Object.assign(ScholiumRunner, {
       }
     }
     if (at < text.length) parent.append(doc.createTextNode(text.slice(at)));
+  },
+
+  // an address in a link or an image: in <…>, or with its brackets in pairs, else up to the first closing one
+  ADDRESS: "<[^<>\\n]+>|(?:[^()\\s]|\\([^()\\s]*\\))+(?=\\s*(?:\"[^\"\\n]*\"\\s*)?\\))|[^)\\s]+",
+
+  // what emphasis steps over as one piece: code, formulas, an escaped mark, and a link's address
+  EMPHASIS_WHOLE: /`[^`\n]+`|\$\$[^$]+?\$\$|\$(?=[^\s$])[^$\n]*?[^\s$\\]\$(?!\d)|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]|\\[!-/:-@[-`{-~]|\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)/y,
+
+  // the bold or italic piece that the marks at `from` open: { mark, tags, end (where its closing marks start) }, or null
+  // when nothing closes them on the line. Stars and underscores in code, in a formula or in an address are not marks.
+  // known: what was found in this text before, so that each place is looked at once
+  emphasis(text, from, marks, known = new Map()) {
+    const c = marks[0];
+    // a star between a word and a punctuation mark is a footnote's (0.05*, 0.01**); marks between two words, at both ends, a
+    // product's or a power's (5*3*2, x**2 + y**2)
+    const word = s => /[A-Za-z0-9]/.test(s || ""), next = text[from + marks.length], tight = /[A-Za-z0-9)]/.test(text[from - 1] || "");
+    if (tight && /[,.;:!?)\]}%]/.test(next || "")) return null;
+    const close = (start, n, deep = 0) => {
+      const k = c + n + "@" + start;
+      if (deep > 20) return -1;   // no text nests so far
+      if (!known.has(k)) { known.set(k, -1); known.set(k, find(start, n, deep)); }
+      return known.get(k);
+    };
+    const find = (start, n, deep) => {
+      for (let i = start; i < text.length && text[i] !== "\n";) {
+        const whole = this.EMPHASIS_WHOLE;
+        whole.lastIndex = i;
+        const m = whole.exec(text);
+        if (m && !m[0].includes("\n")) { i += m[0].length; continue; }
+        if (text[i] !== c) { i++; continue; }
+        let run = 1;
+        while (text[i + run] === c) run++;
+        const after = text[i + run] || "", spaced = /\s/.test(text[i - 1]);
+        const ends = i > start && !spaced && (c === "*" || !/[A-Za-z0-9]/.test(after));
+        if (ends && run === n) return i;
+        // marks of another kind inside: a piece of its own, or the end of one together with this one's
+        const opens = after && !/\s/.test(after) && (c === "*" || !/[A-Za-z0-9]/.test(text[i - 1] || ""));
+        const inner = opens && run < 3 && run !== n ? close(i + run, run, deep + 1) : -1;
+        if (inner >= 0) { i = inner + run; continue; }
+        if (ends && run > n) return i;
+        i += run;
+      }
+      return -1;
+    };
+    for (const n of marks.length === 3 ? [3, 1, 2] : [marks.length]) {
+      const end = close(from + n, n);
+      if (end >= 0 && tight && word(next) && word(text[end + n])) return null;
+      if (end >= 0) return { mark: c.repeat(n), tags: n === 3 ? ["strong", "em"] : [n === 2 ? "strong" : "em"], end };
+    }
+    return null;
   },
 
   async fileHash(path) {

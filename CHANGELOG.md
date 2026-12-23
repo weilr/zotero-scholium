@@ -8,6 +8,12 @@
   (General, Agents, Setup check). Claude Code and Codex have a card each, with their configurations and their program. An
   empty program box says that the path it shows was found automatically.
 
+### Fixed
+
+- Markdown in answers: bold and italics around a formula or code with a star in it, `***both***` and `__bold__`; addresses
+  with brackets, such as a DOI (10.1016/S0140-6736(20)30183-5), and links with a title; code blocks, tables and quotes in
+  a list. Footnote stars (0.05*), products and powers (x**2) stay as written.
+
 ## 0.2.4 (2026-12-23)
 
 ### Added
