@@ -1285,6 +1285,19 @@
 .glyph.close .scholium-glyph { background-image: url("close16.svg"); }
 .glyph.check .scholium-glyph { background-image: url("check16.svg"); }
 .glyph.history .scholium-glyph { background-image: url("history16.svg"); }
+/* another conversation of the paper runs or waits */
+.scholium-button.glyph.history { position: relative; }
+.scholium-button.glyph.history.others::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-blue);
+}
+.scholium-history-row.going .scholium-history-time { color: var(--scholium-blue-text); }
 .scholium-glyph.cancelled { background-image: url("cancelled16.svg"); }
 .scholium-glyph.warn { background-image: url("warn16.svg"); margin-inline-end: 4px; color: var(--scholium-red-text); }
 

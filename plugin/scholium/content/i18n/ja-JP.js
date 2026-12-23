@@ -295,6 +295,8 @@ var texts = h => {
     continuedNotice: "バックグラウンドで前回の会話の続きを処理しています。",
     askNotice: "バックグラウンドで回答しています。経過は項目パネルの Scholium セクションに表示されます。",
     resumeNow: "今すぐ続行",
+    convRunning: "回答中",
+    convWaiting: "待機中",
     limitTitle: name => `${name} の利用上限に達しました`,
     throttleTitle: name => `${name} はリクエストを一時的に制限しています`,
     pausedState: (time, name) => `${name} の利用上限に達しました。${time} のリセット後に自動で続行します`,

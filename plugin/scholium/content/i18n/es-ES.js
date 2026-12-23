@@ -303,6 +303,8 @@ var texts = h => {
     continuedNotice: "Continuando la conversación en segundo plano.",
     askNotice: "Respondiendo en segundo plano. La sección Scholium del panel de elementos muestra el proceso.",
     resumeNow: "Continuar ahora",
+    convRunning: "Respondiendo",
+    convWaiting: "En espera",
     limitTitle: name => `Límite de uso de ${name} alcanzado`,
     throttleTitle: name => `${name} está limitando las solicitudes por ahora`,
     pausedState: (time, name) => `Límite de uso de ${name} alcanzado; se reanudará automáticamente a partir de ${time}`,

@@ -180,8 +180,7 @@ SCENARIOS = r"""
     h.runner.queue.push(retry);
     await h.runner.send(h.item1, 'follow-up', { conv: null }); await settle(300);
     facts.afterRetry = { calls: h.log.calls.length, queue: h.runner.queue.map(j => [j.say, j.conv]) };
-    // ■ in the section of a new conversation: of the tab only the second try waits (no run), so ■ stops it; the queued
-    // row of the other conversation stays, not held
+    // ■ in the section of a new conversation, where nothing goes on: what waits of the other conversation stays, not held
     const p = await h.pane(h.item1); await settle(40);
     await h.runner.chooseConv('ATT1', null); await settle(20);
     h.runner.viewOf(p.pane(), 'chat').shownConv = null;
@@ -309,12 +308,9 @@ def test_words_placed_in_a_conversation_wait_for_its_second_try(facts):
     assert facts["afterRetry"] == {"calls": 0, "queue": [["again", "chat-20261001-120000"], ["follow-up", "chat-20261001-120000"]]}
 
 
-def test_stop_in_a_conversation_with_nothing_waiting_stops_what_waits_of_the_tab(facts):
-    """■ stops the second try; the queued row of the other conversation is neither removed nor held: free of the second
-    try it may start before the look, so it is still queued or has started, once."""
+def test_stop_in_a_conversation_with_nothing_waiting_leaves_the_others(facts):
     s = facts["stopOther"]
-    assert s["held"] == [] and "again" not in s["queue"]
-    assert (s["queue"], s["calls"], s["started"]) in ((["follow-up"], 0, 0), ([], 1, 1)), s
+    assert (s["held"], s["queue"], s["calls"], s["started"]) == ([], ["again", "follow-up"], 0, 0)
 
 
 def test_a_handled_job_is_not_handed_over_and_a_stopped_copy_keeps_the_hand_over(facts):

@@ -2403,14 +2403,12 @@ SCENARIOS = r"""
     p1.pane().agent.change('claude');
     await settle(200);
     const switched = [p1.view().shownConv, p2.view().shownConv];
-    // the other paper runs: New chat there does nothing
+    // the other paper runs: New chat there starts another conversation beside it
     p2.pane().input.type('丙');
     p2.pane().send.click(); await settle(100);
     const running = h.runner.job && h.runner.job.key;
-    const index2 = h.log.writes['/data/scholium/papers/ATT2/conversations/index.json'];
     await h.runner.newChat(p2.pane());
-    const current = [JSON.parse(h.log.writes['/data/scholium/papers/ATT2/conversations/index.json']).chat,
-                     h.log.writes['/data/scholium/papers/ATT2/conversations/index.json'] === index2];
+    const current = [JSON.parse(h.log.writes['/data/scholium/papers/ATT2/conversations/index.json']).chat, p2.view().shownConv, h.runner.runs.size];
     h.log.calls[0].proc.kill(); await settle(200);
     // a deletion the plugin stops in the middle of
     p1.pane().agent.change('claude');
@@ -4059,7 +4057,7 @@ def test_new_chat_and_history(facts):
     assert c["deletedShown"] == {"entries": new, "shownConv": None, "back": True}, \
         "the conversation shown is followed by a new one, and comes back with Undo"
     assert c["removed"] == [True] and c["files"] == 2 and c["titles"] == ["第二个问题"] and c["chat"] is None
-    assert c["busy"] == {"newChat": True, "history": True, "agent": True}, "the conversations stay as they are while the paper runs"
+    assert c["busy"] == {"newChat": False, "history": False, "agent": True}, "the other conversations are at hand while this one runs"
     a = facts["archived"]
     assert a["queued"] == '["T1"]' and a["archived"] == ["T1", "T2"] and a["left"] == "", "the deleted conversation's, then the run's own"
     assert a["order"][:4] == ["initialize", "initialized", "thread/archive", "thread/start"], "archived at the next Codex run"
@@ -4082,7 +4080,7 @@ def test_a_switch_of_the_agent_keeps_each_papers_conversation(facts):
     o = facts["otherSections"]
     assert o["before"] == o["switched"] == ["claude-20261001-120000", "claude-20261002-120000"], \
         "every section, the one switched too, keeps its paper's conversation"
-    assert o["running"] == "ATT2" and o["current"] == ["claude-20261002-120000", True], "New chat while the paper runs changes nothing"
+    assert o["running"] == "ATT2" and o["current"] == [None, None, 1], "a new chat beside the one that runs, which goes on"
     assert o["pending"] == [1, True] and o["removed"] is True, "a deletion not done yet is done when the plugin stops"
 
 

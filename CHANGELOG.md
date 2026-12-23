@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- Several conversations of a paper at once: **＋** and the history stay at hand while one runs; a dot on the history and
+  its row say which ones run or wait.
+
 ### Changed
 
 - The first question of a conversation carries the paper's text (up to 160,000 characters, of a longer paper the main
@@ -13,6 +18,7 @@
 
 ### Fixed
 
+- The quoted passage and the other papers of a question not sent yet are there again after another item was shown.
 - Markdown in answers: bold and italics around a formula or code with a star in it, `***both***` and `__bold__`; addresses
   with brackets, such as a DOI (10.1016/S0140-6736(20)30183-5), and links with a title; code blocks, tables and quotes in
   a list. Footnote stars (0.05*), products and powers (x**2) stay as written.

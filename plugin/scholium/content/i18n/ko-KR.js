@@ -297,6 +297,8 @@ var texts = h => {
     continuedNotice: "백그라운드에서 대화를 이어 갑니다.",
     askNotice: "백그라운드에서 답변을 시작했습니다. 진행 과정은 항목 창의 Scholium 섹션에 표시됩니다.",
     resumeNow: "지금 계속",
+    convRunning: "답변 중",
+    convWaiting: "대기 중",
     limitTitle: name => `${name} 사용 한도 도달`,
     throttleTitle: name => `${name}에서 일시적으로 요청을 제한하는 중`,
     pausedState: (time, name) => `${name} 사용 한도 도달. ${time} 이후 자동으로 계속합니다`,

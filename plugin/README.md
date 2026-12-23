@@ -212,8 +212,11 @@ history and the annotation sessions are those of that PDF.
   (today, yesterday, the previous 7 and 30 days, older), titled by their first message, the one shown highlighted: a
   click opens one, ✎ renames it (Enter keeps the new title, Esc the old one), 🗑 deletes it (**Undo** brings it back for
   six seconds; every Codex thread the conversation used is archived at the next Codex run once the six seconds end or
-  the plugin stops before then). While the paper runs or waits, **＋**, the history and **Agent** are off. ✎, 🗑, the
-  quote strip's ✕ and **＋** are icon buttons.
+  the plugin stops before then). Several conversations of a paper may run at once: **＋** and the clock stay at hand while
+  one does, a dot on the clock says that another one runs or waits, and its row says so in place of its time and cannot be
+  deleted. The first message of a new conversation that waits for a free place starts it, whichever one is shown by then.
+  **Agent** is off while the conversation shown or the paper's annotation runs. ✎, 🗑, the quote strip's ✕ and **＋** are
+  icon buttons.
 - Saved prompts sit above the Chat tab's box. A click sends one: queued or steered while the agent answers, with the
   quoted passage.
 - On hover, ✎ and 🗑 show beside each. ✎ and ＋ edit a label and a prompt in the row.
@@ -231,7 +234,7 @@ history and the annotation sessions are those of that PDF.
   with a copy button (`Claude Code · Opus 5.5 · 12:01`). A failed question ends with its error and ↻ (**Retry**), which
   sends the same words again to the agent chosen. Web addresses and `zotero://` links in a message open on a click or
   with Enter, in the browser or in Zotero; links to files are shown, not followed.
-- On hover, ✎ shows under a question of the Chat tab, except while the paper's chat runs or waits. It turns the question
+- On hover, ✎ shows under a question of the Chat tab, except while its conversation runs or waits. It turns the question
   into a box in place, with its words and its quote; ✓ or the send shortcut asks again, ✕ or Esc cancels, as does ✓ on
   words and a quote left as they were. The box keeps its words and quote when the conversation is drawn again, and
   closes when the question is gone or another conversation is shown.
@@ -325,10 +328,10 @@ history and the annotation sessions are those of that PDF.
   icon ✕ removes the quote. It appears in PDF readers only, not in EPUB or snapshot readers. The message tells the
   agent that the user quotes that passage of page N, counted in the PDF as in `sentences.txt` and the citation chips,
   with the page's label where it differs; the box and the transcript show the label, the transcript above the user's
-  words. The section drawn for another item has no quote.
+  words. The section drawn for another item has no quote; back at the first one, the quote not sent yet is there again, as
+  are the words and the other papers of a question.
 - Asking about several papers: with 2 to 8 papers or PDFs selected in the items list, its context menu offers **Ask
-  Scholium (N papers)**. It selects the first paper alone and opens its Chat tab on a new conversation (the one under
-  way while the paper answers), with the other papers as chips above the box; ✕ on a chip leaves that paper out of the
+  Scholium (N papers)**. It selects the first paper alone and opens its Chat tab on a new conversation, with the other papers as chips above the box; ✕ on a chip leaves that paper out of the
   next messages. A message goes with every paper's `paper.json`, written as for one paper, and a line of the prompt
   lists them; sentence numbers stay those of the first paper. The conversation is the first paper's, and its log names
   the other papers with each message, so that later messages, a retry and the section drawn again keep them. Questions
@@ -338,7 +341,7 @@ history and the annotation sessions are those of that PDF.
   agent has no session of the conversation; its tooltip gives the share used and
   left and the tokens in k. A click opens a layer with the numbers, a bar of input, cache and output, and
   **Compact this conversation's context**; `/compact` in the box, optionally followed by what to keep, does the
-  same in the agent chosen's session of the conversation, and stays in the box while the paper runs or the tab shows no
+  same in the agent chosen's session of the conversation, and stays in the box while it runs or the tab shows no
   conversation ("Cannot compact now"); with nothing to compact yet, the box says so. `/compact` with no session starts
   none. Claude
   Code is sent `/compact` in its session (`claude -p --resume`); Codex compacts its thread with
@@ -415,7 +418,7 @@ wait. The transcript
 and the log keep the failed try.
 
 When the agent reports that the usage limit is reached, that agent's runs with that configuration wait, and with them a message queued
-behind the interrupted run on the same tab of that paper; the other agent's runs go on. The interrupted paper stays
+behind the interrupted run in its conversation; the other agent's runs go on. The interrupted paper stays
 at the head of the queue, the state line (naming the agent) and a notice give the reset time, and a minute after the
 reset the paper continues its conversation where it stopped, followed by that agent's other waiting runs. Without a
 reset time that agent's runs try again after ten minutes. A limit of the service rather than of the account (“not

@@ -89,6 +89,12 @@ Object.assign(ScholiumRunner, {
     open.addEventListener("click", () => { this.openConv(pane, c).catch(e => this.log("open failed: " + e)); });
     const rename = this.iconButton(doc, "edit", this.text("renameConv"), () => { this.renameRow(pane, row, c); });
     const remove = this.iconButton(doc, "trash", this.text("deleteConv"), () => { this.deleteConv(pane, c).catch(e => this.log("delete failed: " + e)); });
+    // one that runs or waits says so in place of its time, and is not deleted
+    if (this.busy(c.key, "chat", c.id)) {
+      row.className += " going";
+      open.children[1].textContent = this.text(this.runOfConv(c.key, "chat", c.id) ? "convRunning" : "convWaiting");
+      remove.disabled = true;
+    }
     row.append(open, rename, remove);
     return row;
   },
@@ -126,7 +132,6 @@ Object.assign(ScholiumRunner, {
 
   // an earlier conversation, which the paper's messages go to from now on
   async openConv(pane, c) {
-    if (this.busy(c.key, "chat")) return;
     await this.chooseConv(c.key, c.id);
     pane.preferKey = c.key;
     for (const p of [...this.panes.values()]) if (p.keys.includes(c.key)) await this.showConversation(p);
@@ -136,7 +141,7 @@ Object.assign(ScholiumRunner, {
   // a conversation goes after UNDO_MS, until then it can be brought back; the one the paper's messages went to is
   // followed by a new one
   async deleteConv(pane, c) {
-    if (this.busy(c.key, "chat") || this.deleting.has(c.path)) return;
+    if (this.busy(c.key, "chat", c.id) || this.deleting.has(c.path)) return;
     const index = await this.index(c.key);
     const wasCurrent = (await this.currentConv(c.key)) === c.id;
     const entry = { key: c.key, id: c.id, title: c.title, at: c.at, wasCurrent, timer: null };

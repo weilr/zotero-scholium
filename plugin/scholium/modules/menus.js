@@ -92,9 +92,8 @@ Object.assign(ScholiumRunner, {
     }
     const [first, ...rest] = papers;
     const key = this.keyOf(first.att);
-    // a new conversation of the first paper, unless it answers now: the question then waits in the one under way
-    const keys = this.paneKeys(first.item);
-    if (!keys.some(k => this.busy(k, "chat"))) for (const k of keys) await this.chooseConv(k, null);
+    // a new conversation of the first paper, also while another one of it is answered
+    for (const k of this.paneKeys(first.item)) await this.chooseConv(k, null);
     const others = rest.map(p => this.paperRef(p.att, p.title));
     this.pendingPapers.set(key, { papers: others, at: Date.now() });
     try { await win.ZoteroPane.selectItem(first.item.id); } catch (e) { this.log("paper not selected: " + e); }
@@ -103,8 +102,8 @@ Object.assign(ScholiumRunner, {
     if (pane && this.pendingPapers.has(key)) {
       this.pendingPapers.delete(key);
       this.takePapers(pane, others, key);
-      await this.showConversation(pane);
     }
+    for (const p of [...this.panes.values()]) if (p.keys.includes(key)) await this.showConversation(p);
     const shown = this.paneFor(win, key);
     if (shown) {
       await this.revealSection(win, shown);
@@ -198,7 +197,7 @@ Object.assign(ScholiumRunner, {
     const quote = this.quoteOf({ text: String(a.text).replace(/\s+/g, " ").trim(), page: this.pageOf(a), label: a.pageLabel });
     const pane = this.paneFor(reader._window, this.keyOf(att), reader.tabID || null);
     if (!pane) { this.pendingQuotes.set(this.keyOf(att), { quote, at: Date.now() }); await this.revealSection(reader._window, null, reader.tabID || null); return; }
-    pane.quote = quote;
+    this.setQuote(pane, quote);
     this.setTab(pane, "chat");
     // the section is opened at once and the box takes the focus before its scrolling settles
     const shown = this.revealSection(reader._window, pane, null, true);

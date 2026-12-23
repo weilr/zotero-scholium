@@ -304,6 +304,8 @@ var texts = h => {
     continuedNotice: "Беседа продолжается в фоне.",
     askNotice: "Ответ готовится в фоне. Ход работы — в разделе Scholium на панели элементов.",
     resumeNow: "Продолжить сейчас",
+    convRunning: "Отвечает",
+    convWaiting: "Ожидает",
     limitTitle: name => `Лимит использования ${name} исчерпан`,
     throttleTitle: name => `${name} временно ограничивает запросы`,
     pausedState: (time, name) => `Лимит использования ${name} исчерпан; работа продолжится сама после ${time}`,

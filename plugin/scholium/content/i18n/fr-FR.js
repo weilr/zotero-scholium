@@ -304,6 +304,8 @@ var texts = h => {
     continuedNotice: "Reprise de la conversation en arrière-plan.",
     askNotice: "Réponse en cours en arrière-plan. La section Scholium du panneau du document affiche le déroulement.",
     resumeNow: "Reprendre maintenant",
+    convRunning: "Répond",
+    convWaiting: "En attente",
     limitTitle: name => `Limite d'utilisation de ${name} atteinte`,
     throttleTitle: name => `${name} limite les requêtes pour le moment`,
     pausedState: (time, name) => `Limite d'utilisation de ${name} atteinte ; reprise automatique après ${time}`,

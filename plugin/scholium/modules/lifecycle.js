@@ -66,7 +66,7 @@ Object.assign(ScholiumRunner, {
                           logged: !!j.logged, throttled: !!j.throttled, retried: !!j.retried, retryAt: j.retryAt || 0, kind: j.kind || "chat",
                           compact: !!j.compact, qid: j.qid || null, failed: !!j.failed, quote: j.quote || null, rewind: j.rewind || null,
                           turnAt: Number.isInteger(j.turnAt) ? j.turnAt : null, leftAt: this.leftOf(j.leftAt),
-                          papers: Array.isArray(j.papers) ? j.papers : null, annotationQueue: j.annotationQueue || null });
+                          newConv: !!j.newConv, papers: Array.isArray(j.papers) ? j.papers : null, annotationQueue: j.annotationQueue || null });
     const jobs = [];
     for (const running of [].concat(runs || [])) {
       if (!running || !running.source) continue;
@@ -136,7 +136,7 @@ Object.assign(ScholiumRunner, {
       Object.assign(job, { agent, extra: String(s.extra || ""), say: String(s.say || ""), resume: s.resume || null, home: typeof s.home === "string" ? s.home : this.configDir(agent), asked: !!s.asked,
                            question: !!s.question, annotate: !!s.annotate, own: Number(s.own) || 0, updated: !!s.updated, fresh: !!s.fresh,
                            conv: typeof s.conv === "string" && s.conv ? s.conv : null, asking: !!(s.asking || s.question),
-                           logged: !!s.logged, interrupted: !!s.interrupted, throttled: !!s.throttled, retried: !!s.retried,
+                           logged: !!s.logged, newConv: !!s.newConv, interrupted: !!s.interrupted, throttled: !!s.throttled, retried: !!s.retried,
                            retryAt: Number(s.retryAt) || 0, kind, compact: !!s.compact, qid, failed: !!(qid && s.failed),
                             quote: this.quoteOf(s.quote), rewind: this.pointOf(s.rewind),
                             annotationQueue: s.annotationQueue && typeof s.annotationQueue === "object" ? s.annotationQueue : null,

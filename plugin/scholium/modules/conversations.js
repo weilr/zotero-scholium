@@ -99,8 +99,9 @@ Object.assign(ScholiumRunner, {
   },
 
   // a new conversation of the paper, titled by its first message, which its messages go to from now on; an annotation
-  // session, the agent's own, is the one the annotation tab shows from now on
-  async newConv(key, agent, title, kind = "chat") {
+  // session, the agent's own, is the one the annotation tab shows from now on. made: called with its id at the moment it
+  // becomes the paper's. When the user went to another conversation meanwhile, that one stays the paper's
+  async newConv(key, agent, title, kind = "chat", made = () => {}) {
     const d = new Date();
     const two = n => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
@@ -109,9 +110,11 @@ Object.assign(ScholiumRunner, {
     for (let n = 2; await this.exists(this.convPath(key, id)); n++) id = `${base}-${n}`;
     await IOUtils.makeDirectory(this.convDir(key), { createAncestors: true, ignoreExisting: true });
     await IOUtils.writeUTF8(this.convPath(key, id), "");
+    const chosen = kind === "chat" ? await this.currentConv(key) : null;
     const index = await this.index(key);
+    made(id);
     if (kind === "annotate") index.annotation[agent] = id;
-    else index.chat = id;
+    else if (!chosen || chosen === id) index.chat = id;
     index.titles[id] = this.cut(String(title || "").split("\n")[0], 64);
     await this.saveIndex(key);
     return id;
@@ -560,19 +563,23 @@ Object.assign(ScholiumRunner, {
   // to (none after New chat); and on its annotation tab, the annotation session
   async showConversation(pane) {
     const seq = pane.showing = (pane.showing || 0) + 1;
-    // a chat run of the paper: the one of the conversation its messages go to, else one whose new conversation has no id yet
-    const current = {};
-    for (const k of pane.keys) current[k] = await this.currentConv(k);
-    const liveRun = () => {
+    // a chat run of the paper: the one of the conversation its messages go to
+    const liveRun = async () => {
       for (const k of pane.keys) {
-        const r = this.paperRuns(k).filter(x => x.kind === "chat");
-        const run = r.find(x => (x.conv || null) === (current[k] || null)) || r.find(x => !x.conv) || r[0];
+        const id = await this.currentConv(k), run = this.runOfConv(k, "chat", id);
         if (run) return run;
       }
       return null;
     };
+    const showRun = async run => {
+      this.showLive(pane, run);
+      this.paintPane(pane);
+      await this.livePapers(pane, run, seq);
+      await this.showAnnotation(pane);
+    };
+    let live = await liveRun();
     if (this.panes.get(pane.body) !== pane || pane.showing !== seq) return;
-    if (liveRun()) { this.showLive(pane, liveRun()); await this.showAnnotation(pane); return; }
+    if (live) { await showRun(live); return; }
     const agent = this.agent();
     const keys = pane.preferKey && pane.keys.includes(pane.preferKey) ? [pane.preferKey].concat(pane.keys.filter(k => k !== pane.preferKey)) : pane.keys;
     let shown = null;
@@ -582,8 +589,9 @@ Object.assign(ScholiumRunner, {
     }
     const log = shown ? await this.readLog(shown.key, shown.id) : null;
     if (shown) await this.loadCitations(shown.key, pane.item.libraryID);
+    live = await liveRun();
     if (this.panes.get(pane.body) !== pane || pane.showing !== seq) return;   // rendered or shown anew meanwhile
-    if (liveRun()) { this.showLive(pane, liveRun()); await this.showAnnotation(pane); return; }   // a run started meanwhile
+    if (live) { await showRun(live); return; }   // a run started meanwhile
     const before = this.unsentKey(pane);
     const path = shown ? this.convPath(shown.key, shown.id) : null;
     // the latest run's own transcript, which has what its log may lack (a failure before the run had one); a section that
@@ -610,6 +618,16 @@ Object.assign(ScholiumRunner, {
     this.paintPane(pane);
     if (pane.popover && pane.popover.name === "history") await this.renderHistory(pane);
     await this.showAnnotation(pane);
+  },
+
+  // the other papers above the box, of the conversation of a run shown as it goes: those its message went with, else those
+  // its log names; the ones chosen for the next question stay (othersFor)
+  async livePapers(pane, run, seq) {
+    if (pane.othersFor === "pending" || pane.othersFor === run.path) return;
+    const said = run.source.papers, log = !Array.isArray(said) && run.conv ? await this.readLog(run.key, run.conv) : null;
+    if (this.panes.get(pane.body) !== pane || pane.showing !== seq) return;
+    Object.assign(pane, { others: (Array.isArray(said) ? said : (log && log.papers) || []).slice(), othersFor: run.path });
+    this.paintPapers(pane);
   },
 
   // what the annotation tab shows: the paper's annotation session as it runs, else the session of an annotation waiting to
@@ -682,10 +700,8 @@ Object.assign(ScholiumRunner, {
     for (const p of [...this.panes.values()]) await this.showConversation(p);
   },
 
-  // a new conversation of the paper shown: its first message starts it. The paper's chat must be idle; an annotation may
-  // run
+  // a new conversation of the paper shown: its first message starts it. The others may run meanwhile
   async newChat(pane) {
-    if (pane.keys.some(k => this.busy(k, "chat"))) return;
     for (const key of pane.keys) await this.chooseConv(key, null);
     pane.preferKey = null;
     for (const p of [...this.panes.values()]) if (p.keys.some(k => pane.keys.includes(k))) await this.showConversation(p);

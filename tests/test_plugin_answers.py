@@ -1,4 +1,5 @@
-"""Questions and answers: the Markdown of answers; the paper's text in a question's prompt."""
+"""Questions and answers: the Markdown of answers; the paper's text in a question's prompt; several conversations of a paper at once, the passage and the
+papers of a question kept with their item."""
 import re
 
 import pytest
@@ -83,6 +84,75 @@ const flag = (h, i, name) => { const a = h.log.calls[i].opts.arguments, r = a.in
     return out;
   });
 
+  // ---- several conversations of a paper at once
+  await scenario('atOnce', async () => {
+    const { h, p } = await start({ prefs: { [P + 'maxRuns']: '3' }, scripts: [held('甲', 'S1'), ok('乙', 'S2'), ok('丙', 'S1')] });
+    await say(p, '第一段');
+    const first = p.pane().shownConv, buttons = [p.pane().newChat.disabled, p.pane().historyButton.disabled];
+    p.pane().newChat.click(); await settle(60);
+    const fresh = { shown: p.pane().shownConv, words: words(p.pane()), busy: p.pane().busy, dot: p.pane().historyButton.className.endsWith(' others'), again: p.pane().newChat.disabled };
+    await say(p, '第二段');
+    const second = p.pane().shownConv, done = words(p.pane()).join('|');
+    p.pane().historyButton.click(); await settle(60);
+    const rows = all(p.pane().popover.node, 'scholium-history-row').map(r => [find(r, 'scholium-history-title').textContent, find(r, 'scholium-history-time').textContent, r.children.at(-1).disabled]);
+    const row = all(p.pane().popover.node, 'scholium-history-row').find(r => r.className.includes('going'));
+    row.children[0].click(); await settle(80);
+    const back = { shown: p.pane().shownConv === first, busy: p.pane().busy, live: p.pane().live };
+    // words to it while it runs wait for its run
+    p.pane().input.type('接着第一段'); p.pane().send.click(); await settle(100);
+    const queued = h.runner.queue.map(j => [j.say, j.conv === first]);
+    h.log.release(); await settle(800);
+    const r = { buttons, fresh, second: second !== first && !!second, done, rows, back, queued, calls: h.log.calls.length, third: resumed(h, 2), end: words(p.pane()).join('|'),
+                dot: p.pane().historyButton.className.endsWith(' others') };
+    h.runner.stop();
+    return r;
+  });
+  // the first words of a new conversation that waits for a free place start it, whichever one is shown by then
+  await scenario('waiting', async () => {
+    const { h, p } = await start({ prefs: { [P + 'maxRuns']: '1' }, scripts: [held('甲', 'S1'), ok('乙', 'S2')] });
+    await say(p, '第一段');
+    const first = p.pane().shownConv;
+    p.pane().newChat.click(); await settle(60);
+    await say(p, '第二段', 100);
+    const waits = h.runner.queue.map(j => [j.say, j.conv]);
+    await h.runner.openConv(p.pane(), { key: 'ATT1', id: first }); await settle(60);
+    h.log.release(); await settle(800);
+    const logs = Object.keys(h.log.writes).filter(f => /conversations\/chat-[^/]*\.jsonl$/.test(f));
+    const r = { waits, shown: p.pane().shownConv === first, logs: logs.length, chat: JSON.parse(h.log.writes[CONVS + 'index.json']).chat === first,
+                second: resumed(h, 1), mine: words(p.pane()).join('|').includes('第二段') };
+    h.runner.stop();
+    return r;
+  });
+  await scenario('stopOne', async () => {
+    const { h, p } = await start({ prefs: { [P + 'maxRuns']: '3' }, scripts: [held('甲', 'S1'), [init('S2'), 'WAIT']] });
+    await say(p, '第一段'); const first = h.runner.runs.values().next().value;
+    p.pane().newChat.click(); await settle(60);
+    await say(p, '第二段');
+    p.pane().send.click(); await settle(300);   // ■
+    const r = { runs: [...h.runner.runs.values()].map(x => x === first), shown: words(p.pane()).join('|') };
+    h.runner.stop();
+    return r;
+  });
+
+  // ---- the passage and the other papers of a question stay with their item
+  await scenario('kept', async () => {
+    const h = harness({ scripts: [ok('甲', 'S1')] });
+    h.runner.start('x');
+    const body = await h.pane(h.item1); await settle(60);
+    const pane = () => body.pane();
+    const dom = pane().body, doc = pane().doc;
+    h.runner.setQuote(pane(), { text: 'A passage.', page: '3' });
+    h.runner.takePapers(pane(), [{ library: 1, key: 'ATT2', title: 'Other' }], 'ATT1'); await h.runner.showConversation(pane()); await settle(40);
+    const show = async item => { h.runner.renderPane(doc, dom, item); await settle(60); const q = h.runner.panes.get(dom); return [q.quote && q.quote.text, (q.others || []).map(o => o.title)]; };
+    const other = await show(h.item2), back = await show(h.item1);
+    const q = h.runner.panes.get(dom);
+    q.input.value = '问一'; q.send.disabled = false; h.runner.sendFromPane(q); await settle(500);
+    const sent = h.log.stdin[0].includes('> A passage.') && h.log.stdin[0].includes('ATT2/paper.json');
+    const after = [h.runner.panes.get(dom).quote, h.runner.unsentQuotes.size];
+    h.runner.stop();
+    return { other, back, sent, after };
+  });
+
   // ---- Markdown
   await scenario('markdown', async () => {
     const { h, p } = await start({});
@@ -159,6 +229,32 @@ def test_a_question_with_the_text_needs_no_skill(facts):
 
 def test_codex_gets_the_text_without_the_skill(facts):
     assert facts["codexText"] == {"text": {"input": ["text"], "text": True}, "file": {"input": ["text", "skill"], "text": False}}
+
+
+def test_two_conversations_of_a_paper_at_once(facts):
+    a = facts["atOnce"]
+    assert a["buttons"] == [False, False], "a new chat and the history are at hand while the paper answers"
+    assert a["fresh"] == {"shown": None, "words": [], "busy": False, "dot": True, "again": True}
+    assert a["second"] is True and "第二段" in a["done"] and "乙" in a["done"] and "第一段" not in a["done"]
+    assert sorted(r[0] for r in a["rows"]) == ["第一段", "第二段"]
+    assert next(r for r in a["rows"] if r[0] == "第一段")[1:] == ["正在回答", True] and next(r for r in a["rows"] if r[0] == "第二段")[2] is not True
+    assert a["back"] == {"shown": True, "busy": True, "live": True} and a["queued"] == [["接着第一段", True]]
+    assert a["calls"] == 3 and a["third"] == "S1" and "丙" in a["end"] and a["dot"] is False
+
+
+def test_the_first_words_of_a_new_conversation_stay_its_own(facts):
+    w = facts["waiting"]
+    assert w["waits"] == [["第二段", None]] and w["shown"] is True and w["logs"] == 2
+    assert w["second"] is None and w["mine"] is False and w["chat"] is True, "the conversation the user went to stays the one shown"
+
+
+def test_stop_ends_the_conversation_shown_only(facts):
+    assert facts["stopOne"]["runs"] == [True] and "已取消" in facts["stopOne"]["shown"]
+
+
+def test_the_passage_and_the_papers_of_a_question_wait_for_their_item(facts):
+    k = facts["kept"]
+    assert k["other"] == [None, []] and k["back"] == ["A passage.", ["Other"]] and k["sent"] is True and k["after"] == [None, 0]
 
 
 def test_the_markdown_of_answers(facts):

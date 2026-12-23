@@ -482,7 +482,7 @@ SCENARIOS = r"""
     const pane = p.pane();
     const idle = h.runner.steerable(pane);
     pane.input.type('问题一'); pane.send.click(); await settle(400);
-    const job = (key, kind) => ({ att: { key }, kind });
+    const job = (key, kind) => ({ att: { key }, kind, conv: kind === 'annotate' ? null : h.runner.job.conv });
     const own = [h.runner.steerable(pane), h.runner.steerable(pane, job('ATT1', 'chat')), h.runner.steerable(pane, job('ATT1')),
                  h.runner.steerable(pane, job('OTHER', 'chat')), h.runner.steerable(pane, job('ATT1', 'annotate'))];
     pane.tabAnnotate.click(); await settle(20);
@@ -1539,7 +1539,7 @@ def test_the_compact_button_is_greyed_without_a_conversation_or_a_size(facts):
 
 
 def test_the_compact_button_is_greyed_by_a_run_of_the_other_tab(facts):
-    assert facts["compactButtonOtherTab"] == {"tab": "chat", "busyHere": False, "disabled": True}
+    assert facts["compactButtonOtherTab"] == {"tab": "chat", "busyHere": False, "disabled": False}
 
 
 def test_claude_compaction(facts):

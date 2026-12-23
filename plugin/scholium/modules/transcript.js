@@ -35,6 +35,7 @@ Object.assign(ScholiumRunner, {
       const before = this.unsentKey(pane, view);
       view.shownConv = id;
       view.shownPath = this.convPath(key, id);
+      if (view === pane && pane.othersFor === null) pane.othersFor = view.shownPath;   // its other papers stay its own
       const text = this.unsent.get(before);
       if (text) { this.unsent.delete(before); this.unsent.set(this.unsentKey(pane, view), text); }
     }
@@ -113,7 +114,7 @@ Object.assign(ScholiumRunner, {
     // the last run of a view that failed without an answer carries a retry on its failure line; on the annotation tab, a
     // run of words to the session. A queued message that failed has its Retry on its row
     const failedLast = !live && index === (view.runCount || 0) - 1 && !run.answer.length && !!view.pane && (view.kind === "chat" || !!run.turn)
-      && !this.busy(view.shownKey)
+      && !this.viewBusy(view)
       && !this.queue.some(j => j.failed && this.keyOf(j.att) === view.shownKey && (j.kind || "chat") === view.kind && (j.conv || null) === (view.shownConv || null));
     let retryable = failedLast ? [...run.lead, ...run.other].filter(e => e.kind === "final" && e.error).pop() : null;
     const line = e => {
@@ -492,9 +493,18 @@ Object.assign(ScholiumRunner, {
     }
   },
 
-  // a run replaces whatever the panes of its paper show on its tab with its transcript
+  // a run's transcript in the panes of its paper: an annotation's on its tab, a chat's where its conversation is the one shown
   startPanes(run) {
-    for (const pane of this.panes.values()) if (pane.keys.includes(run.key)) this.showLive(pane, run);
+    const shows = pane => (pane.shownKey ? pane.shownKey === run.key && (pane.shownConv || null) === (run.conv || null) : this.chosenNow(run.key, run));
+    for (const pane of this.panes.values()) if (pane.keys.includes(run.key) && (run.kind === "annotate" || shows(pane))) this.showLive(pane, run);
+  },
+
+  // whether a chat's run is of the conversation the paper's messages go to, as the index says that was read; without one,
+  // the paper's only run is
+  chosenNow(key, run) {
+    const index = this.indexes.get(key);
+    if (index && Object.prototype.hasOwnProperty.call(index, "chat")) return (index.chat || null) === (run.conv || null);
+    return this.paperRuns(key).filter(r => r.kind === "chat").length < 2;
   },
 
   succeeded(result) {
@@ -542,11 +552,10 @@ Object.assign(ScholiumRunner, {
     try {
       const tab = pane.tab;
       const view = this.viewOf(pane, tab);
-      // the run of the tab: of the conversation shown, else one of the paper's of this kind
-      const run = this.runOfView(view) || pane.keys.map(k => this.paperRuns(k).find(r => r.kind === tab)).find(Boolean) || null;
+      const run = this.paneRun(pane);
       const running = !!run;
       const pending = view.shownPath && this.pendingLogs.get(view.shownPath);
-      const queuedAt = this.queue.findIndex(j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === tab && !this.isHeld(j));
+      const queuedAt = this.queue.indexOf(this.tabNext(pane));
       // a chat's outcome is its conversation's; the annotation tab's line has a deletion's only (an annotation's is its card)
       const latest = notes => notes.filter(Boolean).sort((a, b) => b.at - a.at)[0] || null;
       const note = tab === "annotate" ? latest(pane.keys.map(k => this.notes.get(`${k}/annotate`)))
@@ -587,10 +596,9 @@ Object.assign(ScholiumRunner, {
       pane.state.title = [running ? this.runningTitle(run) : lines.join(" · "), title].filter(Boolean).join("\n");
       this.show(pane.state, lines.length > 0);
       const busy = !!running || queuedAt >= 0;
-      // any run of the paper, of either tab
-      const any = pane.keys.some(k => this.busy(k));
-      // no ✎ on the questions while a run of the chat goes or waits
-      pane.chatView.className = "scholium-view chat" + (this.busyKind(pane, "chat") ? " busy" : "");
+      // no ✎ on the questions while a run of the conversation goes or waits
+      const chatBusy = this.tabBusy(pane, "chat");
+      pane.chatView.className = "scholium-view chat" + (chatBusy ? " busy" : "");
       if (pane.editing) pane.editing.fit();   // ✓ of a question being edited, off while the chat runs
       // the views of the tabs and the dot on the tab whose run goes on out of sight
       this.show(pane.chatView, tab === "chat");
@@ -608,15 +616,24 @@ Object.assign(ScholiumRunner, {
       // an annotation waits behind the paper's chat; not behind another annotation
       pane.annotGo.disabled = this.busyKind(pane, "annotate") || readOnly;
       this.show(pane.resume, !!hold);
-      // the conversations of the tab stay as they are while its run goes or waits; the agent while any run of the paper does
-      pane.agent.disabled = any;
-      pane.newChat.disabled = busy || !pane.shownConv;
-      pane.historyButton.disabled = busy;
-      if (busy) this.closePopover(pane, "history");
+      // the agent stays while the conversation shown or the paper's annotation runs or waits
+      pane.agent.disabled = chatBusy || this.busyKind(pane, "annotate");
+      // another conversation of the paper that runs or waits: a dot on the history, whose row says so
+      pane.newChat.disabled = !pane.shownConv;
+      // the open list says which conversations run now
+      if (pane.popover && pane.popover.name === "history") {
+        const going = JSON.stringify([...this.active].concat(this.queue.filter(j => !this.isHeld(j))).filter(j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === "chat")
+          .map(j => [j.conv || null, !!this.runOfJob(j)]));
+        if (pane.popover.going !== going) {
+          pane.popover.going = going;
+          this.renderHistory(pane).catch(e => this.log("history failed: " + e));
+        }
+      }
+      pane.historyButton.className = pane.historyButton.className.replace(/ others$/, "") + (this.othersGoing(pane) ? " others" : "");
       const asking = running ? !!run.asking : queuedAt >= 0 && this.asking(this.queue[queuedAt]);
       // a question while the conversation is a question's; a follow-up once it has turns of another kind (an earlier
       // version's annotation), and while such a run goes or waits
-      pane.busy = this.busyKind(pane, tab);
+      pane.busy = this.tabBusy(pane, tab);
       this.show(pane.composer, !readOnly);
       this.paintHeld(pane);
       this.paintSaved(pane);
@@ -691,8 +708,7 @@ Object.assign(ScholiumRunner, {
     text.className = "scholium-quote-text";
     text.textContent = this.quoteLabel(q);
     const drop = this.iconButton(pane.doc, "close", this.text("quoteRemove"), () => {
-      pane.quote = null;
-      this.paintQuote(pane);
+      this.setQuote(pane, null);
       try { pane.input.focus(); } catch (e) {}
     });
     pane.quoteBox.replaceChildren(text, drop);
@@ -705,14 +721,21 @@ Object.assign(ScholiumRunner, {
     }
   },
 
+  // whether a conversation of the paper other than the one the Chat tab shows runs or waits
+  othersGoing(pane) {
+    const other = j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === "chat" && (j.conv || null) !== (pane.shownConv || null);
+    return [...this.active].some(other) || this.queue.some(j => other(j) && !this.isHeld(j));
+  },
+
   // whether the Scholium section of the paper with this key is on screen in the focused window, on the tab of a run of
-  // this kind; it then shows what a corner notice or the system notification would say
-  paneInView(key, kind = "chat") {
+  // this kind, with a chat's conversation; it then shows what a corner notice or the system notification would say
+  paneInView(key, kind = "chat", conv = undefined) {
     for (const [body, pane] of this.panes) {
       try {
         const win = pane.doc.defaultView;
         if (!pane.seen || !pane.keys.includes(key) || body.isConnected === false || !win || !win.document.hasFocus()) continue;
         if (pane.tab !== kind) continue;   // the other tab shows nothing of it
+        if (kind === "chat" && conv !== undefined && (pane.shownConv || null) !== (conv || null)) continue;
         if (typeof body.checkVisibility === "function" && !body.checkVisibility({ visibilityProperty: true })) continue;
         return true;
       } catch (e) {}

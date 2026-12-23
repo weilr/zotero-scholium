@@ -35,7 +35,7 @@ Object.assign(ScholiumRunner, {
   // the user's words in place as a box, with their quote: ✓ or the send shortcut asks again, ✕ or Esc leaves them, as
   // does ✓ on the words and quote as they were. The paper's annotation leaves the chat free
   startEdit(view, run, said) {
-    if (view.pane && this.busy(view.shownKey, "chat")) return;
+    if (view.pane && this.viewBusy(view)) return;
     if (view.editing) this.stopEdit(view);
     const doc = view.doc, prompt = run.prompt;
     let quote = prompt.quote || null;
@@ -56,7 +56,7 @@ Object.assign(ScholiumRunner, {
     input.setAttribute("no-windows-native", "true");
     input.value = prompt.text;
     // while the chat runs, the box and its words stay until it is free
-    const busy = () => !!view.pane && this.busy(view.shownKey, "chat");
+    const busy = () => !!view.pane && this.viewBusy(view);
     const submit = () => {
       const say = String(input.value || "").trim();
       if (!say || busy()) { fit(); return; }
@@ -116,7 +116,7 @@ Object.assign(ScholiumRunner, {
   async editTurn(view, prompt, say, quote = null) {
     const pane = view.pane, key = view.shownKey, conv = view.shownConv;
     say = String(say || "").trim();
-    if (!pane || !key || !conv || !say || this.busy(key, "chat") || !this.localApiReady()) return false;
+    if (!pane || !key || !conv || !say || this.busy(key, "chat", conv) || !this.localApiReady()) return false;
     const path = this.convPath(key, conv), id = `${key}/${conv}`;
     await this.flushLog(path);
     if (this.pendingLogs.has(path)) {

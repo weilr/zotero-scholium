@@ -291,6 +291,8 @@ var texts = h => {
     continuedNotice: "已在背景接著上次的對話處理。",
     askNotice: "已在背景開始回答。過程見項目窗格的 Scholium 區塊。",
     resumeNow: "現在繼續",
+    convRunning: "正在回答",
+    convWaiting: "等待中",
     limitTitle: name => `${name} 額度已用完`,
     throttleTitle: name => `${name} 服務暫時限流`,
     pausedState: (time, name) => `${name} 額度已用完，${time} 重設後自動繼續`,

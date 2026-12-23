@@ -851,7 +851,7 @@ SCENARIOS = r"""
     const other = [pane.popover.name, pane.popover.node.children.map(c => c.textContent).length > 0 && !pane.popover.node.children.some(c => c.className.startsWith('scholium-history'))];
     pane.historyButton.click(); await settle(50);
     pane.input.type('hello'); pane.send.click(); await settle(30);
-    const busy = pane.popover;
+    const busy = pane.popover && pane.popover.name;
     await settle(200);
     const g = harness({ groups: { 2: { groupID: 777 } } });
     g.runner.start('x');
@@ -1558,7 +1558,7 @@ def test_history_is_a_layer_of_this_pdfs_conversations(facts):
     assert h["after"] == [None, True] and h["shown"] == "回答 1"
 
 
-def test_the_history_layer_toggles_is_placed_for_its_rows_and_goes_when_the_paper_runs(facts):
+def test_the_history_layer_toggles_is_placed_for_its_rows_and_stays_while_the_paper_runs(facts):
     f = facts["historyLayer"]
     assert f["english"] == [["Problem", "Contributions", "Method", "Experiments"],
                             ["What problem does this paper address?", "What are its main contributions?",
@@ -1566,7 +1566,7 @@ def test_the_history_layer_toggles_is_placed_for_its_rows_and_goes_when_the_pape
     assert f["opened"] == ["history", True, ["scholium-history-empty"]]
     assert f["toggled"] is None, "the button closes its own layer"
     assert f["other"] == ["menu", True], "rows drawn late do not land in another layer"
-    assert f["busy"] is None, "no layer while the paper runs"
+    assert f["busy"] == "history", "the other conversations are at hand while one runs"
     assert f["group"] == [] and f["groupSaved"] is False, "a group library's paper has its saved prompts, as in My Library"
 
 

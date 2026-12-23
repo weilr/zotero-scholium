@@ -132,6 +132,8 @@ var ScholiumRunner = {
   codexMcp: new Map(),      // a configuration's folder -> the names of its MCP servers to switch off in a Codex thread (codexServerNames)
   codexListed: new Set(),   // the folders whose servers Codex listed in this session, or for which the list after a run was tried
   codexRefresh: null,       // the Codex server listing them after a run
+  unsentQuotes: new Map(),  // the passage that goes with the next question about an item, until it is sent (setQuote)
+  unsentPapers: new Map(),  // the other papers above the box of an item left meanwhile: { others, othersFor }
   codexRefused: new Set(),  // the names a thread refused as servers of config.toml, in this session
   CODEX_LIST_MS: 10000,     // the longest a run waits for the servers' list, when Codex never listed them
   CHECK_MS: 10000,          // the longest the setup check waits for a program's answer
@@ -510,6 +512,8 @@ var ScholiumRunner = {
       appliedBy: (a, d) => zh ? `上次由 ${a} 在 ${d} 写入` : `Last written by ${a} on ${d}`,
       newChat: zh ? "新对话" : "New chat",
       historyButton: zh ? "历史" : "History",
+      convRunning: zh ? "正在回答" : "Answering",
+      convWaiting: zh ? "等待中" : "Waiting",
       historyEmpty: zh ? "没有别的对话。" : "No other conversations.",
       starter1: zh ? "这篇论文要解决什么问题？" : "What problem does this paper address?",
       starter2: zh ? "主要贡献有哪几点？" : "What are its main contributions?",

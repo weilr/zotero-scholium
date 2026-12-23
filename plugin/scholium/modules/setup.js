@@ -39,7 +39,7 @@ Object.assign(ScholiumRunner, {
   steerable(pane, job = null) {
     const key = job ? this.keyOf(job.att) : null, kind = job ? job.kind || "chat" : null;
     const run = !job ? this.paneRun(pane)
-      : job.conv ? this.runOfConv(key, kind, job.conv) : this.paperRuns(key).find(r => r.kind === kind) || null;
+      : job.conv || kind === "chat" ? this.runOfConv(key, kind, job.conv) : this.paperRuns(key).find(r => r.kind === kind) || null;
     if (!run || !pane.keys.includes(run.key) || run.kind !== pane.tab || run.source.compact) return false;
     // a turn being stopped takes no more words
     const current = run.current;

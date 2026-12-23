@@ -127,21 +127,29 @@ Object.assign(ScholiumRunner, {
     }
     if (!this.alive(running) || running.stopAsked) return this.halted(job, running);   // the plugin stopped, or ■, meanwhile
     // The pending queue confirmation also keeps the previous session across an update during the first log write.
+    let begun = null;   // the chat's conversation this run made
     let made = job.annotate && job.annotationQueue && job.annotationQueue.conv === job.conv ? job.annotationQueue : null;
     if (!job.conv) {
       if (job.annotate) {
         made = job.annotationQueue || { rows: null };
         made.before = (await this.index(key)).annotation[agent] || null;
       }
-      job.conv = await this.newConv(key, agent, job.say || this.text("annotateThis"), job.kind || "chat");
-      if (made) made.conv = job.conv;
-      // the messages queued meanwhile go on with this conversation, held still when they were
-      for (const q of this.queue) {
-        if (!q.qid || q.conv || this.keyOf(q.att) !== key || (q.kind || "chat") !== (job.kind || "chat")) continue;
-        const was = this.queueKey(q);
-        q.conv = job.conv;
-        if (this.heldQueues.delete(was)) this.heldQueues.add(this.queueKey(q));
-      }
+      await this.newConv(key, agent, job.say || this.text("annotateThis"), job.kind || "chat", id => {
+        job.conv = running.conv = id;
+        if (made) made.conv = id;
+        // the messages queued meanwhile go on with this conversation, held still when they were
+        for (const q of this.queue) {
+          if (!q.qid || q.conv || this.keyOf(q.att) !== key || (q.kind || "chat") !== (job.kind || "chat")) continue;
+          const was = this.queueKey(q);
+          q.conv = id;
+          if (this.heldQueues.delete(was)) this.heldQueues.add(this.queueKey(q));
+        }
+        running.path = this.convPath(key, id);
+        this.livePanes(running);
+        // what was typed to it before it had its id goes on with it, also when no section shows it now
+        if ((job.kind || "chat") === "chat") this.moveUnsent(job.att, "", id);
+      });
+      if (!job.annotate && (job.kind || "chat") === "chat") begun = job.conv;
     }
     const logPath = this.convPath(key, job.conv);
     running.conv = job.conv;
@@ -179,6 +187,11 @@ Object.assign(ScholiumRunner, {
         job.conv = null;
         job.logged = false;
         job.typed = made.typed || [];
+      } else if (begun) {   // a new conversation again, its words in the box
+        await this.unmakeConv(key, agent, { conv: begun }).catch(err => this.log("conversation not undone: " + err));
+        this.moveUnsent(job.att, begun, "");
+        job.conv = null;
+        job.logged = false;
       }
       throw e;
     }

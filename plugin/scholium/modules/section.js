@@ -75,6 +75,7 @@ Object.assign(ScholiumRunner, {
     const pane = this.panes.get(body);
     if (!pane) return;
     try { if (pane.observer) pane.observer.disconnect(); } catch (e) {}
+    this.keepPapers(pane);
     this.releaseFit(pane);
     this.releaseLayer(pane);
     this.panes.delete(body);
@@ -224,10 +225,11 @@ Object.assign(ScholiumRunner, {
     return true;
   },
 
-  // the run of the tab a section shows: of the conversation shown, else one of its paper's of the tab's kind
+  // the run of the tab a section shows: of the conversation shown, or the paper's annotation
   paneRun(pane) {
-    const view = this.viewOf(pane, pane.tab);
-    return this.runOfView(view) || pane.keys.map(k => this.paperRuns(k).find(r => r.kind === pane.tab)).find(Boolean) || null;
+    const view = this.viewOf(pane, pane.tab), chat = pane.tab === "chat";
+    return this.runOfView(view) || pane.keys.map(k => (chat ? this.runOfConv(k, "chat", view.shownConv) : this.paperRuns(k).find(r => r.kind === pane.tab)))
+      .find(Boolean) || null;
   },
 
   // whether a first Esc asks to stop: pressed a moment ago, on the run that still goes on. Once that run ends or another
@@ -240,17 +242,13 @@ Object.assign(ScholiumRunner, {
   // tab's queued messages stay, held until Resume, as Codex holds its queue after an interruption
   stopFromPane(pane) {
     const run = this.paneRun(pane);
-    // the conversation ■ is for: the run's, else the one shown; words queued without one yet are the shown one's
+    // the conversation ■ is for: the run's, else the one shown
     const conv = run ? run.conv || null : this.viewOf(pane, pane.tab).shownConv || null;
-    const mine = j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === pane.tab && (!j.conv || j.conv === conv);
+    const annot = pane.tab === "annotate";
+    const mine = j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === pane.tab && ((j.conv || null) === conv || (annot && !j.conv));
     for (const j of this.queue) if (j.qid && mine(j)) this.heldQueues.add(this.queueKey(j));
     if (run) this.cancel(run);
-    else {
-      // what waits of this conversation; when only another one's waits (■ shows for the paper's tab), that
-      const waits = j => !j.qid && pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === pane.tab;
-      const own = this.queue.some(j => waits(j) && (!j.conv || j.conv === conv));
-      this.dequeue(pane.keys, pane.tab, own ? { rows: false, conv } : { rows: false });
-    }
+    else this.dequeue(pane.keys, pane.tab, annot ? { rows: false } : { rows: false, conv });
   },
 
   paintHint(pane) {
@@ -316,7 +314,7 @@ Object.assign(ScholiumRunner, {
       const go = doc.createElement("button");
       go.className = "scholium-button small";
       go.textContent = this.text("compactButton");
-      go.disabled = !view.shownKey || this.busy(view.shownKey) || !view.shownConv || !(c && c.used > 0);
+      go.disabled = !view.shownKey || this.viewBusy(view) || !view.shownConv || !(c && c.used > 0);
       go.addEventListener("click", () => {
         this.closePopover(pane, "context");
         this.compactFromPane(pane).catch(e => this.log("compact failed: " + e));
@@ -536,6 +534,13 @@ Object.assign(ScholiumRunner, {
 
   paneViews(pane) { return [pane, pane.annot]; },
 
+  // whether what a section shows on a tab has a run going on or waiting: the conversation of the Chat tab, the paper's
+  // annotation on the other
+  tabBusy(pane, kind) {
+    if (kind === "annotate") return this.busyKind(pane, kind);
+    return pane.shownKey ? this.viewBusy(pane) : pane.keys.some(k => this.busy(k, "chat", null));
+  },
+
   // whether a section's paper has a run of this kind going on or waiting; a held queued message does not wait for a run
   busyKind(pane, kind) {
     return [...this.active].some(j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === kind)
@@ -558,7 +563,7 @@ Object.assign(ScholiumRunner, {
 
   renderPane(doc, body, item) {
     const old = this.panes.get(body);
-    if (old) { this.releaseFit(old); this.releaseLayer(old); }
+    if (old) { this.keepPapers(old); this.releaseFit(old); this.releaseLayer(old); }
     body.replaceChildren();
     const keys = this.paneKeys(item);
     // shownKey, shownConv, shownPath: the conversation shown; live while that is the transcript of the running or latest
@@ -650,7 +655,7 @@ Object.assign(ScholiumRunner, {
     pane.state = div("scholium-state");          // one line of small text at the right
     // Continue now: the runs of the agent whose limit the tab's next run waits for
     pane.resume = this.paneButton(doc, this.text("resumeNow"), () => {
-      const next = this.queue.find(j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === pane.tab && !this.isHeld(j));
+      const next = this.tabNext(pane);
       const hold = next && this.heldByLimit(next);
       if (hold) this.resumeQueue(hold.agent, hold.home);
     }, "quiet small");
@@ -674,12 +679,14 @@ Object.assign(ScholiumRunner, {
     pane.foldOpen = new Map();
     pane.tab = old ? old.tab : "chat";
     const pending = this.pendingQuote(pane, keys);
-    if (pending) { pane.quote = pending; pane.tab = "chat"; }
-    else pane.quote = old && old.item === item ? old.quote || null : null;   // a quote is of the item it was chosen for
-    // the other papers of a question about several: those Ask Scholium (N papers) chose, else the ones the section had
-    const papers = this.pendingPapersOf(keys);
+    if (pending) { this.unsentQuotes.set(this.itemKey(pane), pending); pane.tab = "chat"; }
+    pane.quote = this.unsentQuotes.get(this.itemKey(pane)) || null;   // a quote is of the item it was chosen for (setQuote)
+    // the other papers of a question about several: those Ask Scholium (N papers) chose, else the ones the item had, for
+    // the conversation they were chosen for (showConversation)
+    const papers = this.pendingPapersOf(keys), kept = this.unsentPapers.get(this.itemKey(pane));
     if (papers) Object.assign(pane, { others: papers.papers.slice(), othersFor: "pending", preferKey: papers.key, tab: "chat" });
-    else Object.assign(pane, old && old.item === item ? { others: old.others || [], othersFor: old.othersFor } : { others: [], othersFor: undefined });
+    else Object.assign(pane, kept ? { others: kept.others.slice(), othersFor: kept.othersFor }
+                                  : { others: [], othersFor: old && old.item === item ? old.othersFor : undefined });
     // below the transcript, a message box as in a chat: a question or extra instructions for a new run, or a
     // follow-up; it grows with the text
     // the saved prompts above the chat's box (paintSaved)
@@ -739,7 +746,7 @@ Object.assign(ScholiumRunner, {
     this.watchFit(pane);
     this.watchOpen(pane);
     // the running paper's transcript at once; another conversation once its log is read (loadHistory)
-    for (const k of keys) for (const r of this.paperRuns(k)) this.showLive(pane, r);
+    for (const k of keys) for (const r of this.paperRuns(k)) if (r.kind === "annotate" || this.chosenNow(k, r)) this.showLive(pane, r);
     this.paintPane(pane);
     // a passage or papers asked about before the section was drawn: the words to them go in the box
     if (pending || papers) { try { pane.input.focus(); } catch (e) {} }

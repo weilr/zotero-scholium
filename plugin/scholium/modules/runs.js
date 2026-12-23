@@ -191,15 +191,23 @@ Object.assign(ScholiumRunner, {
     if (!Object.keys(this.paused).length) this.paused = null;
   },
 
-  // the pause a queued run waits for: its agent's, or that of a run of its paper's tab ahead of it, which goes first
+  // the next run of the tab a section shows that waits in the queue: of the conversation shown, or an annotation
+  tabNext(pane) {
+    const conv = this.viewOf(pane, pane.tab).shownConv || null;
+    return this.queue.find(j => pane.keys.includes(this.keyOf(j.att)) && (j.kind || "chat") === pane.tab && !this.isHeld(j)
+                                && (pane.tab === "annotate" || (j.conv || null) === conv)) || null;
+  },
+
+  // the pause a queued run waits for: its agent's, or that of a run of its conversation (of its paper's annotation) ahead of
+  // it, which goes first
   heldByLimit(job) {
     if (!this.paused) return null;
     const own = this.pauseOfJob(job);
     if (own) return own;
-    const kind = job.kind || "chat";
+    const kind = job.kind || "chat", same = j => kind === "annotate" || (j.conv || null) === (job.conv || null);
     for (const j of this.queue) {
       if (j === job) break;
-      if (this.keyOf(j.att) === this.keyOf(job.att) && (j.kind || "chat") === kind && !this.isHeld(j) && this.pauseOfJob(j)) return this.pauseOfJob(j);
+      if (this.keyOf(j.att) === this.keyOf(job.att) && (j.kind || "chat") === kind && same(j) && !this.isHeld(j) && this.pauseOfJob(j)) return this.pauseOfJob(j);
     }
     return null;
   },
@@ -212,7 +220,7 @@ Object.assign(ScholiumRunner, {
   // a short notice in the corner of the window that closes by itself, while Zotero is in front; left out while
   // the paper's Scholium section is on screen, whose state line says the same
   notice(job, text, error = false) {
-    if (!this.focused() || this.paneInView(this.keyOf(job.att), job.kind || "chat")) return;
+    if (!this.focused() || this.paneInView(this.keyOf(job.att), job.kind || "chat", job.conv || null)) return;
     try {
       const pw = new Zotero.ProgressWindow({ closeOnClick: true });
       pw.changeHeadline(this.text("headline"));
@@ -245,7 +253,10 @@ Object.assign(ScholiumRunner, {
     // the sections of the paper take what its log now says of the conversation; without a log, they draw the run ended
     if (job.logPath && !job.logPending) {
       for (const pane of [...this.panes.values()]) {
-        if (pane.keys.includes(this.keyOf(job.att))) this.showConversation(pane).catch(e => this.log("section not shown: " + e));
+        // a section that shows another conversation of the paper stays as it is
+        if (!pane.keys.includes(this.keyOf(job.att))) continue;
+        if (job.kind === "annotate") this.showAnnotation(pane).catch(e => this.log("section not shown: " + e));
+        else if ((pane.shownConv || null) === (job.conv || null)) this.showConversation(pane).catch(e => this.log("section not shown: " + e));
       }
     } else this.settleRun(this.tabOf(job));
   },

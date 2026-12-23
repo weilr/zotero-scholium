@@ -13,7 +13,7 @@ Object.assign(ScholiumRunner, {
         if (ok) this.clearInput(pane);
         // nothing the agent could compact yet (no session of it there), while the paper is free: a word under the box says
         // so, the words stay
-        else if (!(view.shownKey && this.busy(view.shownKey))) this.sayUnderBox(pane, this.text("nothingToCompact"));
+        else if (!this.viewBusy(view)) this.sayUnderBox(pane, this.text("nothingToCompact"));
       }).catch(e => this.log("compact failed: " + e));
       return;
     }
@@ -38,7 +38,7 @@ Object.assign(ScholiumRunner, {
             if (!(await this.send(att, say, { kind: tab, conv: shownConv, quote, papers, steerTarget }))) return;
           }
           if (typed) this.clearSent(pane, tab, say, key);
-          if (quote && pane.quote === quote) { pane.quote = null; this.paintQuote(pane); }
+          if (quote && pane.quote === quote) this.setQuote(pane, null);
         })
         .catch(e => this.log("steer failed: " + e))
         .finally(() => { if (pane.sending === say) pane.sending = null; });
@@ -77,7 +77,7 @@ Object.assign(ScholiumRunner, {
       .then(sent => {
         if (!sent) return false;
         if (typed) this.clearSent(pane, tab, say, key);
-        if (quote && pane.quote === quote) { pane.quote = null; this.paintQuote(pane); }
+        if (quote && pane.quote === quote) this.setQuote(pane, null);
         return true;
       })
       .finally(() => { if (pane.sending === say) pane.sending = null; });
@@ -100,10 +100,10 @@ Object.assign(ScholiumRunner, {
     return !!att && this.send(att, focus, { compact: true, kind: pane.tab, conv: view.shownConv });
   },
 
-  // whether the tab shows a conversation its paper is free to compact (its session is looked up when it is sent)
+  // whether the tab shows a conversation that is free to compact (its session is looked up when it is sent)
   compactable(pane) {
     const view = this.viewOf(pane, pane.tab);
-    return !!pane.item && !!view.shownKey && !!view.shownConv && !this.busy(view.shownKey);
+    return !!pane.item && !!view.shownKey && !!view.shownConv && !this.viewBusy(view);
   },
 
   // the annotation tab's button: the tab's paper annotated anew, with the words in the box as extra wishes; over its
@@ -196,6 +196,31 @@ Object.assign(ScholiumRunner, {
     if (!pane.item) return "";
     const agent = view.kind === "annotate" ? view.shownAgent || this.agent() : "";
     return `${pane.item.libraryID}/${pane.item.key}/${view.kind}/${agent}/${view.shownConv || ""}`;
+  },
+
+  // the passage that goes with the next question of a section, null for none; it stays with the item when the section shows
+  // another one meanwhile
+  setQuote(pane, quote) {
+    const key = this.itemKey(pane);
+    if (key && quote) this.unsentQuotes.set(key, quote);
+    else this.unsentQuotes.delete(key);
+    pane.quote = quote || null;
+    this.paintQuote(pane);
+  },
+
+  // a section's item where it is shown: the library's item pane, or the side pane of a reader's tab, which is a place of
+  // its own
+  itemKey(pane) {
+    let tab = "";
+    try { const details = pane.body.closest("item-details"); tab = (details && details.tabID) || ""; } catch (e) {}
+    return pane.item ? `${pane.item.libraryID}/${pane.item.key}@${tab}` : "";
+  },
+
+  // the other papers chosen for the next question, when a section goes on to another item or is closed
+  keepPapers(pane) {
+    const key = this.itemKey(pane);
+    if (key && (pane.others || []).length) this.unsentPapers.set(key, { others: pane.others, othersFor: pane.othersFor });
+    else this.unsentPapers.delete(key);
   },
 
   keepUnsent(pane) {

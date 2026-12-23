@@ -304,6 +304,8 @@ var texts = h => {
     continuedNotice: "Die Unterhaltung wird im Hintergrund fortgesetzt.",
     askNotice: "Die Antwort wird im Hintergrund erstellt. Der Scholium-Abschnitt im Eintragungsbereich zeigt den Ablauf.",
     resumeNow: "Jetzt fortsetzen",
+    convRunning: "Antwortet",
+    convWaiting: "Wartet",
     limitTitle: name => `Nutzungslimit von ${name} erreicht`,
     throttleTitle: name => `${name} begrenzt derzeit Anfragen`,
     pausedState: (time, name) => `Nutzungslimit von ${name} erreicht; geht nach ${time} automatisch weiter`,
