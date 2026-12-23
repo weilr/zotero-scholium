@@ -270,15 +270,24 @@ Object.assign(ScholiumRunner, {
     }
     quiet.listAfter = !this.codexListed.has(rpc.home);
     if (names && names.length) quiet.config = { mcp_servers: Object.fromEntries(names.map(name => [name, { enabled: false }])) };
-    try {
-      const installed = await rpc.request("plugin/installed", {});
-      for (const market of (installed && installed.marketplaces) || []) {
-        for (const plugin of (market && market.plugins) || []) {
-          if (plugin && plugin.id && plugin.installed && plugin.enabled) quiet.plugins.push(plugin.id);
-        }
-      }
-    } catch (e) { this.log("plugin/installed failed: " + e); }
+    // the plugins as Codex listed them last this session: it takes more than half a second to list them, so only the first
+    // run waits for the list, at its turn (a promise), and the others' answer is for the next one
+    const last = this.codexPlugins.get(rpc.home);
+    const listed = this.listCodexPlugins(rpc).then(ids => { this.codexPlugins.set(rpc.home, ids); return ids; },
+                                                   e => { this.log("plugin/installed failed: " + e); return []; });
+    quiet.plugins = last || listed;
     return quiet;
+  },
+
+  // the ids of the Codex plugins switched on
+  async listCodexPlugins(rpc) {
+    const installed = await rpc.request("plugin/installed", {}), ids = [];
+    for (const market of (installed && installed.marketplaces) || []) {
+      for (const plugin of (market && market.plugins) || []) {
+        if (plugin && plugin.id && plugin.installed && plugin.enabled) ids.push(plugin.id);
+      }
+    }
+    return ids;
   },
 
   // the names of the user's MCP servers to switch off: as Codex listed them last for a configuration's folder (kept as
@@ -539,7 +548,8 @@ Object.assign(ScholiumRunner, {
         const params = { threadId: thread, input, sandboxPolicy: { type: "workspaceWrite", writableRoots: roots, networkAccess: true,
                                                                    excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
         if (model) params.model = model;
-        if (quiet.plugins.length) params.disabledPluginIds = quiet.plugins;
+        const off = await quiet.plugins;
+        if (off.length) params.disabledPluginIds = off;
         const effort = this.runEffort(job);
         if (effort) params.effort = effort;
         needAccount();

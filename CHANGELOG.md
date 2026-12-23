@@ -27,6 +27,8 @@
 - An annotation's prompt holds what the agent read first in several steps: the skill's description, the templates, the
   profile, the paper's record, earlier annotations' samples and the main text. It says whether the highlights need a
   translation.
+- A message to Codex starts about 0.6 s sooner: the list of the Codex plugins to switch off is the last one, and is asked
+  again meanwhile for the next message.
 - The paper's record in that prompt is read from Zotero directly instead of through the skill's `status`. A first step
   that fails is in the run's log with its reason.
 - The setup check's copied text has `~` and `<Zotero data>` in place of the user's folders, and no PDF file names, mail

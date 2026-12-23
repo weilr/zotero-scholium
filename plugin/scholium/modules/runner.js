@@ -129,6 +129,7 @@ var ScholiumRunner = {
   maxRunsObserver: null,    // of the settings' runs at once
   paneID: null,
   citations: new Map(),     // attachment key -> the last 20 papers' verified sentence and figure indexes
+  codexPlugins: new Map(),  // a configuration's folder -> the ids of the Codex plugins switched on, as listed last this session (codexQuiet)
   codexMcp: new Map(),      // a configuration's folder -> the names of its MCP servers to switch off in a Codex thread (codexServerNames)
   codexListed: new Set(),   // the folders whose servers Codex listed in this session, or for which the list after a run was tried
   codexRefresh: null,       // the Codex server listing them after a run
