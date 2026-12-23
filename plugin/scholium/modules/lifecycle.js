@@ -34,6 +34,8 @@ Object.assign(ScholiumRunner, {
       // a handler left registered (see unregisterReaderListener) does nothing once this copy stopped
       const handler = this.menuHandler = event => { if (this.menuHandler === handler) this.contextMenuItem(event); };
       Zotero.Reader.registerEventListener("createViewContextMenu", this.menuHandler, pluginID);
+      const ofOne = this.annotationMenuHandler = event => { if (this.annotationMenuHandler === ofOne) this.annotationMenuItem(event); };
+      Zotero.Reader.registerEventListener("createAnnotationContextMenu", ofOne, pluginID);
     } catch (e) { this.log("context menu not registered: " + e); }
     // the Scholium page of Zotero's settings; Zotero removes it when the plugin stops
     if (Zotero.PreferencePanes && this.rootURI) {
@@ -266,6 +268,8 @@ Object.assign(ScholiumRunner, {
     this.paneID = null;
     unregisterReaderListener("createViewContextMenu", this.menuHandler);
     this.menuHandler = null;
+    unregisterReaderListener("createAnnotationContextMenu", this.annotationMenuHandler);
+    this.annotationMenuHandler = null;
     this.pendingQuotes.clear();
     this.pendingPapers.clear();
     this.prefPaneID = null;

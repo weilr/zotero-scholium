@@ -48,7 +48,7 @@ Object.assign(ScholiumRunner, {
 
   // words into the answer under way, as Codex's Steer: given to the agent without stopping it, and logged as the user's
   async steerFromPane(pane, say, quote = null) {
-    if (!this.steerable(pane)) return false;
+    if (!this.steerable(pane) || (quote && quote.image)) return false;   // a picture goes with a message of its own
     const running = this.paneRun(pane);
     try { await running.current.steer(this.said({ say, quote })); }
     catch (e) { this.log("steer refused: " + e); return false; }

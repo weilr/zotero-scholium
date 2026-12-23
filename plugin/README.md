@@ -365,6 +365,10 @@ history and the annotation sessions are those of that PDF.
   with the page's label where it differs; the box and the transcript show the label, the transcript above the user's
   words. The section drawn for another item has no quote; back at the first one, the quote not sent yet is there again, as
   are the words and the other papers of a question.
+- Asking about an annotation: the context menu of one highlight or underline offers **Ask Scholium** about its text, that of
+  an area (Zotero's *Select area* tool) about its picture. Zotero's image of the area is copied to `<out dir>/figures/`
+  (drawn first when there is none), shown small above the box and in the transcript, attached to the message for Codex and
+  named to Claude Code to open. A question with a picture is queued, not steered into an answer under way.
 - Asking about several papers: with 2 to 8 papers or PDFs selected in the items list, its context menu offers **Ask
   Scholium (N papers)**. It selects the first paper alone and opens its Chat tab on a new conversation, with the other papers as chips above the box; ✕ on a chip leaves that paper out of the
   next messages. A message goes with every paper's `paper.json`, written as for one paper, and a line of the prompt

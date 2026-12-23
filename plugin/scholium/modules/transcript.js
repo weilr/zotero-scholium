@@ -770,7 +770,7 @@ Object.assign(ScholiumRunner, {
     const q = pane.tab === "chat" ? pane.quote : null;
     this.show(pane.quoteBox, !!q);
     // drawn again only when the passage changes, so that ✕ keeps the focus
-    const sig = q ? this.quoteLabel(q) : null;
+    const sig = q ? this.quoteLabel(q) + (q.image ? "\n" + q.image : "") : null;
     if (!q || pane.quoteSig === sig) { pane.quoteSig = sig; return; }
     pane.quoteSig = sig;
     const text = pane.doc.createElement("span");
@@ -780,7 +780,7 @@ Object.assign(ScholiumRunner, {
       this.setQuote(pane, null);
       try { pane.input.focus(); } catch (e) {}
     });
-    pane.quoteBox.replaceChildren(text, drop);
+    pane.quoteBox.replaceChildren(...(q.image ? [this.quoteImage(pane.doc, q)] : []), text, drop);
   },
 
   paintPanes() {

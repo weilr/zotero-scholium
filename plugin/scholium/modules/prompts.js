@@ -497,17 +497,34 @@ Object.assign(ScholiumRunner, {
     const lines = String(q.text).split("\n").map(l => "> " + l).join("\n");
     const zh = this.zh();
     const page = !q.page ? "" : zh ? `第 ${q.page} 页${q.label ? `（页码 ${q.label}）` : ""}` : `page ${q.page}${q.label ? ` (page label ${q.label})` : ""}`;
+    if (q.area) {   // an area of a page: its picture goes with the message, or is opened
+      const codex = job.agent === "codex";
+      if (!q.image || job.areaThere === false) {
+        return (zh ? `用户框选了${page || "PDF 里"}的一块区域来问，但它的图片已经不在了：说明看不到这块区域，请用户重新框选一次再问；不要猜里面是什么。`
+                   : `The user marked an area ${page ? `on ${page}` : "of the PDF"}, but its picture is gone: say that you cannot see it and ask them to mark it again; do not guess what it shows.`)
+          + "\n\n" + job.say;
+      }
+      return (zh ? `用户框选了${page || "PDF 里"}的一块区域，${codex ? "图片已附在这条消息里：先看图再回答" : `图片是 ${q.image}：先用 Read 打开，看过再回答`}。图里读不出的就说读不出，不要编造。`
+                 : `The user marked an area ${page ? `on ${page}` : "of the PDF"}; ${codex ? "its picture is attached to this message: look before you answer" : `its picture is ${q.image}: open it with Read before you answer`}. Say so when something cannot be read off, and make nothing up.`)
+        + "\n\n" + job.say;
+    }
     const lead = zh ? (page ? `用户引用了${page}的这段原文：` : "用户引用了这段原文：")
                     : (page ? `The user quotes this passage from ${page}:` : "The user quotes this passage:");
     return lead + "\n" + lines + "\n\n" + job.say;
   },
 
   // a quoted passage as it is kept: its text, its page in the PDF (as sentences.txt and the citation chips count) and,
-  // where it differs, the page's label; null without text
+  // where it differs, the page's label; of an area also its picture (areaImage), its text being only a name; null without text
   quoteOf(q) {
     if (!q || !q.text) return null;
     const page = String(q.page || ""), label = String(q.label || "");
-    return Object.assign({ text: String(q.text), page }, label && label !== page ? { label } : {});
+    return Object.assign({ text: String(q.text), page }, label && label !== page ? { label } : {},
+                         q.image || q.area ? Object.assign({ area: true }, this.isAreaImage(q.image) ? { image: String(q.image) } : {}) : {});
+  },
+
+  // whether a path is a picture areaImage made: what a log or an update hands over names no other file
+  isAreaImage(path) {
+    return /[\\/]figures[\\/]area-[a-z0-9-]+\.png$/.test(String(path || "")) && !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path) && this.inside(this.root(), path);
   },
 
   // the point an edited question takes the session back to, as it is kept: Claude Code's message or Codex's turn; null
@@ -530,7 +547,7 @@ Object.assign(ScholiumRunner, {
   },
 
   quoteTag(q) {
-    return (q.page ? `[p.${q.page}] ` : "") + `"${q.text}"\n`;
+    return (q.page ? `[p.${q.page}] ` : "") + (q.image ? `(picture: ${q.image})\n` : `"${q.text}"\n`);
   },
 
   // the next message of the paper's conversation: the user's words, or a continuation after the usage limit, a

@@ -106,6 +106,13 @@ Object.assign(ScholiumRunner, {
     return img;
   },
 
+  // the picture of an area asked about, small, above the words
+  quoteImage(doc, q) {
+    const node = this.imageNode(doc, this.quoteLabel(q), q.image);
+    node.className += " scholium-quote-image";
+    return node;
+  },
+
   // a picture over the Zotero window, fitted to it (a small one made larger); a click on it shows it at its own size and
   // back. Esc, × or a click beside it closes it, and the focus goes back where it was. One at a time
   openImageViewer(doc, image) {

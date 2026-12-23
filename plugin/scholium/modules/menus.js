@@ -156,12 +156,52 @@ Object.assign(ScholiumRunner, {
   // Scholium section
   contextMenuItem({ reader, append }) {
     const a = this.readerSelection(reader);
-    if (!a) return;
-    const att = reader && Zotero.Items.get(reader.itemID);
-    if (!att || att.attachmentContentType !== "application/pdf") return;
-    // a reader window of its own (reader.xhtml) has no item pane to ask in
-    try { if (/\/reader\.xhtml(?:[?#]|$)/.test(String(reader._window && reader._window.location && reader._window.location.href))) return; } catch (e) {}
+    if (!a || !this.askedPdf(reader)) return;
     append({ label: this.text("askScholium"), onCommand: () => { this.askAboutSelection(reader, a).catch(e => this.log("ask failed: " + e)); } });
+  },
+
+  // the PDF of a reader whose section can be asked in; null for an EPUB or a snapshot, and for a reader window of its own
+  // (reader.xhtml), which has no item pane
+  askedPdf(reader) {
+    const att = reader && Zotero.Items.get(reader.itemID);
+    if (!att || att.attachmentContentType !== "application/pdf") return null;
+    try { if (/\/reader\.xhtml(?:[?#]|$)/.test(String(reader._window && reader._window.location && reader._window.location.href))) return null; } catch (e) {}
+    return att;
+  },
+
+  // Ask Scholium in the context menu of an annotation: about the text of a highlight or an underline, or about the picture
+  // in an area
+  annotationMenuItem({ reader, params, append }) {
+    const ids = (params && params.ids) || [], att = ids.length === 1 ? this.askedPdf(reader) : null;
+    const ann = att && Zotero.Items.getByLibraryAndKey(att.libraryID, ids[0]);
+    if (!ann) return;
+    const text = ["highlight", "underline"].includes(ann.annotationType) ? String(ann.annotationText || "").replace(/\s+/g, " ").trim() : "";
+    if (!text && ann.annotationType !== "image") return;
+    append({ label: this.text("askScholium"), onCommand: () => {
+      (async () => {
+        let position = null;
+        try { position = JSON.parse(ann.annotationPosition); } catch (e) {}
+        const at = { page: this.pageOf({ position, pageLabel: ann.annotationPageLabel }), label: ann.annotationPageLabel };
+        const image = text ? null : await this.areaImage(att, ann);
+        if (!text && !image) { this.notice({ att }, this.text("areaNoImage"), true); return; }
+        await this.askWith(reader, att, this.quoteOf(Object.assign({ text: text || this.text("areaQuote") }, at, image ? { image } : {})));
+      })().catch(e => this.log("ask failed: " + e));
+    } });
+  },
+
+  // the picture of an area annotation, as a file of the paper's own, which stays as it was asked about when the area is
+  // moved: Zotero's image of it, drawn first when there is none; null when it cannot be had
+  async areaImage(att, ann) {
+    const source = Zotero.Annotations.getCacheImagePath(ann);
+    if (!(await this.exists(source))) {
+      try { await Zotero.PDFWorker.renderAttachmentAnnotations(att.id, true); } catch (e) { this.log("area not drawn: " + e); }
+      if (!(await this.exists(source))) return null;
+    }
+    const dir = PathUtils.join(this.outDir(this.keyOf(att)), "figures");
+    const path = PathUtils.join(dir, `area-${ann.key.toLowerCase()}-${String(ann.dateModified || "").replace(/\D/g, "") || "0"}.png`);
+    await IOUtils.makeDirectory(dir, { createAncestors: true, ignoreExisting: true });
+    await IOUtils.copy(source, path);
+    return path;
   },
 
   // the text selected in a reader: the menu's event does not give it; the reader keeps it, with its page and position,
@@ -177,7 +217,7 @@ Object.assign(ScholiumRunner, {
     return null;
   },
 
-  // the passage goes above the chat's box of the paper's section, in the window of the reader
+  // the selected text, asked about
   async askAboutSelection(reader, a) {
     const att = Zotero.Items.get(reader.itemID);
     if (!att) return;
@@ -202,7 +242,11 @@ Object.assign(ScholiumRunner, {
         } catch (e) {}
       }
     } catch (e) {}
-    const quote = this.quoteOf({ text: String(a.text).replace(/\s+/g, " ").trim(), page: this.pageOf(a), label: a.pageLabel });
+    await this.askWith(reader, att, this.quoteOf({ text: String(a.text).replace(/\s+/g, " ").trim(), page: this.pageOf(a), label: a.pageLabel }));
+  },
+
+  // a passage or a picture goes above the chat's box of the paper's section, in the window of the reader
+  async askWith(reader, att, quote) {
     const pane = this.paneFor(reader._window, this.keyOf(att), reader.tabID || null);
     if (!pane) { this.pendingQuotes.set(this.keyOf(att), { quote, at: Date.now() }); await this.revealSection(reader._window, null, reader.tabID || null); return; }
     this.setQuote(pane, quote);

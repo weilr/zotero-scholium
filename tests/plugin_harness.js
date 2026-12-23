@@ -764,6 +764,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
         if (holds(p)) return { type: 'directory', lastModified: 0, size: 0 };
         throw Error('NotFoundError');
       },
+      copy: async (from, to) => { if (!(from in log.writes)) throw Error('NotFoundError'); log.writes[to] = log.writes[from]; },
       readUTF8: async p => {
         if (readFails && p === PROFILE_PATH) throw Error('NotReadableError');
         log.reads.push(p);

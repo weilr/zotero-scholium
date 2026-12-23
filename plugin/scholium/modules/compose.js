@@ -367,9 +367,9 @@ Object.assign(ScholiumRunner, {
     else if (held) first = this.iconButton(doc, "play", this.text("queuedSend"), () => this.sendQueuedNow(job.qid));
     else {
       first = this.iconButton(doc, "steer", this.text("steerButton"), () => { this.steerQueued(pane, job.qid).catch(e => this.log("steer failed: " + e)); });
-      const can = this.steerable(pane, job);
+      const picture = !!(job.quote && job.quote.image), can = !picture && this.steerable(pane, job);
       first.disabled = !can;
-      first.title = can ? this.text("steerRowTip") : !this.canSteer(job.agent) ? this.text("noSteer", this.agentName(job.agent)) : this.text("steerNotNow");
+      first.title = can ? this.text("steerRowTip") : picture ? this.text("steerPicture") : !this.canSteer(job.agent) ? this.text("noSteer", this.agentName(job.agent)) : this.text("steerNotNow");
     }
     const remove = this.iconButton(doc, "trash", this.text("queuedRemove"), () => this.removeQueued(pane, job.qid));
     const more = this.paneButton(doc, "⋯", e => this.queuedMenu(pane, job, more, this.byKeyboard(e)), "quiet");

@@ -551,6 +551,7 @@ Object.assign(ScholiumRunner, {
         const input = [{ type: "text", text: this.prompt(job, job.own, asText), text_elements: [] }];
         if (skill && !job.paperText && !job.material) input.push({ type: "skill", name: skill.name, path: skill.path });
         for (const f of (job.figures && job.figures.ready) || []) input.push({ type: "localImage", path: f.path });
+        if (job.areaThere) input.push({ type: "localImage", path: job.quote.image });
         const params = { threadId: thread, input, sandboxPolicy: { type: "workspaceWrite", writableRoots: roots, networkAccess: true,
                                                                    excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
         if (model) params.model = model;

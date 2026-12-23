@@ -228,6 +228,8 @@ Object.assign(ScholiumRunner, {
       : question ? await this.preRunQuestion(job, ctx) : null;
     job.paperText = question && !running.stopAsked ? await this.questionText(job) : null;
     job.figures = question && !running.stopAsked ? await this.questionFigures(job, ctx) : null;
+    // the picture of an area asked about is there still (said): not one of a folder moved or cleaned up since
+    job.areaThere = !!(job.quote && job.quote.image) && (await this.exists(job.quote.image));
     job.material = job.annotate && !running.stopAsked ? await this.annotationMaterial(job) : null;
     this.settleParts(job, running);
     if (!this.alive(running)) return;   // the plugin stopped meanwhile

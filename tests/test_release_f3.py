@@ -567,7 +567,7 @@ def test_zotero_7_to_9_keep_the_other_plugins_reader_listeners(facts, version):
 
 def test_zotero_10_unregisters_the_reader_listeners(facts):
     r = facts["readerListeners"]["10.0.7"]
-    assert r["calls"] == ["createViewContextMenu", "renderToolbar"] * 2
+    assert r["calls"] == ["createViewContextMenu", "createAnnotationContextMenu", "renderToolbar"] * 2
     assert r["afterStop"] == ["translate@example:renderTextSelectionPopup", "translate@example:renderToolbar"]
     assert r["stopped"] == {"toolbar": 0, "popup": 0}
     assert r["again"] == {"toolbar": 1, "popup": 1}

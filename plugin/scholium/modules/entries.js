@@ -202,7 +202,8 @@ Object.assign(ScholiumRunner, {
     if (entry.kind === "prompt" && entry.quote) {
       const q = doc.createElement("div");
       q.className = "scholium-prompt-quote";
-      q.textContent = this.quoteLabel(entry.quote);
+      if (entry.quote.image) q.append(this.quoteImage(doc, entry.quote));
+      q.append(doc.createTextNode(this.quoteLabel(entry.quote)));
       node.append(q);
     }
     const content = doc.createElement("span");

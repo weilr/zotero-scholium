@@ -15,6 +15,9 @@
 - Questions about a figure or table are answered from its image: those a question names (图 2, Fig. 3a, Table II) are cut from
   the PDF with their axes and captions before the agent starts and attached to the message for Codex, or opened by Claude
   Code; the others are drawn meanwhile for a later "this figure". The answer shows the figure it explains.
+- **Ask Scholium** in the context menu of an annotation in the PDF reader: about a highlight's or an underline's text, or
+  about the picture in an area (Zotero's *Select area* tool), which goes with the question and is shown in the
+  conversation.
 - `scholium.py figures` writes the figures and tables that `extract` found as images.
 - The annotations of a longer paper appear in the PDF while the agent writes the rest: it writes them in parts, and the
   plugin shows each as soon as it is there. The line of the run says how many are shown. The agent's own `--apply` at the end checks
