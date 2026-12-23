@@ -23,6 +23,7 @@ Requires: PyMuPDF (pip install pymupdf); `uv run scholium.py …` brings Python 
 Usage:   scholium --config config.json [--apply] [--list] [--backend auto|api|plugin|js]
           scholium status ITEM_KEY | --query WORDS [--group ID]
           scholium extract --pdf paper.pdf [--sentences sentences.json] [--out sentences.txt]
+          scholium figures --config paper.json --sentences sentences.json --out DIR [--only "Figure 2"]
           scholium samples [KEY ...] [--query WORDS] [--group ID]
           scholium profile [--from-library | --path]
 """
@@ -2980,6 +2981,115 @@ def extract_main(argv):
     return 0
 
 
+def figure_files(figures):
+    """The image file of each of sentences.json's figures and tables that has a place: figure-2.png, table-1.png; a label that
+    repeats (an appendix's Figure 3) has its page too, figure-3-p14.png. The plugin names them the same way (figureList)."""
+    out, seen = [], set()
+    for f in figures or []:
+        if not f.get("rect"):
+            continue
+        name = re.sub(r"[^A-Za-z0-9.]+", "-", f"{f['kind']}-{f['number']}").strip("-.").lower()
+        if name in seen:
+            name += f"-p{f['page']}"
+        if name in seen:
+            continue
+        seen.add(name)
+        out.append(dict(f, file=name + ".png"))
+    return out
+
+
+def with_labels(page, clip):
+    """A figure's place on its page (points from the top-left corner) with the labels round it, which are text and no drawing:
+    the numbers and titles of its axes, up to 30 pt away beside it and 16 pt above or below. A line of a paragraph is none, nor
+    is a long one."""
+    labels = []
+    wide = lambda s: len(s) + len(CJK_RE.findall(s))   # a Chinese character is as wide as two letters
+    for block in text_lines(page):
+        lines = [(pymupdf.Rect(line["bbox"]), "".join(s["text"] for s in line["spans"]).strip(), line.get("dir", (1, 0)))
+                 for line in block.get("lines", [])]
+        if any(wide(text) > 45 and abs(d[0]) > 0.9 for _, text, d in lines):   # the main text
+            continue
+        labels += [r for r, text, d in lines if text and (wide(text) <= 45 or abs(d[0]) < 0.1)]
+    out = pymupdf.Rect(clip)
+    for _ in range(2):   # an axis's numbers, then its title beyond them
+        for r in labels:
+            beside = r.y0 < out.y1 and r.y1 > out.y0 and r.x0 < out.x1 + 30 and r.x1 > out.x0 - 30
+            along = r.x0 < out.x1 and r.x1 > out.x0 and r.y0 < out.y1 + 16 and r.y1 > out.y0 - 16
+            if (beside or along) and r not in out:
+                out |= r
+    return (out + (-3, -3, 3, 3)) & page.rect
+
+
+FIGURES_DRAWN = 1   # how figures_main draws: images of another way are drawn again
+
+
+def figures_main(argv):
+    """`scholium figures` writes the figures and tables that `extract --sentences` found as images, each with its caption, to
+    look at: figure-2.png, table-1.png. --only "Figure 2" (repeatable) writes just those. An image that is there already
+    and belongs to this PDF and these places is left as it is. Prints their labels, pages and files."""
+    ap = argparse.ArgumentParser(prog="scholium figures", description=figures_main.__doc__)
+    ap.add_argument("--pdf", help="path of the PDF (default: the \"pdf\" key of --config)")
+    ap.add_argument("--config", help="JSON configuration file to take the pdf path from")
+    ap.add_argument("--sentences", metavar="JSON", required=True, help="the JSON file `extract --sentences` wrote for this PDF")
+    ap.add_argument("--out", required=True, help="folder for the images")
+    ap.add_argument("--only", action="append", default=[], metavar="LABEL", help='a figure or table to write, as "Figure 2" or "table 1" (repeatable)')
+    args = ap.parse_args(argv)
+    if pymupdf is None:
+        sys.exit(PYMUPDF_MISSING)
+    pdf = args.pdf or (json.loads(read_text(args.config)).get("pdf") if args.config else None)
+    if not pdf:
+        sys.exit("figures: give --pdf or --config")
+    try:
+        data = json.loads(read_text(args.sentences))
+    except (OSError, ValueError) as e:
+        sys.exit(f"figures: {args.sentences}: {e}")
+    sha = _sha256(pdf)
+    if data.get("pdf_sha256") != sha:
+        sys.exit("figures: the sentences are another PDF's; run extract again")
+    label = lambda s: " ".join(str(s).lower().split())
+    wanted = {label(s) for s in args.only}
+    listed = [f for f in figure_files(data.get("figures")) if not wanted or label(f"{f['kind']} {f['number']}") in wanted]
+    os.makedirs(args.out, exist_ok=True)
+    # what the images were drawn from: the PDF, the places of its figures and the way; those of another are drawn again
+    places = json.dumps([[f.get(k) for k in ("kind", "number", "page", "rect")] for f in data.get("figures") or []])
+    mark = f"{sha} {hashlib.sha256(places.encode('utf8')).hexdigest()[:16]} {FIGURES_DRAWN}"
+    stamp = os.path.join(args.out, "pdf.sha256")
+
+    def drawn_from():
+        try:
+            return read_text(stamp).strip()
+        except OSError:
+            return ""
+    fresh = drawn_from() == mark
+    if not fresh:
+        for name in os.listdir(args.out):
+            if re.fullmatch(r"(?:figure|table)-[a-z0-9.\-]+\.png", name):
+                os.remove(os.path.join(args.out, name))
+        with open(stamp, "w", encoding="utf8") as f:
+            f.write(mark)
+    done = []
+    with pymupdf.open(pdf) as doc:
+        for f in listed:
+            path = os.path.join(args.out, f["file"])
+            if not os.path.exists(path):
+                page = doc[f["page"] - 1]
+                clip = (pymupdf.Rect(f["rect"]) * page.transformation_matrix).normalize() & page.rect
+                if clip.is_empty:
+                    continue
+                clip = with_labels(page, clip)
+                zoom = min(4.0, max(1.5, 1500 / max(clip.width, clip.height)))   # legible labels, no more than an agent takes in
+                tmp = f"{path}.{os.getpid()}.tmp"
+                with open(tmp, "wb") as out:
+                    out.write(page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, annots=False).tobytes("png"))
+                if drawn_from() != mark:   # a run for another PDF or other places began meanwhile: the folder is its
+                    os.remove(tmp)
+                    sys.exit("figures: the paper changed meanwhile")
+                os.replace(tmp, path)
+            done.append({"label": f"{f['kind'].capitalize()} {f['number']}", "page": f["page"], "file": path})
+    print(json.dumps({"figures": done}, ensure_ascii=False, indent=1))
+    return 0
+
+
 GET_ATTEMPTS = 3
 
 
@@ -4758,6 +4868,8 @@ def _main(argv, lock):
         sys.exit(status_main(argv[1:]))
     if argv and argv[0] == "samples":
         sys.exit(samples_main(argv[1:]))
+    if argv and argv[0] == "figures":
+        sys.exit(figures_main(argv[1:]))
     ap = argparse.ArgumentParser(prog="scholium", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True, help="path of the JSON configuration file (see references/configuration.md in the skill)")
     ap.add_argument("--apply", action="store_true", help="write the annotations into Zotero using the backend selected by --backend")

@@ -249,6 +249,8 @@ Object.assign(ScholiumRunner, {
     this.i18n = {};
     this.mathCache.clear();
     this.citations.clear();
+    for (const d of this.figuresDrawn.values()) { try { if (d.proc) d.proc.kill(); } catch (e) {} }
+    this.figuresDrawn.clear();
     try { if (this.codexRefresh) this.codexRefresh.close(); } catch (e) {}
     this.unsent.clear();
     for (const win of this.windows()) this.removeFromWindow(win);

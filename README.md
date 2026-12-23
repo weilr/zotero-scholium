@@ -91,6 +91,7 @@ the Claude Code or Codex installed on your computer on the paper shown.
   words in the conversations of all papers.
 - ✎ on an earlier question asks it again, edited; ↻ under the last answer asks again with the model chosen now. **Undo**
   brings back what it replaced.
+- Ask about a figure or table: the agent looks at its image, and the answer shows it.
 - Saved prompts above the box send with a click.
 - Messages sent while the agent answers wait in a queue you can reorder; with Codex they can steer the answer under
   way.

@@ -461,7 +461,7 @@ Object.assign(ScholiumRunner, {
           for (const x of data.sentences) {
             if (x && Number.isInteger(x.id) && x.page > 0) map.set(x.id, { page: x.page, text: String(x.text || ""), rects: this.positionRects(x.rects) });
           }
-          entry = { stamp, map, figures: this.paperFigures(data.figures, map), pdfHash: data.pdf_sha256, textHash: data.text_sha256 };
+          entry = { stamp, map, figures: this.paperFigures(data.figures, map), listed: this.figureList(data.figures, map), pdfHash: data.pdf_sha256, textHash: data.text_sha256 };
         } else entry = { stamp, map };   // a malformed index is retried when it changes
       }
       if (entry.pdfHash && (pdf || entry !== this.citations.get(key)) && entry.pdfHash !== await this.fileHash(file)) {

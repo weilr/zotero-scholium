@@ -366,6 +366,7 @@ Object.assign(ScholiumRunner, {
       ...this.writeLines(job),
       ...this.languageLines(),
       ...this.annotationLines(job, own),
+      ...this.figureLines(job),
       (job.paperFiles || []).length
         ? "引用上面这篇论文的原句时，每次都在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]），只有这种格式会显示为引用；"
           + `编号来自 extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}。`
@@ -396,6 +397,7 @@ Object.assign(ScholiumRunner, {
       ...this.writeLines(job),
       ...this.languageLines(),
       ...this.annotationLines(job, own),
+      ...this.figureLines(job),
       (job.paperFiles || []).length
         ? "When you quote a sentence of the paper above, always put its sentence number after it as [#123] (several: [#12][#15]); only that form "
           + `shows as a citation. The numbers come from extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}.`
@@ -439,6 +441,7 @@ Object.assign(ScholiumRunner, {
       ...this.scriptLines(job).map(l => "- " + l),
       ...this.writeLines(job),
       ...this.annotationLines(job, own).map(l => "- " + l),
+      ...this.figureLines(job).map(l => "- " + l),
       ...this.papersLines(job),
       "",
       "这是从 Zotero 里发来的无人值守任务：不要向用户提问，不要启动子代理。只回答，不写批注和笔记；用户在问题里明确要求时，才按技能的流程写入 Zotero。",
@@ -470,6 +473,7 @@ Object.assign(ScholiumRunner, {
       ...this.scriptLines(job).map(l => "- " + l),
       ...this.writeLines(job),
       ...this.annotationLines(job, own).map(l => "- " + l),
+      ...this.figureLines(job).map(l => "- " + l),
       ...this.papersLines(job),
       "",
       "This is an unattended task sent from Zotero: do not ask the user anything and do not start sub-agents. Only answer; write no annotations "
@@ -552,6 +556,7 @@ Object.assign(ScholiumRunner, {
         ...changed,
         ...this.writeLines(job),
         ...this.questionPreLines(job),
+        ...this.figureLines(job, false),
         ...this.papersLines(job),
         "",
         this.said(job),
@@ -564,6 +569,7 @@ Object.assign(ScholiumRunner, {
         ...changed,
         ...this.writeLines(job),
         ...this.questionPreLines(job),
+        ...this.figureLines(job, false),
         ...this.papersLines(job),
         "",
         this.said(job),

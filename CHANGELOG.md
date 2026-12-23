@@ -12,6 +12,10 @@
 - Under an answer, on hover: ↻ (**Answer again**) on the last one, with the agent and the model chosen now and **Undo**,
   and a button that saves the question and its answer as a note.
 - The configuration's name on the chip, under its answers and in the usage limit's line.
+- Questions about a figure or table are answered from its image: those a question names (图 2, Fig. 3a, Table II) are cut from
+  the PDF with their axes and captions before the agent starts and attached to the message for Codex, or opened by Claude
+  Code; the others are drawn meanwhile for a later "this figure". The answer shows the figure it explains.
+- `scholium.py figures` writes the figures and tables that `extract` found as images.
 - The annotations of a longer paper appear in the PDF while the agent writes the rest: it writes them in parts, and the
   plugin shows each as soon as it is there. The line of the run says how many are shown. The agent's own `--apply` at the end checks
   the whole set, keeps what is there and corrects it; what a chat wrote or you deleted meanwhile stays as it is. After ■

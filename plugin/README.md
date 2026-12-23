@@ -152,6 +152,11 @@ For a question, the plugin checks the PDF and the full text against
 the SHA-256 hashes in `sentences.json`. It extracts missing text for a new session and refreshes stale text for
 both new questions and follow-ups. Extraction starts with the paper shown and has a total budget of 180 seconds.
 The prompt identifies scans so the agent can answer from the record and notes. The agent runs `status` as needed.
+When a paper has figures or tables that `extract` found, a session's first question lists their images in `<out
+dir>/figures/`. Those that a question or its quoted passage names (three at most) are written before the agent starts, within
+15 s, by the skill's `figures`; Codex gets them with the message (`localImage`), Claude Code is told to open them. All others
+are drawn once a session while the agent works. A later question is told of them again when it is about a picture
+(`FIGURE_WORDS`). With a copy of the skill of before `figures` nothing of this happens.
 A question is told to read the paper with the skill's `status` and `extract` and to write to Zotero only when it asks for that. A session
 that has not seen the paper's annotations of the tool is told how many there are and, when the plugin saw them
 written, the configuration that wrote them, the agent and the time (kept in `<out dir>/applied.json`: a write whose output says it was applied, also "partial", is kept whatever the exit
@@ -594,6 +599,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `edit.js` | editing a question, undoing an edit |
 | `runs.js` | starting runs, the pauses for usage limits, the end of a run |
 | `agents.js` | a run and its log, Claude Code, cancelling |
+| `figures.js` | the paper's figures and tables as images for a question |
 | `parts.js` | an annotation shown while it is written, part by part; one that ended early goes on |
 | `prerun.js` | the plugin's own first steps of a run (the paper's record, the skill's extract and samples) and what an annotation's prompt holds, what the skill's script held back and the user confirmed |
 | `report.js` | Report a problem: the last failures, a text without the user's folders, the bug report's form |

@@ -227,6 +227,7 @@ Object.assign(ScholiumRunner, {
     job.pre = running.stopAsked ? null : job.annotate && !job.say && !job.compact ? await this.preRun(job, ctx)
       : question ? await this.preRunQuestion(job, ctx) : null;
     job.paperText = question && !running.stopAsked ? await this.questionText(job) : null;
+    job.figures = question && !running.stopAsked ? await this.questionFigures(job, ctx) : null;
     job.material = job.annotate && !running.stopAsked ? await this.annotationMaterial(job) : null;
     this.settleParts(job, running);
     if (!this.alive(running)) return;   // the plugin stopped meanwhile
@@ -235,7 +236,7 @@ Object.assign(ScholiumRunner, {
     // the file where this run notes what it holds back starts empty (keepHeld)
     if (job.confirmed === undefined) job.confirmed = this.confirmedFor(job, key);
     if (await this.exists(this.heldPath(key, job.conv))) await IOUtils.remove(this.heldPath(key, job.conv), { ignoreAbsent: true }).catch(() => {});
-    if (running.stopAsked || (job.pre && job.pre.cancelled)) ctx.current = { key, proc: null, cancelled: true };
+    if (running.stopAsked || (job.pre && job.pre.cancelled) || (job.figures && job.figures.cancelled)) ctx.current = { key, proc: null, cancelled: true };
     else if (job.pre && job.pre.scanned && !question) this.scannedEnd(ctx);   // a question goes on, told the PDF is a scan
     else {
       try { await (agent === "codex" ? this.runCodex(program, ctx) : this.runClaude(program, ctx)); }
