@@ -208,9 +208,22 @@ const runLines = h => Object.entries(h.log.writes).filter(([k]) => /conversation
     const none = r.configDir('claude');
     s.chooseConfig('claude', '2'); s.removeConfig('claude', '2');
     await s.saveConfig('claude', { name: 'Later', dir: C }); const later = r.configDir('claude'); s.removeConfig('claude', '2');
+    // a folder in other words is the same one; renamed on the disk it keeps its model; a program pasted with quotes
+    const real = r.isFolder; r.isFolder = async () => true;
+    const words = []; for (const d of [B + '/./', B + '/../' + B.split('/').pop(), B.replace(/\//g, '//'), B.replace(/\//g, '\\')]) words.push(await s.saveConfig('claude', { name: 'x', dir: d }));
+    const typed = ['D:\\', '"D:/a b/"', '\\\\srv\\share\\x\\', '~/x'].map(d => r.folderTyped(d));
+    s.chooseConfig('claude', '1'); r.setPref('claudeModel', 'haiku'); await s.saveConfig('claude', { id: '1', name: 'Work one', dir: 'D:/moved' });
+    const moved = [r.config('claude').dir, r.modelPref('claude')]; await s.saveConfig('claude', { id: '1', name: 'Work one', dir: B }); s.chooseConfig('claude', '');
+    // the same folder in another spelling stays as it was written, for what is kept of it
+    r.setConfigs('claude', [{ id: '1', name: 'Work one', dir: 'd:\\work\\\\b\\' }]); s.chooseConfig('claude', '1'); r.setPref('claudeModel', 'haiku');
+    await s.saveConfig('claude', { id: '1', name: 'New name', dir: 'D:/Work/b' }); const spelled = [r.config('claude').dir, r.config('claude').name, r.modelPref('claude')];
+    r.setConfigs('claude', [{ id: '1', name: 'Work one', dir: B }]); s.chooseConfig('claude', '');
+    const late = await s.saveConfig('claude', { name: 'late', dir: 'D:/late', wanted: () => false }), after = r.configs('claude').length; r.isFolder = real;
+    const exists = r.exists; r.exists = async p => p === 'D:/bin/claude.exe'; r.setPref('claudePath', ' "D:/bin/claude.exe" '); const program = await r.findClaude(); r.exists = exists; r.setPref('claudePath', '');
+    const more = { words, typed, moved, spelled, late, after, program, home: r.home() };
     h.store.set(P + 'configs', '{broken'); const broken = r.configs('claude');
     h.store.set(P + 'configs', JSON.stringify({ claude: [{ id: '1', name: 'a' }, null, { id: '2', name: 'b', dir: B, key: 'sk-secret' }] })); const odd = r.configs('claude');
-    const out = { said, list, chosen, renamed, none, removed: r.configDir('claude'), later, broken, odd, own,
+    const out = { more, said, list, chosen, renamed, none, removed: r.configDir('claude'), later, broken, odd, own,
                   login: [r.loginText('claude', r.text('notSignedIn', 'claude'), B), r.loginText('codex', r.text('notSignedIn', 'codex'), ''), r.loginText('claude', r.text('notSignedIn', 'claude'), 'D:/$&')] };
     r.stop();
     const mac = harness({ os: 'Darwin', prefs: { [P + 'configs']: CONFIGS, [P + 'claudeConfig']: '1' }, logs: FOLDERS });
@@ -335,14 +348,26 @@ def test_a_folder_that_is_not_there_starts_nothing(facts, agent):
 
 def test_saving_choosing_and_removing(facts):
     s = facts["saving"]
+    B, C = (p.replace("/", "\\") for p in (globals()["B"], globals()["C"]))   # as Windows takes them
     assert s["said"] == ["请选择一个已有的文件夹。"] * 2 + ["", "配置「Work one」已经在用这个文件夹。", "", ""]
     assert s["list"]["claude"]["items"] == [{"id": "1", "name": "Work one", "dir": B}, {"id": "2", "name": "codex-c", "dir": C}]
     assert s["list"]["codex"]["items"] == [{"id": "1", "name": "codex-c", "dir": C}] and s["list"]["claude"]["own"] == s["own"]
     assert s["chosen"] == C and s["renamed"] == [{"id": "2", "name": "Renamed", "dir": C}, C] and s["none"] == "" and s["removed"] == s["later"] == "", "one added later is not chosen by itself"
-    assert s["broken"] == [] and s["odd"] == [{"id": "2", "name": "b", "dir": B}], "only the three fields are taken"
+    assert s["broken"] == [] and s["odd"] == [{"id": "2", "name": "b", "dir": B.replace("\\", "/")}], "only the three fields are taken"
+    B = B.replace("\\", "/")
     assert f'$env:CLAUDE_CONFIG_DIR="{B}"; claude' in s["login"][0] and "Claude Code" in s["login"][0]
     assert "CODEX_HOME" not in s["login"][1] and 'CLAUDE_CONFIG_DIR="D:/$&"; claude' in s["login"][2]
     assert s["mac"] == f'run CLAUDE_CONFIG_DIR="{B}" claude'
+
+
+def test_a_folder_and_a_program_as_they_are_typed(facts):
+    m = facts["saving"]["more"]
+    assert m["words"] == ["配置「Work one」已经在用这个文件夹。"] * 4
+    assert m["typed"] == ["D:\\", "D:\\a b", "\\\\srv\\share\\x", m["home"] + "/x"]
+    assert m["moved"] == ["D:\\moved", "haiku"], "the model chosen goes along"
+    assert m["spelled"] == ["d:\\work\\\\b\\", "New name", "haiku"]
+    assert m["late"] == "" and m["after"] == 1, "cancelled while the folder was looked at"
+    assert m["program"] == "D:/bin/claude.exe"
 
 
 def test_manage_opens_the_settings_and_leaves_the_choice(facts):
@@ -416,6 +441,37 @@ const rows = () => all(box).filter(n => n.attrs.type === 'radio').map(n => [n.id
   await formBox().fire('keydown', esc);
   out.escaped = [!input('scholium-config-name-input'), calls.filter(c => c[0] === 'save').length];
   state.codex.chosen = '9'; win.listeners.focus(); out.refreshed = rows();
+  // what is typed in a form stays when another configuration is chosen or removed
+  state.claude.items.push({ id: '3', name: 'Third', dir: 'Z' }); win.listeners.focus();
+  await find('scholium-config-add')[1].fire('command');
+  input('scholium-config-name-input').value = 'New one'; input('scholium-settings-config-folder-input').value = 'N';
+  await find('scholium-config-remove').find(b => b.id === 'scholium-config-remove-claude-3').fire('command');
+  out.typed = [input('scholium-config-name-input').value, input('scholium-settings-config-folder-input').value];
+  // Cancel while the folder is looked at: nothing is saved, and a form opened meanwhile stays
+  const save = Scholium.saveConfig; let look = null, asked = null;
+  Scholium.saveConfig = async (a, c) => { await new Promise(r => { look = r; }); asked = c.wanted(); return ''; };
+  const saving = find('scholium-config-save')[0].fire('command');
+  await find('scholium-config-cancel')[0].fire('command');
+  await find('scholium-config-edit')[0].fire('command');
+  look(); await saving; await new Promise(r => setTimeout(r, 5));
+  out.cancelled = [asked, !!input('scholium-config-name-input')];
+  Scholium.saveConfig = save; await find('scholium-config-cancel')[0].fire('command');
+  // a form left for another one has its words again when it is opened again, not once it was cancelled
+  await find('scholium-config-add')[1].fire('command'); input('scholium-config-name-input').value = 'Draft';
+  await find('scholium-config-edit')[0].fire('command'); const other = input('scholium-config-name-input').value;
+  await find('scholium-config-add')[1].fire('command'); out.draft = [other, input('scholium-config-name-input').value];
+  await find('scholium-config-cancel')[0].fire('command'); await find('scholium-config-add')[1].fire('command'); out.draft.push(input('scholium-config-name-input').value);
+  await find('scholium-config-cancel')[0].fire('command');
+  calls.splice(calls.findIndex(c => c[0] === 'remove'), 1);
+  // the words of a configuration that was removed do not come back with a later one of its id
+  state.claude.items.push({ id: '7', name: 'Old', dir: 'OLD' }); win.listeners.focus();
+  const button = id => all(box).find(n => n.id === id);
+  await button('scholium-config-edit-claude-7').fire('command'); input('scholium-config-name-input').value = 'Old changed';
+  await button('scholium-config-edit-claude-1').fire('command'); await find('scholium-config-cancel')[0].fire('command');
+  await button('scholium-config-remove-claude-7').fire('command'); calls.splice(calls.findIndex(c => c[0] === 'remove'), 1);
+  state.claude.items.push({ id: '7', name: 'New', dir: 'NEW' }); win.listeners.focus();
+  await button('scholium-config-edit-claude-7').fire('command'); out.anew = [input('scholium-config-name-input').value, input('scholium-settings-config-folder-input').value];
+  await find('scholium-config-cancel')[0].fire('command'); state.claude.items.pop(); win.listeners.focus();
   await find('scholium-config-remove')[0].fire('command');
   out.calls = calls; out.last = rows();
   process.stdout.write(JSON.stringify(out));
@@ -433,6 +489,9 @@ def test_the_settings_page_adds_edits_chooses_and_removes():
     assert p["added"][-1] == ["scholium-config-codex-9", False] and p["addFocus"] is True
     assert p["editing"] == ["Work", "W"] and p["formStays"] is True and p["escaped"] == [True, 2]
     assert ["scholium-config-codex-9", True] in p["refreshed"]
+    assert p["typed"] == ["New one", "N"] and p["cancelled"] == [False, True]
+    assert p["anew"] == ["New", "NEW"]
+    assert p["draft"] == ["Work", "Draft", ""]
     assert p["calls"] == [["choose", "claude", "1"], ["save", "codex", {"id": None, "name": "Team", "dir": ""}],
                           ["save", "codex", {"id": None, "name": "Team", "dir": "T"}], ["remove", "claude", "1"]]
     assert [r[0] for r in p["last"]] == ["scholium-config-claude-own", "scholium-config-codex-own", "scholium-config-codex-9"]

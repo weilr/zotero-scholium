@@ -53,7 +53,7 @@ Object.assign(ScholiumRunner, {
     node.append(go,
                 this.iconButton(doc, "edit", this.text("savedEdit"), () => this.editSaved(pane, at)),
                 this.iconButton(doc, "trash", this.text("savedDelete"), () => this.removeSaved(at)));
-    node.addEventListener("dragstart", e => { pane.dragSaved = at; try { e.dataTransfer.setData("text/plain", String(at)); } catch (err) {} });
+    node.addEventListener("dragstart", e => { pane.dragSaved = at; try { e.dataTransfer.setData("text/plain", p.prompt); } catch (err) {} });
     node.addEventListener("dragend", () => { pane.dragSaved = null; });
     node.addEventListener("dragover", e => { if (typeof pane.dragSaved === "number") e.preventDefault(); });
     node.addEventListener("drop", e => {
@@ -76,9 +76,9 @@ Object.assign(ScholiumRunner, {
   },
 
   // the row as a small editor of one saved prompt (at -1: a new one at the end): its label and its words; ✓ or
-  // Ctrl/⌘+Enter keeps it, ✕ or Esc leaves the row as it was
-  editSaved(pane, at) {
-    const doc = pane.doc, was = at >= 0 ? this.savedPrompts()[at] || null : null;
+  // Ctrl/⌘+Enter keeps it, ✕ or Esc leaves the row as it was. draft: the words of an editor that a redrawn section had
+  editSaved(pane, at, draft = null) {
+    const doc = pane.doc, was = draft ? draft.was : at >= 0 ? this.savedPrompts()[at] || null : null;
     const editor = doc.createElement("div");
     editor.className = "scholium-saved-editor";
     const label = doc.createElement("input");
@@ -86,21 +86,23 @@ Object.assign(ScholiumRunner, {
     label.setAttribute("no-native", "true");
     label.setAttribute("no-windows-native", "true");
     label.placeholder = this.text("savedLabel");
-    label.value = was ? was.label : "";
+    label.value = draft ? draft.label : was ? was.label : "";
     const words = doc.createElement("textarea");
     words.className = "scholium-saved-prompt";
     words.setAttribute("rows", "2");
     words.setAttribute("no-native", "true");
     words.setAttribute("no-windows-native", "true");
     words.placeholder = this.text("savedPrompt");
-    words.value = was ? was.prompt : "";
+    words.value = draft ? draft.prompt : was ? was.prompt : "";
     const close = () => { pane.savedEdit = null; pane.savedSig = null; this.paintSaved(pane); };
     const keep = () => {
       const prompt = String(words.value || "").trim();
       if (!prompt) return;
       const item = { label: String(label.value || "").trim() || this.promptLabel(prompt), prompt };
       const list = this.savedPrompts();
-      if (at >= 0 && at < list.length) list[at] = item;
+      // the one that was opened, wherever it is by now: the list may have changed in another section
+      const now = was ? list.findIndex(p => p.label === was.label && p.prompt === was.prompt) : -1;
+      if (now >= 0) list[now] = item;
       else list.push(item);
       pane.savedEdit = null;
       pane.savedSig = null;
@@ -122,9 +124,9 @@ Object.assign(ScholiumRunner, {
     tools.append(no, ok);
     editor.append(label, words, tools);
     fit();
-    pane.savedEdit = { at, editor };
+    pane.savedEdit = { at, editor, draft: () => ({ was, label: label.value, prompt: words.value }) };
     pane.saved.replaceChildren(editor);
-    try { (was ? words : label).focus(); } catch (e) {}
+    if (!draft) { try { (was ? words : label).focus(); } catch (e) {} }
   },
 
   // a saved prompt goes at once; Undo brings it back to its place for a few seconds

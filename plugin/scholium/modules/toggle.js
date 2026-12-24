@@ -9,7 +9,8 @@ var ScholiumToggle = {
   proto: null,              // ReaderInstance.prototype, once reached through a reader
   original: null,
   wrapper: null,
-  hooks: [],                // [object, property, replacement] used until the prototype is reached
+  hooks: [],                // [object, property, replacement, the object's own before] used until the prototype is reached
+  turn: null,               // the switch of the open readers under way (setShown)
 
   log(msg) { Zotero.debug("[scholium] " + msg); },
 
@@ -54,29 +55,32 @@ var ScholiumToggle = {
   hook() {
     const self = this, R = Zotero.Reader;
     if (Array.isArray(R._readers)) {
-      const push = R._readers.push;
+      const push = R._readers.push, own = Object.prototype.hasOwnProperty.call(R._readers, "push");
       const replacement = function () {
         for (const r of arguments) self.patch(r);
         return push.apply(this, arguments);
       };
       R._readers.push = replacement;
-      this.hooks.push([R._readers, "push", replacement]);
+      this.hooks.push([R._readers, "push", replacement, own ? push : null]);
     }
     if (typeof R.openPreview === "function") {
-      const openPreview = R.openPreview;
+      const openPreview = R.openPreview, own = Object.prototype.hasOwnProperty.call(R, "openPreview");
       const replacement = async function () {
         const reader = await openPreview.apply(this, arguments);
         if (reader && self.patch(reader)) self.hideLoaded(reader);
         return reader;
       };
       R.openPreview = replacement;
-      this.hooks.push([R, "openPreview", replacement]);
+      this.hooks.push([R, "openPreview", replacement, own ? openPreview : null]);
     }
   },
 
   unhook() {
-    for (const [obj, prop, replacement] of this.hooks) {
-      if (obj[prop] === replacement) delete obj[prop];
+    // back to what was there: the object's own, which another plugin may have put there, or its prototype's
+    for (const [obj, prop, replacement, own] of this.hooks.reverse()) {   // the last one put there first
+      if (obj[prop] !== replacement) continue;
+      if (own) obj[prop] = own;
+      else delete obj[prop];
     }
     this.hooks = [];
   },
@@ -111,7 +115,12 @@ var ScholiumToggle = {
     catch (e) { this.log("preference not saved: " + e); }
     const readers = Array.from(Zotero.Reader._readers || []);
     for (const reader of readers) this.repaint(reader);
-    await Promise.all(readers.map(reader => this.refresh(reader).catch(e => this.log("refresh failed: " + e))));
+    // one switch after another, each as the button is by then: a click while the pictures of areas are read would else be
+    // overtaken by the switch before; none after the plugin stopped, which shows them all
+    const turn = (this.turn || Promise.resolve())
+      .then(() => this.active && Promise.all(readers.map(reader => this.refresh(reader).catch(e => this.log("refresh failed: " + e)))));
+    this.turn = turn.catch(() => {});
+    await turn;
   },
 
   async refresh(reader) {

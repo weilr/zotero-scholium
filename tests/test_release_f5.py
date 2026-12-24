@@ -258,7 +258,7 @@ const refused = (p, t) => /"subtype":"run"/.test(t);
   // a question whose connection failed, stopped during the wait for its second try: no "Worked for" line
   {
     const h = harness({ locale: 'en-US', scripts: [[SCRIPT[0], ev({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.', session_id: 'S1' })]] });
-    h.runner.NET_RETRY_MS = 60000;
+    h.runner.NET_WAITS_MS = [60000];
     h.runner.start('x');
     const pa = await h.pane(h.item1); await settle(40);
     const P = pa.pane();

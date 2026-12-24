@@ -374,13 +374,20 @@ SCENARIOS = r"""
     const p = await h.pane(h.item1);
     await settle(40);
     const input = p.pane().input;
-    Object.defineProperty(input, 'scrollHeight', { get() { return Math.max(1, Math.ceil(String(this.value).length / 10)) * 24; } });
+    const plain = Object.getOwnPropertyDescriptor(El.prototype, 'scrollHeight');
+    Object.defineProperty(El.prototype, 'scrollHeight', { configurable: true, get() {
+      return this.className === 'scholium-input' ? Math.max(1, Math.ceil(String(this.value).length / 10)) * 24 : plain.get.call(this); } });
+    // what is written into the box by the plugin itself: any of it would empty the box's Undo
+    let words = input.value; const written = [];
+    Object.defineProperty(input, 'value', { get: () => words, set(v) { written.push(v); words = v; } });
     h.runner.paintPanes();
     const empty = input.style.height;
     input.type('short');
     const typed = input.style.height;
     input.type('');
-    facts.inputHeight = { placeholder: input.placeholder, empty, typed, cleared: input.style.height, value: input.value };
+    facts.inputHeight = { placeholder: input.placeholder, empty, typed, cleared: input.style.height, value: input.value, written,
+                          left: p.pane().composer.children.filter(c => c.tagName === 'textarea').length };
+    Object.defineProperty(El.prototype, 'scrollHeight', plain);
   }
 
   // extra instructions with a new run, then a follow-up that continues its conversation
@@ -1412,7 +1419,7 @@ SCENARIOS = r"""
     const retry = {};
     for (const [name, first, second] of [['ok', ROUTING, CODEX_SCRIPT], ['again', DISCONNECTED, ROUTING]]) {
       const h = harness({ prefs: { 'extensions.scholium.agent': 'codex' }, codex: { scripts: [first, second] } });
-      h.runner.NET_RETRY_MS = 60000;
+      h.runner.NET_WAITS_MS = [60000];
       h.runner.start('x');
       const p = await h.pane(h.item1);
       await h.runner.annotate([h.item1], { extra: '只标注方法部分' });
@@ -1432,7 +1439,7 @@ SCENARIOS = r"""
     }
     // cancelling while the paper waits for its second try
     const h = harness({ prefs: { 'extensions.scholium.agent': 'codex' }, codex: { scripts: [ROUTING] } });
-    h.runner.NET_RETRY_MS = 60000;
+    h.runner.NET_WAITS_MS = [60000];
     h.runner.start('x');
     const p = await h.pane(h.item1);
     await h.runner.annotate([h.item1]);
@@ -1454,7 +1461,7 @@ SCENARIOS = r"""
     // Claude Code: an API connection error before any tool, then a run
     const h3 = harness({ scripts: [[SCRIPT[0], ev({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.', session_id: 'S1' })],
                                    SCRIPT.concat([LAST, RESULT])] });
-    h3.runner.NET_RETRY_MS = 60000;
+    h3.runner.NET_WAITS_MS = [60000];
     h3.runner.start('x');
     const p3 = await h3.pane(h3.item1);
     await h3.runner.annotate([h3.item1]);
@@ -2730,7 +2737,7 @@ BRIEF = "高亮 28 条（核心 12 条）\n页边批注 9 条\n无剩余警告" 
 ASK = "向这篇论文提问"   # the chat's placeholder while its conversation is a question's
 HISTORY_HEAD = "下面是这段对话之前的内容（Zotero 里保存的记录），每轮注明是谁回答的；轮次编号用户看不到，提到之前的内容时说它讲了什么，不要说第几轮："   # a new session's conversation, as text
 HISTORY_END = "——以上是之前的对话，新消息如下——"
-CLOSING = ("改了批注时，结束时最后一行只写一句：改了什么，剩余警告，写成“剩余警告：…”（没有时写“剩余警告：无”）；"
+CLOSING = ("改了批注时，结束时最后一行只写一句：改了什么（以输出里的 changes 为准，和用户要的不符就先改对；说到某一条时写出它的几个字，如“错误分析有两处”那条 [#25]，不要只写编号），剩余警告，写成“剩余警告：…”（没有时写“剩余警告：无”）；"
            "用户这次的要求带来的数量变化（例如核心高亮因此超出范围）不算警告。只回答问题时不写这一行。")   # the end of a follow-up's prompt
 DONE_NOTICE = ["完成 · Ns"] + BRIEF.split("\n")   # a harness run's own time, read through run_time
 DONE_STATE = "完成 · 26 轮 · 2,568k tokens"   # the time is on the run's folded steps
@@ -3443,7 +3450,8 @@ def test_a_log_that_refuses_a_write_a_moment_loses_nothing(facts):
 
 def test_an_empty_message_box_fits_its_placeholder(facts):
     assert facts["inputHeight"] == {"placeholder": "Ask about this paper",
-                                    "empty": "48px", "typed": "24px", "cleared": "48px", "value": ""}
+                                    "empty": "48px", "typed": "24px", "cleared": "48px", "value": "",
+                                    "written": ["short", ""], "left": 1}, "the box is written by the user alone"
 
 
 def test_extra_instructions_and_follow_ups_continue_the_conversation(facts):
@@ -3706,7 +3714,7 @@ def test_codex_usage_limit_waits_for_the_reset(facts):
 
 def test_codex_failures_are_reported(facts):
     f = facts["codexFailed"]
-    assert f["entries"] == [["scholium-entry result", "⎿ 412 sentences"], ["scholium-card failed", "stream disconnected before completion重试"]]
+    assert f["entries"] == [["scholium-entry result", "⎿ 412 sentences"], ["scholium-card failed", "stream disconnected before completion重试"]], "a gateway answered (502): not the network"
     assert f["state"] is None and f["paused"] is None
     assert f["turns"] == 1 and f["queue"] == 0   # a tool had run: no second try
     assert f["notices"][-1]["descriptions"] == ["失败 · stream disconnected before completion"]
@@ -3723,9 +3731,9 @@ def test_codex_failures_are_reported(facts):
 def test_a_failed_connection_gets_one_more_try(facts):
     r = facts["retry2"]
     w = r["ok"]["waiting"]
-    assert w["state"] == "等待第二次尝试" and w["kind"] == "scholium-state paused", "the transcript says why"
-    assert w["last"] == [["scholium-entry final error", "workspace routing discovery timed out"],
-                         ["scholium-entry info", "连接失败，30 秒后自动重试一次"]], "no card: the second try comes by itself"
+    assert w["state"] == "60 秒后重试" and w["kind"] == "scholium-state paused", "the transcript says why"
+    assert w["last"] == [["scholium-entry final error", "连不上 Codex 的服务：请检查网络或代理，然后重试。（workspace routing discovery timed out）"],
+                         ["scholium-entry info", "60 秒后自动重试（1/1）"]], "no card: the second try comes by itself"
     assert w["stopShown"] is True and w["queue"] == [["ATT1", True]] and w["job"] is None
     assert w["notices"] == 1 and w["notifications"] == 0 and w["turns"] == 1   # only the start notice so far
     ok = r["ok"]
@@ -3734,19 +3742,17 @@ def test_a_failed_connection_gets_one_more_try(facts):
     # one log, the first try kept: two starts, the retry line between them
     assert ok["marks"] == ["prompt", "prefailed", "retry", "prefailed", "counts"] and ok["inits"] == 2   # the extra instructions are logged once
     assert ok["runs"] == [["codex", "批注这篇\n附加要求：只标注方法部分"], ["codex", None]], "the second try is the same turn"
-    assert ok["entries"][:4] == [["scholium-entry prompt", "批注这篇\n附加要求：只标注方法部分"],
-                                 ["scholium-entry final error", "workspace routing discovery timed out"],
-                                 ["scholium-entry info", "连接失败，30 秒后自动重试一次"], ["scholium-entry text", "先提取句子。"]]
+    assert ok["entries"][:2] == [["scholium-entry prompt", "批注这篇\n附加要求：只标注方法部分"], ["scholium-entry text", "先提取句子。"]], "the failed try is over"
     assert ok["notifications"] == []
     again = r["again"]
     assert again["turns"] == 2 and again["queue"] == 0 and again["state"] is None
-    assert again["cards"] == [["scholium-card failed", "workspace routing discovery timed out重试"]], "the last try's card, with Retry"
+    assert again["cards"] == [["scholium-card failed", "连不上 Codex 的服务：请检查网络或代理，然后重试。（workspace routing discovery timed out）重试"]], "the last try's card, with Retry"
     assert again["marks"] == ["prompt", "prefailed", "retry", "prefailed"] and again["notifications"] == []
     assert again["waiting"]["last"][0] == ["scholium-entry final error", "stream disconnected before completion"]
     assert r["cancelled"] == {"queue": 0, "turns": 1, "last": ["scholium-card failed", "已取消重试"], "active": 0}
     assert r["refused"] == {"turns": 1, "queue": 0}
     c = r["claude"]
-    assert c["waiting"] == {"state": "等待第二次尝试", "calls": 1}
+    assert c["waiting"] == {"state": "60 秒后重试", "calls": 1}
     assert c["calls"] == 2 and run_time(c["cards"]) == [CARD]
     assert c["resumed"] is False and c["prompts"] == 2
     assert r["claudeActed"] == {"calls": 1, "queue": 0}
@@ -3858,10 +3864,11 @@ def test_a_question_starts_a_conversation_that_answers_without_annotating(facts)
         "这是从 Zotero 里发来的无人值守任务：不要向用户提问，不要启动子代理。只回答，不写批注和笔记；用户在问题里明确要求时，才按技能的流程写入 Zotero。",
         "/data/scholium/papers/ATT1/paper.json 是插件的文件，只读，不要修改：只有 extract（代替 --pdf）和 --list 用 --config "
         "/data/scholium/papers/ATT1/paper.json。你的配置另写一个文件，放在输出目录里（如 /data/scholium/papers/ATT1/config-CONV.json），"
-        "从 /data/scholium/papers/ATT1/paper.json 的四个键写起，--apply 用它。不要把 PDF 路径、论文标题或其他题录写进命令行。",
+        "--apply 用它；PDF 路径、key 和输出目录不用写，脚本从旁边的 paper.json 取。不要把 PDF 路径、论文标题或其他题录写进命令行。",
         "这台电脑没有装 uv：用 python 运行 scholium.py。",
         "这篇论文目前没有本工具的批注。",
-        "引用论文原句时，在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]）；编号来自 extract --config /data/scholium/papers/ATT1/paper.json "
+        "论文里的做法、数字和结论，后面紧跟着写它出自哪一句的编号 [#123]：写在句子里面、标点之前，讲这篇论文的每一段都要有，不要攒到段末一起写，例如“每个段"
+           "落先编码成向量 [#45]，再由门控决定保留多少历史 [#47]；召回率因此提高 4.2 个百分点 [#123]，耗时只增加 6% [#126]”。一处一两个就够；只有 [#123] 这种格式会显示为引用。编号来自 extract --config /data/scholium/papers/ATT1/paper.json "
         "--sentences /data/scholium/papers/ATT1/sentences.json --out /data/scholium/papers/ATT1/sentences.txt（已有就直接读 sentences.txt）。",
         "回答里不提 sentences.txt、文件、脚本或命令，也不解释句子编号或为什么没有引用；不要另写“Sources:”之类的来源行，引用写 [#123] 即可。",
         "回答里的公式写成 LaTeX：行内用 $…$，单独成行用 $$…$$；写进 Zotero 的批注和笔记仍按技能的写法。",
@@ -3913,7 +3920,7 @@ def test_a_questions_follow_ups_failures_and_races(facts):
                           "设 cleanup: true 整份重写（阅读笔记也改时再设 note_replace: true）；不要另写只含新条目的配置。")
     assert e["followUp"] == ("下面是用户在 Zotero 里针对这篇论文发来的后续消息。仍是无人值守：不要向用户提问，不要启动子代理。"
                              "只是提问就直接回答；用户明确要求写批注或笔记时，才按技能的流程写入 Zotero。\n\n那它的损失函数呢？\n\n"
-                             "写入了 Zotero 时，结束时最后一行只写一句：改了什么，剩余警告。只回答问题时不写这一行。"), "no configuration to rewrite whole"
+                             "写入了 Zotero 时，结束时最后一行只写一句：改了什么（以输出里的 changes 为准，和用户要的不符就先改对；说到某一条时写出它的几个字，如“错误分析有两处”那条 [#25]，不要只写编号），剩余警告。只回答问题时不写这一行。"), "no configuration to rewrite whole"
     assert e["resumes"] == [False, True, False, False], "each annotation opens a session of its own"
     assert e["failed"] == {"session": "Q1", "question": True, "placeholder": ASK}, "a failed annotation leaves the question's conversation as it was"
     race = facts["askRace"]
@@ -4051,7 +4058,7 @@ def test_new_chat_and_history(facts):
     assert c["afterFire"] == 0, "a conversation gone for good leaves the layer's rows"
     assert c["followPrompt"] == ("下面是用户在 Zotero 里针对这篇论文发来的后续消息。仍是无人值守：不要向用户提问，不要启动子代理。"
                                  "只是提问就直接回答；用户明确要求写批注或笔记时，才按技能的流程写入 Zotero。\n\n接着第一段\n\n"
-                                 "写入了 Zotero 时，结束时最后一行只写一句：改了什么，剩余警告。只回答问题时不写这一行。"), \
+                                 "写入了 Zotero 时，结束时最后一行只写一句：改了什么（以输出里的 changes 为准，和用户要的不符就先改对；说到某一条时写出它的几个字，如“错误分析有两处”那条 [#25]，不要只写编号），剩余警告。只回答问题时不写这一行。"), \
         "a question's conversation without annotations is not told they are gone"
     d = c["deleting"]
     assert d["rows"][2] == "已删除「第二个问题」撤销" and d["files"] == 3 and d["timers"] == [6000], "for a moment it can be brought back"

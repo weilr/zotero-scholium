@@ -29,6 +29,27 @@ Object.assign(ScholiumRunner, {
   // the name of a conversation's configuration without its extension; its parts add -1, -2, ...
   configStem(conv) { return conv ? `config-${conv}` : "config"; },
 
+  // a JSON text the agent wrote, read through the slips the skill's script reads through too (mended_json): a comma too many
+  // or missing between entries, and a backslash that is no escape
+  agentsJSON(text) {
+    text = String(text).replace(/^\ufeff/, "");
+    const parts = text.split(/("(?:[^"\\]|\\[\s\S])*(?:"|$))/), open = [];
+    parts.forEach((s, i) => {   // a name twice in one entry: two that ran together, of which one would be lost
+      if (!(i % 2)) { for (const c of s) { if (c === "{" || c === "[") open.push(c === "{" ? new Set() : null); else if (c === "}" || c === "]") open.pop(); } return; }
+      const names = open[open.length - 1];
+      if (!names || !/^\s*:/.test(parts[i + 1] || "")) return;
+      if (names.has(s)) throw new SyntaxError("a name twice in one entry");
+      names.add(s);
+    });
+    try { return JSON.parse(text); } catch (e) {}
+    return JSON.parse(parts.map((s, i) => {
+      if (i % 2 && i > 2 && parts[i - 1].trim() === ":" && /^"(?:pdf|out_dir|sentences|note_html|data_dir)"$/.test(parts[i - 2]) && /^"(?:[A-Za-z]:\\[^\\"]|\\\\[^\\"])/.test(s)) return s.replace(/\\+/g, (m, at) => "\\".repeat(at === 1 ? 4 : 2));   // a path with single backslashes
+      if (i % 2) return s.replace(/\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})|\\/g, m => (m.length > 1 ? m : "\\\\")).replace(/\n/g, "\\n").replace(/\r/g, "").replace(/\t/g, "\\t");
+      s = s.replace(/,(\s*,)+/g, ",").replace(/,(\s*[}\]])/g, "$1").replace(/([}\]])(\s*)(?=[{[])/g, "$1,$2");
+      return i > 0 && i < parts.length - 1 && /^\s+$|[}\]]\s*$/.test(s) ? s.replace(/\s*$/, m => "," + m) : s;
+    }).join(""));
+  },
+
   // the agent wrote a file: a part of its annotation, with its text when the event has it, is shown
   async partWritten(ctx, path, text = null) {
     const { job, running } = ctx;
@@ -37,7 +58,7 @@ Object.assign(ScholiumRunner, {
     const n = name.startsWith(stem) ? Number((/^(\d+)\.json$/.exec(name.slice(stem.length)) || [])[1]) : 0;
     if (!n) return;
     let part = null;
-    try { part = JSON.parse(text === null ? await IOUtils.readUTF8(PathUtils.join(this.outDir(ctx.key), name)) : text); } catch (e) { return; }
+    try { part = this.agentsJSON(text === null ? await IOUtils.readUTF8(PathUtils.join(this.outDir(ctx.key), name)) : text); } catch (e) { return; }
     if (!part || typeof part !== "object") return;
     const list = k => (Array.isArray(part[k]) ? part[k] : []);
     if (!list("highlights").length && !list("summaries").length) return;
@@ -53,7 +74,7 @@ Object.assign(ScholiumRunner, {
     for (let n = 1; n < top; n++) {
       if (ctx.parts.has(n)) continue;
       try {
-        const part = JSON.parse(await IOUtils.readUTF8(PathUtils.join(this.outDir(ctx.key), `${name}-${n}.json`)));
+        const part = this.agentsJSON(await IOUtils.readUTF8(PathUtils.join(this.outDir(ctx.key), `${name}-${n}.json`)));
         const list = k => (Array.isArray(part[k]) ? part[k] : []);
         ctx.parts.set(n, { highlights: list("highlights"), summaries: list("summaries") });
       } catch (e) {}

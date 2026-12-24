@@ -90,13 +90,15 @@ Object.assign(ScholiumRunner, {
     // another run of a conversation whose question was edited a moment ago: the edit can no longer be undone
     if (!job.edited && job.conv) this.endReplaced(`${key}/${job.conv}`);
     this.startPanes(running);
-    this.notice(job, this.text(job.compact ? "compacting" : job.annotate || (!job.say && !job.resume) ? "typical" : job.question ? "askNotice" : "continuedNotice"));
+    if (!job.retried) this.notice(job, this.text(job.compact ? "compacting" : job.annotate || (!job.say && !job.resume) ? "typical" : job.question ? "askNotice" : "continuedNotice"));
     this.refresh();
     this.tick(running).catch(() => {});
     if (running.stopAsked) return this.halted(job, running);   // ■ while the log was read
-    const program = agent === "codex" ? await this.findCodex() : await this.findClaude();
+    let program = await this.programNow(agent);
+    // a compaction waits before its line is in the log, so that its words go back when the program does not come
+    if (!program && job.compact && !running.stopAsked && (await this.beingReplaced(agent))) program = await this.programFor(agent, running);
     if (!this.alive(running) || running.stopAsked) return this.halted(job, running);   // the plugin stopped, or ■, while the program was looked up
-    if (!program) {
+    if (!program && (job.compact || !(await this.beingReplaced(agent)))) {   // else it is waited for below, the question in the conversation
       const missing = this.text(agent === "codex" ? "noCodex" : "noClaude");
       this.handBack(job, false);
       this.appendEntries(running, [{ kind: "final", text: missing, error: true }]);
@@ -225,25 +227,40 @@ Object.assign(ScholiumRunner, {
     // a new annotation's first steps, taken here before the agent starts (preRun); a question's extract of its
     // papers without a matching extraction (preRunQuestion)
     const question = (job.kind || "chat") === "chat" && !!job.say && !job.compact && !job.annotate;
+    job.unread = (job.resume && mine && mine.unread) || null;   // its session was told that the PDF, as it was then, cannot be read
     job.pre = running.stopAsked ? null : job.annotate && !job.say && !job.compact ? await this.preRun(job, ctx)
       : question ? await this.preRunQuestion(job, ctx) : null;
+    // what the session knows of the PDF from now on: that it cannot be read, or that it can be now
+    job.readable = !question || !job.unread || (job.pre && job.pre.scanned) ? null : job.textReady || (job.pre && job.pre.lines >= 0) ? "text"
+      : job.unread !== (await this.pdfStamp(job.path)) ? "changed" : null;
+    if (job.pre && job.pre.scanned) await this.appendLog(ctx, [JSON.stringify({ type: "scholium", subtype: "unread", why: job.pre.why || "scan", pdf: await this.pdfStamp(job.path) })]);
+    else if (job.readable) await this.appendLog(ctx, [JSON.stringify({ type: "scholium", subtype: "unread", pdf: null })]);
     job.paperText = question && !running.stopAsked ? await this.questionText(job) : null;
     job.figures = question && !running.stopAsked ? await this.questionFigures(job, ctx) : null;
     // the picture of an area asked about is there still (said): not one of a folder moved or cleaned up since
     job.areaThere = !!(job.quote && job.quote.image) && (await this.exists(job.quote.image));
     job.material = job.annotate && !running.stopAsked ? await this.annotationMaterial(job) : null;
+    job.byPage = !question && !job.annotate && job.say && job.own && !job.compact && !running.stopAsked ? await this.entriesByPage(job) : null;
     this.settleParts(job, running);
     if (!this.alive(running)) return;   // the plugin stopped meanwhile
     if (job.pre && job.pre.status && !running.stopAsked) this.advance(ctx, "reading");   // the agent reads the sentences next
+    const scan = !!(job.pre && job.pre.scanned) && !question;   // a question goes on, told the PDF is a scan
+    const stopped = () => running.stopAsked || !!(job.pre && job.pre.cancelled) || !!(job.figures && job.figures.cancelled);
+    const now = stopped() || scan ? null : await this.programFor(agent, running, program);
+    if (!this.alive(running)) return;
+    const missing = !now && !scan && !stopped();   // what the user confirmed waits for the next try
     // what the user confirmed of what a run before held back (confirmedFor), once for the message, also for its second try;
     // the file where this run notes what it holds back starts empty (keepHeld)
-    if (job.confirmed === undefined) job.confirmed = this.confirmedFor(job, key);
+    if (job.confirmed === undefined && !missing) job.confirmed = this.confirmedFor(job, key);
     if (await this.exists(this.heldPath(key, job.conv))) await IOUtils.remove(this.heldPath(key, job.conv), { ignoreAbsent: true }).catch(() => {});
-    if (running.stopAsked || (job.pre && job.pre.cancelled) || (job.figures && job.figures.cancelled)) ctx.current = { key, proc: null, cancelled: true };
-    else if (job.pre && job.pre.scanned && !question) this.scannedEnd(ctx);   // a question goes on, told the PDF is a scan
+    if (stopped()) ctx.current = { key, proc: null, cancelled: true };
+    else if (scan) this.scannedEnd(ctx);
     else {
-      try { await (agent === "codex" ? this.runCodex(program, ctx) : this.runClaude(program, ctx)); }
-      catch (e) { await this.endParts(ctx, true); throw e; }
+      if (missing) Object.assign(ctx, { current: { key, proc: null, cancelled: false }, exitCode: 1, failure: this.text(agent === "codex" ? "noCodex" : "noClaude") });
+      else {
+        try { await (agent === "codex" ? this.runCodex(now, ctx) : this.runClaude(now, ctx)); }
+        catch (e) { await this.endParts(ctx, true); throw e; }
+      }
       await this.endParts(ctx);
     }
     await this.appendLog(ctx, []);   // what the log could not take during the run
@@ -261,10 +278,13 @@ Object.assign(ScholiumRunner, {
     const text = result && typeof result.result === "string" ? result.result.trim() : "";
     // a message of the user's that wrote nothing to Zotero was a question: the notices give the answer's
     // opening, the others the run's closing line
-    const answered = !!(job.say || job.asked) && exitCode === 0 && !!result && !result.is_error && ctx.lastStep < this.STEPS.indexOf("applying");
+    // an answer that came is one, whatever the agent met as it ended (a hook of the user's that timed out)
+    const ended = exitCode === 0 || (!!text && !!result && !result.is_error && !running.annotation && !job.compact);
+    if (ended && exitCode !== 0) this.log(`${agent} ended with exit code ${exitCode} after its answer: ${ctx.stderr.trim().split("\n").pop()}`);
+    const answered = !!(job.say || job.asked) && ended && !!result && !result.is_error && ctx.lastStep < this.STEPS.indexOf("applying");
     const summary = answered ? this.opening(text) : text.split("\n").pop();
     let ok = false, message, successNotice = null, scannedNotice = false;
-    const fine = exitCode === 0 && !!result && !result.is_error, half = fine && !current.cancelled && !this.unwritten(ctx) && this.halfDone(ctx);
+    const fine = ended && !!result && !result.is_error, half = fine && !current.cancelled && !this.unwritten(ctx) && this.halfDone(ctx);
     if (half) ctx.failure = this.text("annotUnfinished");
     if (current.cancelled) {
       message = this.text("cancelled");
@@ -276,9 +296,9 @@ Object.assign(ScholiumRunner, {
       ok = true;
       message = job.compact ? (ctx.compacted ? this.compactSizes(ctx.compacted).replace(/^ · /, "") : "") : summary;
       // a scanned PDF the pre-run found: its whole message, as an error
-      const scanned = !!(job.pre && job.pre.scanned);
-      successNotice = job.compact ? this.text("compactedNotice") : scanned ? this.text("noTextLayer")
-        : [`${this.text("done")} · ${this.duration(Date.now() - started)}`, answered ? summary : this.brief(summary)].filter(Boolean).join("\n");
+      const scanned = scan;
+      successNotice = job.compact ? this.text("compactedNotice") : scanned ? this.text(job.pre.why || "noTextLayer")
+        : [`${this.text("done")} · ${this.duration(Date.now() - started)}`, answered ? summary : this.brief(this.withCites(key, () => this.citedText(this.sentenceRefs(summary))))].filter(Boolean).join("\n");
       scannedNotice = scanned;
       // an annotation's end, also of its second try or of its continuation after a pause: the numbers counted in Zotero,
       // the turns and tokens of all of its runs
@@ -287,9 +307,9 @@ Object.assign(ScholiumRunner, {
         const own = await this.countOwn(job.att);
         const none = !(own.highlights || own.margin || own.notes || own.readingNotes || own.areas);
         const counts = Object.assign({ type: "scholium", subtype: "counts" }, own,
-                                     { warnings: none && ctx.missing ? this.text(ctx.missing) : this.warningsOf(text),
+                                     { warnings: (none || scan) && ctx.missing ? this.text(ctx.missing) : this.warningsOf(text),
                                        turns: spent.turns, tokens: spent.tokens, at: Date.now() },
-                                     none && ctx.missing === "noTextLayer" ? { scanned: true } : {});
+                                     (none || scan) && this.UNREAD.includes(ctx.missing) ? { scanned: true } : {});
         await this.appendLog(ctx, [JSON.stringify(counts)]);
         this.appendEntries(running, this.entries(counts));
       }
@@ -300,7 +320,8 @@ Object.assign(ScholiumRunner, {
       return { exitCode, result, limited: true, until: limit.until || this.resetFrom(said), throttled, session };
     } else {
       const errors = result && Array.isArray(result.errors) ? result.errors.map(String).join("; ") : "";
-      message = (ctx.failure || (ctx.missing && this.text(ctx.missing)) || summary || errors || ctx.stderr.trim().split("\n").pop()
+      // an answer that came is no reason: the agent failed after it
+      message = (ctx.failure || (ctx.missing && this.text(ctx.missing)) || (result && !result.is_error ? "" : summary) || errors || ctx.stderr.trim().split("\n").pop()
                  || this.text("exitCode", exitCode)).slice(0, 300);
       // the agent no longer has the session (deleted in Codex's app, cleaned up by Claude Code): a new one goes on with
       // the conversation, given its turns; a continuation has nothing to go on with, and its end says why
@@ -317,18 +338,30 @@ Object.assign(ScholiumRunner, {
         message = this.text("goneStopped", agent);
       }
       if (!(result && this.entries(result).length)) {
-        this.appendEntries(running, this.entries(await this.logEnd(logPath, "failed", message, started, ctx.noSkill ? { skill: ctx.noSkill } : {})));
+        this.appendEntries(running, this.entries(await this.logEnd(logPath, "failed", message, started, Object.assign(this.unreachable(message, ctx.errorInfo) ? { agent } : {}, ctx.noSkill ? { skill: ctx.noSkill } : {}))));
       }
-      // the connection failed before the agent used a tool, so nothing was written: one more try
-      if (!job.retried && !ctx.acted && this.transient(message, ctx.errorInfo)) {
-        const mark = { type: "scholium", subtype: "retry" };
+      // the connection failed before the agent used a tool, so nothing was written: another try, after a longer wait each time;
+      // not once the answer came, whatever the agent said as it ended (a hook of the user's that timed out)
+      const tries = this.triesOf(job), off = () => running.stopAsked || job.undone;   // ■, or Undo of the edit, while this is written
+      if (tries < this.NET_WAITS_MS.length && !ctx.acted && !ctx.failure && !(text && result && !result.is_error) && !off() && this.transient(message, ctx.errorInfo)) {
+        const mark = { type: "scholium", subtype: "retry", wait: Math.round(this.NET_WAITS_MS[tries] / 1000), n: tries + 1, of: this.NET_WAITS_MS.length };
         await this.appendLog(ctx, [JSON.stringify(mark)]);
         this.appendEntries(running, this.entries(mark));
-        this.endRun(running);
-        this.settleRun(running);
-        return { exitCode, result, retry: true };
+        if (!off()) {
+          this.endRun(running);
+          this.settleRun(running);
+          return { exitCode, result, retry: true };
+        }
       }
-      this.notice(job, `${this.text("failed")} · ${message}`, true);
+      if (off()) {
+        current.cancelled = true;
+        message = this.text("cancelled");
+        this.appendEntries(running, this.entries(await this.logEnd(logPath, "cancelled", message, started)));
+        if (!job.undone) this.notice(job, message, true);
+      } else {
+        message = this.failureWords(message, agent, ctx.errorInfo);
+        this.notice(job, `${this.text("failed")} · ${message}`, true);
+      }
     }
     if (!ok && job.shown && !job.wroteSet) {   // the parts shown before a run that did not write the whole set ended
       const mark = { type: "scholium", subtype: "shown", count: job.shown };
@@ -485,13 +518,37 @@ Object.assign(ScholiumRunner, {
                                     interrupted: false, fresh: true, qid: null });
   },
 
+  // the tries a job's message had after a failed connection
+  triesOf(job) { return job.retried ? job.tries || 1 : 0; },
+
+  // the status a service answered with, as Codex gives it with a failure's kind; 0 when it gave none
+  statusOf(info) {
+    const of = info && typeof info === "object" ? Object.values(info)[0] : null;
+    return Number(of && of.httpStatusCode) || 0;
+  },
+
+  // whether a failure is that the agent's service was not reached, and not something the service said
+  unreachable(message, info = null) {
+    const kind = info && typeof info === "object" ? Object.keys(info)[0] : info;
+    if (this.statusOf(info) || /rate.?limit|usage limit|quota|too many requests|overloaded/i.test(String(message || ""))) return false;
+    if (["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"].includes(kind)) return true;
+    return /connection (?:error|refused|reset|closed|aborted|lost|timed)|unable to connect|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|error sending request|tls handshake|network (?:error|is unreachable)|socket hang up|routing discovery|stream disconnected/i
+      .test(String(message || ""));
+  },
+
+  // a failure's words for the user: what to look at when the service was not reached, then what the agent said
+  failureWords(message, agent, info = null) {
+    return this.unreachable(message, info) ? this.text("unreachable", this.agentName(agent), message) : message;
+  },
+
   // whether a failure is the connection to the agent's service (a timeout, a lost connection, an
   // overloaded or failing server), which a second try may not meet
   transient(message, info) {
-    const kind = info && typeof info === "object" ? Object.keys(info)[0] : info;
+    const kind = info && typeof info === "object" ? Object.keys(info)[0] : info, status = this.statusOf(info);
+    if (status >= 400 && status < 500 && status !== 408 && status !== 429) return false;   // it said no
     if (["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts",
          "serverOverloaded", "internalServerError"].includes(kind)) return true;
-    return /timed? ?out|timeout|connection|network|socket|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|error sending request|overloaded|API Error: 5\d\d/i
+    return /timed? ?out|timeout|connection|network|socket|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|error sending request|overloaded|rate limit reached|API Error: 5\d\d/i
       .test(String(message || ""));
   },
 

@@ -34,11 +34,19 @@ Object.assign(ScholiumRunner, {
 
   // the user's words in place as a box, with their quote: ✓ or the send shortcut asks again, ✕ or Esc leaves them, as
   // does ✓ on the words and quote as they were. The paper's annotation leaves the chat free
-  startEdit(view, run, said) {
-    if (view.pane && this.viewBusy(view)) return;
+  // kept: the words and the quote of an edit that the section had before it was drawn anew (keptEdit)
+  startEdit(view, run, said, kept = null) {
+    if (view.pane && !kept && this.viewBusy(view)) return;
     if (view.editing) this.stopEdit(view);
     const doc = view.doc, prompt = run.prompt;
-    let quote = prompt.quote || null;
+    let quote = kept ? kept.quote : prompt.quote || null;
+    // kept once it is another question than before, with the box its words go to when the question cannot take them
+    const id = this.editId(view, prompt), draft = view.pane && view.pane.item ? `${view.pane.item.libraryID}/${view.pane.item.key}/chat//${view.shownConv}` : null;
+    const keep = () => {
+      const body = view.pane && view.pane.body;
+      if (String(input.value).trim() === String(prompt.text).trim() && quote === (prompt.quote || null)) this.dropEdit(body, id);
+      else this.keepEdit(body, id, { was: String(prompt.text), text: input.value, quote, draft });
+    };
     const box = doc.createElement("div");
     box.className = "scholium-entry prompt scholium-edit";
     if (quote) {
@@ -46,7 +54,7 @@ Object.assign(ScholiumRunner, {
       q.className = "scholium-prompt-quote";
       const t = doc.createElement("span");
       t.textContent = this.quoteLabel(quote);
-      q.append(t, this.iconButton(doc, "close", this.text("quoteRemove"), () => { quote = null; q.remove(); try { input.focus(); } catch (e) {} }));
+      q.append(t, this.iconButton(doc, "close", this.text("quoteRemove"), () => { quote = null; q.remove(); keep(); try { input.focus(); } catch (e) {} }));
       box.append(q);
     }
     const input = doc.createElement("textarea");
@@ -54,22 +62,24 @@ Object.assign(ScholiumRunner, {
     input.setAttribute("rows", "2");
     input.setAttribute("no-native", "true");
     input.setAttribute("no-windows-native", "true");
-    input.value = prompt.text;
+    input.value = kept ? kept.text : prompt.text;
     // while the chat runs, the box and its words stay until it is free
     const busy = () => !!view.pane && this.viewBusy(view);
     const submit = () => {
       const say = String(input.value || "").trim();
       if (!say || busy()) { fit(); return; }
+      const e = view.editing;
       this.stopEdit(view);
       if (say === String(prompt.text).trim() && quote === (prompt.quote || null)) return;
-      this.editTurn(view, prompt, say, quote).catch(e => this.log("edit failed: " + e));
+      this.editTurn(view, prompt, say, quote).catch(err => { this.log("edit failed: " + err); return false; })
+        .then(sent => { if (!sent) this.editBack(view, e, say, quote); });
     };
     const tools = doc.createElement("div");
     tools.className = "scholium-edit-tools";
     const send = this.iconButton(doc, "check", this.text("editSend"), submit);
     tools.append(this.iconButton(doc, "close", this.text("editCancel"), () => this.stopEdit(view)), send);
     const fit = () => { send.disabled = !String(input.value || "").trim() || busy(); };
-    input.addEventListener("input", fit);
+    input.addEventListener("input", () => { keep(); fit(); });
     input.addEventListener("keydown", e => {
       if (e.isComposing) return;   // the keys of an input method's word are its own
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.stopEdit(view); return; }
@@ -78,10 +88,65 @@ Object.assign(ScholiumRunner, {
     box.append(input, tools);
     fit();
     said.replaceWith(box);
+    keep();
     // paintPane fits it again when the paper starts or stops running; the list drawn again puts it in place of its
     // question (its turn of the conversation, its words) drawn anew
-    view.editing = { box, said, fit, input, turn: prompt.turn, text: String(prompt.text), key: view.shownKey, conv: view.shownConv, drawn: false };
-    try { input.focus(); } catch (e) {}
+    view.editing = { box, said, fit, input, turn: prompt.turn, text: String(prompt.text), key: view.shownKey, conv: view.shownConv, id, draft, drawn: false };
+    if (!kept) { try { input.focus(); } catch (e) {} }
+  },
+
+  edits: new Map(),   // the questions being edited, by the body of their section and then by editId: { was, text, quote }
+
+  keepEdit(body, id, edit) {
+    if (!body) return;
+    if (!this.edits.has(body)) this.edits.set(body, new Map());
+    this.edits.get(body).set(id, edit);
+  },
+
+  dropEdit(body, id) {
+    const own = body && this.edits.get(body);
+    if (own && own.delete(id) && !own.size) this.edits.delete(body);
+  },
+
+  editId(view, prompt) { return `${view.shownKey}/${view.shownConv}/${prompt.turn}`; },
+
+  // the edit of a question that this section had when it was drawn before, or one that is gone (a reader tab closed)
+  keptEdit(view, prompt) {
+    if (!view.pane || !this.edits.size) return null;
+    const id = this.editId(view, prompt);
+    for (const body of [view.pane.body, ...[...this.edits.keys()].filter(b => !this.panes.has(b))]) {
+      const kept = this.edits.get(body) && this.edits.get(body).get(id);
+      if (!kept || kept.was !== String(prompt.text)) continue;
+      if (body !== view.pane.body) this.dropEdit(body, id);
+      return kept;
+    }
+    return null;
+  },
+
+  // an edit that was not sent: its box is back in place of its question, with the words; where the view no longer has the
+  // question, they go to the box of the conversation
+  editBack(view, e, say, quote) {
+    let said = null;
+    const now = view.pane && this.panes.get(view.pane.body);
+    if (now && now !== view.pane) {   // the section was drawn anew meanwhile
+      this.keepEdit(now.body, e.id, { was: e.text, text: say, quote, draft: e.draft });
+      this.showConversation(now).catch(err => this.log("section not shown: " + err));
+      return;
+    }
+    if (!view.editing && view.list) {
+      for (const run of view.list.children) {
+        for (const n of run.children || []) if (n.promptDrawn && this.isEditing(view, e, n.promptDrawn)) said = n;
+      }
+    }
+    if (said) {
+      view.editing = Object.assign(e, { said });
+      this.keepEdit(view.pane && view.pane.body, e.id, { was: e.text, text: e.input.value, quote, draft: e.draft });
+      said.replaceWith(e.box);
+      e.fit();
+      try { e.input.focus(); } catch (err) {}
+      return;
+    }
+    if (e.draft) this.addDraft(e.draft, say);   // its question is gone: into the box of its conversation, after what is typed there
   },
 
   // whether the words of a run drawn are the question being edited: its turn of the same conversation, with its words
@@ -93,20 +158,30 @@ Object.assign(ScholiumRunner, {
   // its box in place of the question drawn anew, with the focus and the cursor when it had them; the box closes when the
   // part drawn had it and no longer has its question
   redraw(view, from, draw) {
-    const e = view.editing;
+    let e = view.editing;
+    if (e && (e.key !== view.shownKey || e.conv !== view.shownConv)) e = view.editing = null;   // another conversation is drawn: it waits for its own (keptEdit)
     if (!e) { draw(); return; }
     const had = !from || from.contains(e.box);
     let cursor = null;
     try { if (view.doc.activeElement === e.input) cursor = [e.input.selectionStart, e.input.selectionEnd]; } catch (err) {}
     e.drawn = false;
     draw();
-    if (!e.drawn) { if (had) view.editing = null; return; }
+    if (!e.drawn) {
+      if (!had) return;
+      view.editing = null;
+      const words = String(e.input.value || "").trim();
+      // its question is no longer there (asked again from another section): the words are not lost with it
+      if (view.pane) this.dropEdit(view.pane.body, e.id);
+      if (words && words !== e.text.trim() && e.draft) this.addDraft(e.draft, words);
+      return;
+    }
     if (cursor) { try { e.input.focus(); e.input.setSelectionRange(cursor[0], cursor[1]); } catch (err) {} }
   },
 
   stopEdit(view) {
     const e = view.editing;
     view.editing = null;
+    if (e && view.pane) this.dropEdit(view.pane.body, e.id);
     if (e) { try { e.box.replaceWith(e.said); } catch (err) {} }
   },
 
@@ -126,9 +201,13 @@ Object.assign(ScholiumRunner, {
     }
     const log = await this.readLog(key, conv);
     const turn = this.turnOf(log, prompt);
-    if (!turn) return false;
-    let old;
-    try { old = await IOUtils.readUTF8(path); } catch (e) { this.log("conversation not read: " + e); return false; }
+    let old = null;
+    if (turn) { try { old = await IOUtils.readUTF8(path); } catch (e) { this.log("conversation not read: " + e); } }
+    if (old === null) {
+      if (!turn) await this.showConversation(pane);   // the conversation as its log is now, so that the next edit finds it
+      this.sayUnderBox(pane, this.text("editNotSent"));
+      return false;
+    }
     const previous = this.replaced.get(id);
     if (previous && (previous.restoring || previous.failed)) return false;
     if (previous) this.endReplaced(id);   // the edit before: its old text goes now
@@ -174,6 +253,7 @@ Object.assign(ScholiumRunner, {
     catch (e) {
       this.log("conversation not cut: " + e);
       if (r.retitled) { index.titles[conv] = r.title; await this.saveIndex(key); }
+      this.sayUnderBox(pane, this.text("editNotSent"));
       return false;
     }
     this.replaced.set(id, r);
@@ -182,7 +262,7 @@ Object.assign(ScholiumRunner, {
     let sent = false;
     try {
       sent = await this.send(att || pane.item, say, { kind: "chat", conv, agent, quote, papers: turn.papers,
-                                                      rewind: this.pointOf(points[agent]), edited: true });
+                                                      rewind: this.pointOf(points[agent]), edited: true, from: view });
     } catch (e) { this.log("edit not sent: " + e); }
     if (!sent) { await this.undoReplace(id); return false; }
     for (const p of this.panes.values()) {

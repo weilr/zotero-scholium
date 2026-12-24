@@ -15,7 +15,20 @@
   // the configurations, in the agent's card: its own folder and those the user added, each with a radio button that chooses
   // it; one being added or changed is a form in its place
   const HTML = "http://www.w3.org/1999/xhtml";
-  let form = null;   // { agent, id } of the configuration in the form; id null for a new one
+  let form = null;   // { agent, id, name, dir } of the configuration in the form: id null for a new one, name and dir as typed
+  let opened = false;   // the form was opened by the press that draws the list
+  const drafts = new Map();   // the words of a form left for another one, by its agent and configuration: there when it is opened again
+  const open = (agent, id) => {
+    if (form && form.typed) {
+      form.typed();
+      const key = form.agent + " " + form.id;
+      if (form.name !== form.was.name || form.dir !== form.was.dir) drafts.set(key, { name: form.name, dir: form.dir });
+      else drafts.delete(key);
+    }
+    form = Object.assign({ agent, id }, drafts.get(agent + " " + id) || {});
+    opened = true;
+    draw();
+  };
   const words = (el, l10n) => { if (l10n && document.l10n) document.l10n.setAttributes(el, l10n); return el; };
   const node = (tag, cls = "", l10n = null) => {
     const el = document.createXULElement(tag);
@@ -27,8 +40,9 @@
     if (cls) el.setAttribute("class", cls);
     return words(el, l10n);
   };
-  const button = (l10n, run, about = "", cls = "") => {
+  const button = (l10n, run, about = "", cls = "", id = "") => {
     const b = node("button", cls, l10n);
+    if (id) b.id = id;
     if (about) b.setAttribute("tooltiptext", about);
     b.addEventListener("command", run);
     return b;
@@ -46,21 +60,26 @@
   };
   const formNode = (agent, c) => {
     const box = node("vbox", "scholium-set-form");
-    const name = field("scholium-config-name", c.name), dir = field("scholium-settings-config-folder", c.dir);
+    const mine = form;   // what was typed stays when the list is drawn again
+    if (typeof mine.name !== "string") Object.assign(mine, { name: c.name, dir: c.dir });
+    mine.was = { name: c.name, dir: c.dir };
+    const name = field("scholium-config-name", mine.name), dir = field("scholium-settings-config-folder", mine.dir);
+    mine.typed = () => { mine.name = name.input.value; mine.dir = dir.input.value; };
     dir.row.append(button("scholium-settings-browse", async () => { const path = await pick("scholium-settings-config-folder", true); if (path) dir.input.value = path; }));
     const wrong = node("description", "scholium-set-wrong");
     wrong.hidden = true;
     wrong.setAttribute("role", "alert");
-    const done = () => { form = null; draw(agent); };
+    const done = saved => { drafts.delete(agent + " " + c.id); if (form === mine) form = null; if (saved === true) stale(); draw(agent); };
     let saving = false;
     const save = async () => {
       if (saving) return;
       saving = true;
       let said;
-      try { said = await Zotero.Scholium.saveConfig(agent, { id: c.id, name: name.input.value, dir: dir.input.value }); }
+      try { said = await Zotero.Scholium.saveConfig(agent, { id: c.id, name: name.input.value, dir: dir.input.value, wanted: () => form === mine }); }
       catch (e) { said = String((e && e.message) || e); }
       saving = false;
-      if (!said) { done(); return; }
+      if (form !== mine) return;   // cancelled while the folder was looked at
+      if (!said) { done(true); return; }
       wrong.textContent = said;
       wrong.hidden = false;
       dir.input.focus();
@@ -75,21 +94,25 @@
     const buttons = node("hbox", "scholium-set-buttons");
     const keep = button("scholium-config-save", save);
     keep.setAttribute("default", "true");
-    buttons.append(button("scholium-config-cancel", done), keep);
+    buttons.append(button("scholium-config-cancel", () => done()), keep);
     box.append(name.row, dir.row, wrong, buttons);
     return { box, input: name.input };
   };
-  // the list drawn anew; `focus`: the agent whose Add button gets the focus
+  // the list drawn anew; `focus`: the agent whose Add button gets the focus. Without it a control that had the focus has it
+  // again, a form's with its cursor
   const draw = (focus = null) => {
     const plugin = Zotero.Scholium;
     if (!plugin || !plugin.configs) return;
-    let target = null;
+    let target = null, had = null;
+    const at = document.activeElement;
+    if (form && form.typed) form.typed();
+    if (at && focus === null) had = { id: at.id, start: at.selectionStart, end: at.selectionEnd };
     for (const [agent, a] of Object.entries(plugin.configs())) {
       const box = document.getElementById("scholium-configs-" + agent);
       if (!box) continue;
       const adding = !!form && form.agent === agent && form.id === null;
       const head = node("hbox", "scholium-set-row"), title = node("label", "scholium-set-title");
-      const add = button("scholium-config-add", () => { form = { agent, id: null }; draw(); }, a.label);
+      const add = button("scholium-config-add", () => open(agent, null), a.label, "", "scholium-config-add-" + agent);
       title.textContent = a.label;
       add.disabled = adding;
       head.append(title, add);
@@ -99,7 +122,7 @@
         if (form && form.agent === agent && c.id && form.id === c.id) {
           const f = formNode(agent, c);
           box.append(f.box);
-          target = f.input;
+          if (opened || focus === null) target = f.input;
           continue;
         }
         const row = node("hbox", "scholium-set-row");
@@ -108,7 +131,7 @@
         radio.setAttribute("name", "scholium-config-" + agent);
         radio.id = `scholium-config-${agent}-${c.id || "own"}`;
         radio.checked = a.chosen === c.id;
-        radio.addEventListener("change", () => { if (radio.checked) plugin.chooseConfig(agent, c.id); });
+        radio.addEventListener("change", () => { if (radio.checked) { plugin.chooseConfig(agent, c.id); stale(); } });
         const label = html("label", "scholium-set-words"), dir = html("span", "scholium-set-dir");
         const name = html("span", "", c.id ? null : "scholium-config-own");
         label.setAttribute("for", radio.id);
@@ -117,18 +140,22 @@
         label.append(name, dir);
         row.append(radio, label);
         if (c.id) {
-          row.append(button("scholium-config-edit", () => { form = { agent, id: c.id }; draw(); }, c.name, "scholium-set-plain"),
-                     button("scholium-config-remove", () => { plugin.removeConfig(agent, c.id); draw(agent); }, c.name, "scholium-set-plain"));
+          row.append(button("scholium-config-edit", () => open(agent, c.id), c.name, "scholium-set-plain", `scholium-config-edit-${agent}-${c.id}`),
+                     button("scholium-config-remove", () => { if (form && form.agent === agent && form.id === c.id) form = null; drafts.delete(agent + " " + c.id); plugin.removeConfig(agent, c.id); stale(); draw(agent); }, c.name, "scholium-set-plain", `scholium-config-remove-${agent}-${c.id}`));
         }
         box.append(row);
       }
       if (adding) {
         const f = formNode(agent, { id: null, name: "", dir: "" });
         box.append(f.box);
-        target = f.input;
+        if (opened || focus === null) target = f.input;
       }
     }
-    if (target) { try { target.focus(); } catch (e) {} }
+    const again = had && had.id ? document.getElementById(had.id) : null;
+    if (again && again !== at && /^scholium-config/.test(had.id)) target = again;
+    else if (had && target && !opened) target = null;   // the form was there before: the focus stays where it is
+    opened = false;
+    if (target) { try { target.focus(); if (target === again && typeof had.start === "number") target.setSelectionRange(had.start, had.end); } catch (e) {} }
   };
   // the setup check: a line per check as it ends (its mark, its name, a sentence, and its action's button); an action
   // done runs the check again, one not done shows why in place of the sentence
@@ -177,6 +204,15 @@
       row.append(button);
     }
     return row;
+  };
+  // the check's lines are of the configurations of then: gone once another one is chosen, so that a report checks again
+  const stale = () => {
+    if (checking) { again = true; return; }
+    const box = document.getElementById("scholium-check-lines"), copy = document.getElementById("scholium-check-copy");
+    if (box) box.replaceChildren();
+    if (copy) copy.hidden = true;
+    shown = [];
+    marks.length = 0;
   };
   const focusCheck = () => { try { document.getElementById("scholium-check-run")?.focus(); } catch (e) {} };
   // the button is disabled while the check runs; an action done meanwhile runs it again once it ends. Copy shows once a
@@ -231,16 +267,19 @@
   };
   // a problem's report: a check first when none was run, then its lines with the last failures on the clipboard and the
   // form opened in the browser
+  let reporting = false;
   const report = async () => {
     const plugin = Zotero.Scholium, button = document.getElementById("scholium-check-report");
-    if (checking || !button) return;
+    if (checking || reporting || !button) return;
+    reporting = true;
     button.disabled = true;
     try {
       if (!shown.length) await check();
+      button.disabled = true;   // the check's end switched it on
       await plugin.report(shown);
       copied("scholium-check-report");
     } catch (e) { Zotero.logError(e); }
-    finally { button.disabled = false; }
+    finally { reporting = false; button.disabled = false; }
   };
   const wire = () => {
     document.getElementById("scholium-claude-browse")?.addEventListener("command", () => { browse("claudePath", "scholium-settings-claude"); });

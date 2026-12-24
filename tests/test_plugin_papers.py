@@ -218,19 +218,24 @@ def test_a_section_drawn_already_takes_the_papers(facts):
 
 OUT = "/data/scholium/papers/ATT1"
 EXTRACT = f"extract --config {OUT}/paper.json --sentences {OUT}/sentences.json --out {OUT}/sentences.txt"
+RULE_ZH = ("论文里的做法、数字和结论，后面紧跟着写它出自哪一句的编号 [#123]：写在句子里面、标点之前，讲这篇论文的每一段都要有，不要攒到段末一起写，例如“每个段"
+           "落先编码成向量 [#45]，再由门控决定保留多少历史 [#47]；召回率因此提高 4.2 个百分点 [#123]，耗时只增加 6% [#126]”。一处一两个就够；只有 [#123] 这种格式会显示为引用。")
+RULE_EN = ("Right behind what the paper does, finds and measures put the number of the sentence it comes from as [#123]: inside your sentence,"
+           " before the punctuation, in every paragraph on this paper, never collected at its end, as in “each passage is encoded as a vector [#45], and a g"
+           "ate decides how much of the past is kept [#47]; recall rises by 4.2 points [#123], and the time per question by only six percent ["
+           "#126]”. One or two are enough for a statement; only [#123] shows as a citation.")
 CITE = {
     "zh-CN": {
-        "one": f"引用论文原句时，在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]）；编号来自 {EXTRACT}（已有就直接读 sentences.txt）。",
-        "two": f"引用上面这篇论文的原句时，每次都在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]），只有这种格式会显示为引用；"
+        "one": f"{RULE_ZH}编号来自 {EXTRACT}（已有就直接读 sentences.txt）。",
+        "two": f"上面这篇{RULE_ZH}"
                f"编号来自 {EXTRACT}（已有就直接读 sentences.txt）。",
         "papers": "句子编号 [#123] 只用于上面这篇，引用它的原句时每次都写成 [#123]，不要写成“第 29 句”；引用其他论文时写论文标题和页码"
                   "（可加“第 N 句”），不用 [#…]。",
     },
     "en-US": {
-        "one": f"When you quote a sentence of the paper, put its sentence number after it as [#123] (several: [#12][#15]); the numbers come "
+        "one": f"{RULE_EN} The numbers come "
                f"from {EXTRACT} (read sentences.txt when it is there).",
-        "two": f"When you quote a sentence of the paper above, always put its sentence number after it as [#123] (several: [#12][#15]); only "
-               f"that form shows as a citation. The numbers come from {EXTRACT} (read sentences.txt when it is there).",
+        "two": f"{RULE_EN.replace('what the paper does', 'what the paper above does')} The numbers come from {EXTRACT} (read sentences.txt when it is there).",
         "papers": "Sentence numbers [#123] are for the paper above only: quote its sentences with [#123] every time, never as “sentence 29”; "
                   "for the others, name the paper and the page (and, if you like, “sentence N”), without [#…].",
     },

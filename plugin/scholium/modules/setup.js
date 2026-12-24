@@ -54,7 +54,11 @@ Object.assign(ScholiumRunner, {
     catch (e) { this.log("steer refused: " + e); return false; }
     const mark = Object.assign({ type: "scholium", subtype: "steer", text: say }, quote ? { quote } : {});
     if (running.log) await this.appendLog({ logPath: running.log }, [JSON.stringify(mark)]);
-    if (this.alive(running)) this.appendEntries(running, this.entries(mark));
+    if (this.alive(running)) {
+      const view = this.viewOf(pane, running.kind);
+      if (this.showingRun(view, running)) view.toEnd = true;   // the user's own words
+      this.appendEntries(running, this.entries(mark));
+    }
     return true;
   },
 
@@ -202,9 +206,91 @@ Object.assign(ScholiumRunner, {
   // claude.exe directly (the npm shim is a .cmd file, which cannot be started without a shell): the one set on the
   // settings page, else the one found
   async findClaude() {
-    const configured = this.getPref("claudePath");
+    const configured = this.pathTyped(this.getPref("claudePath"));
     if (configured) return (await this.exists(configured)) ? configured : null;
     return this.autoClaude();
+  },
+
+  // an agent's program for a run (last: where it was a moment ago), or null. A Codex that is being replaced is not given up
+  // for an older copy, which may not read its config.toml
+  async programNow(agent, last = null) {
+    const path = last && (await this.exists(last)) ? last : agent === "codex" ? await this.findCodex() : await this.findClaude();
+    if (!path || (await this.placeholder(path))) return null;
+    const was = this.programsSeen.get(agent), found = this.codexFound;
+    const version = agent === "codex" && found && found.path === path ? found.version : null;
+    if (was && was.path !== path && was.version && version && this.newer(was.version, version) && (await this.beingReplaced(agent))) return null;
+    this.programsSeen.set(agent, { path, version: version || (was && was.path === path ? was.version : null) });
+    this.updatesMissed.delete(agent);
+    return path;
+  },
+
+  // the same as the agent is started. Claude Code and Codex update themselves, some weeks every day, and npm puts their
+  // folder aside meanwhile: a program that is being replaced is waited for
+  async programFor(agent, running, last = null) {
+    const find = () => this.programNow(agent, last);
+    const off = () => !this.alive(running) || running.stopAsked;
+    let program = await find();
+    if (!program && !off() && (await this.beingReplaced(agent))) {
+      const show = on => { running.updating = on; this.refresh(); this.settleRun(running); };
+      show(true);
+      try {
+        // the same file twice, a second apart: it is written as a whole
+        const from = Date.now(), was = this.programsSeen.get(agent);
+        for (let i = 0, had = ""; i < this.UPDATE_WAIT_S && Date.now() - from < this.UPDATE_WAIT_S * 1000 && !program && !off(); i++) {
+          await Zotero.Promise.delay(1000);
+          // finding Codex asks each copy for its version: seldom while the one used is not back
+          const path = was && i % 10 !== 9 && !(await this.exists(was.path)) ? null : await find(), stat = path && (await IOUtils.stat(path).catch(() => null)), now = stat ? `${path}|${stat.size}` : "";
+          if (now && now === had) program = path;
+          had = now;
+        }
+      } finally { show(false); }
+      if (!program && !off()) {   // it does not come back: the next message is told so at once
+        this.updatesMissed.set(agent, Date.now());
+        program = await find();   // or another copy
+      }
+    }
+    return program;
+  },
+
+  // whether the program a run would use is not there because it is being replaced: the one set on the settings page, else
+  // the one the last run used or npm's
+  async beingReplaced(agent) {
+    if (Date.now() - (this.updatesMissed.get(agent) || 0) < this.UPDATE_FRESH_MS) return false;
+    const set = this.pathTyped(this.getPref(agent + "Path")), was = this.programsSeen.get(agent), appData = this.env("APPDATA");
+    // npm's: Codex's program is there for one kind of processor
+    const npm = Services.appinfo.OS !== "WINNT" || !appData ? [] : agent === "codex" ? this.codexNpm(appData) : [PathUtils.join(appData, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")];
+    let there = false;
+    if (agent === "codex") for (const path of npm) there = there || (await this.exists(path));
+    for (const path of set ? [set] : [was && was.path, ...(there ? [] : npm)]) if (path && (await this.replacedNow(path, !!was && path === was.path))) return true;
+    return false;
+  },
+
+  // a program that is gone, or npm's placeholder: its folder, or the one above it (npm's: the nearest there is), changed in
+  // the last minutes. One that no run of this session used counts only while npm has its package there or put aside (.claude-code-xxxx); so does npm's
+  // that was used, since an uninstalled one leaves neither
+  async replacedNow(path, used) {
+    if ((await this.exists(path)) && !(await this.placeholder(path))) return false;
+    const npm = /^(.*?[\\/]node_modules[\\/]@[^\\/]+)[\\/]([^\\/]+)/.exec(path);
+    if (!npm && !used) return false;
+    try {
+      if (npm && !(await this.exists(PathUtils.join(npm[1], npm[2]))) && !(await IOUtils.getChildren(npm[1])).some(p => PathUtils.filename(p).startsWith(`.${npm[2]}-`))) return false;
+      let dir = PathUtils.parent(path);
+      for (let up = 1; dir && !(await this.exists(dir)); up++) dir = up > 1 && !npm ? null : PathUtils.parent(dir);
+      const age = dir ? Date.now() - (await IOUtils.stat(dir)).lastModified : Infinity;
+      return age < this.UPDATE_FRESH_MS && age > -60000;   // not one of the future, by another clock
+    } catch (e) { return false; }
+  },
+
+  // whether claude.exe of npm's package is still the few bytes that stand there until the package's install script has run
+  async placeholder(path) {
+    if (!/[\\/]claude-code[\\/]bin[\\/]claude\.exe$/i.test(path)) return false;
+    try { return (await IOUtils.stat(path)).size < 4096; } catch (e) { return true; }
+  },
+
+  // what the setup check says of a program that is not there
+  async programMissing(say, agent) {
+    if (await this.beingReplaced(agent)) return say(agent, "unknown", this.text("checkUpdating"));
+    return say(agent, "bad", this.text(this.getPref(agent + "Path") ? "checkProgramGone" : "checkNoProgram", agent));
   },
 
   // claude.exe where it is usually installed, or on the agent's PATH (agentPath)
@@ -217,13 +303,22 @@ Object.assign(ScholiumRunner, {
     if (win && appData) candidates.push(PathUtils.join(appData, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", exe));
     if (home) candidates.push(PathUtils.join(home, ".local", "bin", exe), PathUtils.join(home, ".claude", "local", exe));
     if (!win) candidates.push("/opt/homebrew/bin/claude", "/usr/local/bin/claude", "/usr/bin/claude");
-    for (const c of candidates) if (await this.exists(c)) return c;
+    for (const c of candidates) if ((await this.exists(c)) && !(await this.placeholder(c))) return c;
     return this.onPath([exe]);
+  },
+
+  // where npm's package of Codex has its program, under the user's APPDATA
+  codexNpm(appData) {
+    const pkg = PathUtils.join(appData, "npm", "node_modules", "@openai", "codex", "node_modules", "@openai");
+    return [["x64", "x86_64-pc-windows-msvc"], ["arm64", "aarch64-pc-windows-msvc"]].flatMap(([arch, triple]) => {
+      const vendor = PathUtils.join(pkg, "codex-win32-" + arch, "vendor", triple);
+      return [PathUtils.join(vendor, "bin", "codex.exe"), PathUtils.join(vendor, "codex", "codex.exe")];
+    });
   },
 
   // the codex executable: the one set on the settings page, else the one found
   async findCodex() {
-    const configured = this.getPref("codexPath");
+    const configured = this.pathTyped(this.getPref("codexPath"));
     if (configured) return (await this.exists(configured)) ? configured : null;
     return this.autoCodex();
   },
@@ -244,13 +339,7 @@ Object.assign(ScholiumRunner, {
         candidates.push(PathUtils.join(bin, exe));
       }
       const appData = this.env("APPDATA");
-      if (appData) {
-        const pkg = PathUtils.join(appData, "npm", "node_modules", "@openai", "codex", "node_modules", "@openai");
-        for (const [arch, triple] of [["x64", "x86_64-pc-windows-msvc"], ["arm64", "aarch64-pc-windows-msvc"]]) {
-          const vendor = PathUtils.join(pkg, "codex-win32-" + arch, "vendor", triple);
-          candidates.push(PathUtils.join(vendor, "bin", exe), PathUtils.join(vendor, "codex", exe));
-        }
-      }
+      if (appData) candidates.push(...this.codexNpm(appData));
     } else {
       candidates.push("/Applications/Codex.app/Contents/Resources/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex");
     }
@@ -263,6 +352,7 @@ Object.assign(ScholiumRunner, {
       const version = await this.codexVersion(path);
       if (version && (!best || this.newer(version, best.version))) best = { path, version };
     }
+    this.codexFound = best;
     return best ? best.path : null;
   },
 
@@ -396,8 +486,9 @@ Object.assign(ScholiumRunner, {
   // Claude Code: the program a run uses and whether it is signed in (only loggedIn of `claude auth status` is read), then
   // its skill
   async checkClaude(say) {
-    const claude = await this.findClaude();
-    if (!claude) return say("claude", "bad", this.text(this.getPref("claudePath") ? "checkProgramGone" : "checkNoProgram", "claude"));
+    let claude = await this.findClaude();
+    if (claude && (await this.placeholder(claude))) claude = null;
+    if (!claude) return this.programMissing(say, "claude");
     const problem = await this.configProblem("claude", this.configDir("claude"));
     if (problem) return say("claude", "bad", problem);
     const out = await this.checkOutput(claude, ["auth", "status"]);
@@ -455,7 +546,7 @@ Object.assign(ScholiumRunner, {
   // the server is closed
   async checkCodex(say) {
     const codex = await this.findCodex();
-    if (!codex) return say("codex", "bad", this.text(this.getPref("codexPath") ? "checkProgramGone" : "checkNoProgram", "codex"));
+    if (!codex) return this.programMissing(say, "codex");
     const problem = await this.configProblem("codex", this.configDir("codex"));
     if (problem) return say("codex", "bad", problem);
     const late = this.text("checkNoAnswer", Math.round(this.CHECK_MS / 1000));

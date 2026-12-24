@@ -39,6 +39,11 @@ var ScholiumEndpoints = {
     if (held[1] !== t) {
       try { await IOUtils.writeUTF8(files[1], t); } catch (e) { this.log("token not written to scholium-bridge.token: " + e); }
     }
+    // for this user alone, where the system has such permissions
+    for (const path of files) {
+      try { if (Services.appinfo.OS !== "WINNT" && await IOUtils.exists(path)) await IOUtils.setPermissions(path, 0o600); }
+      catch (e) { this.log("token's permissions not set: " + e); }
+    }
     return t;
   },
 
@@ -91,6 +96,13 @@ var ScholiumEndpoints = {
     return Zotero.Libraries.userLibraryID;
   },
 
+  // a group's items are there only once the group was opened in Zotero
+  async loaded(libraryID) {
+    if (libraryID === Zotero.Libraries.userLibraryID) return;
+    const library = Zotero.Libraries.get(libraryID);
+    if (library && typeof library.waitForDataLoad === "function") await library.waitForDataLoad("item");
+  },
+
   // the PDF attachment a request names, in its library
   attachment(data, libraryID) {
     const att = Zotero.Items.getByLibraryAndKey(libraryID, data.attachmentKey);
@@ -103,6 +115,7 @@ var ScholiumEndpoints = {
   // user changed one); canUpdate: apply takes a rewrite in place
   async list(data) {
     const libraryID = this.library(data);
+    await this.loaded(libraryID);
     const att = this.attachment(data, libraryID);
     const anns = att.getAnnotations(true).map(a => this.summarize(a));
     const notes = [];
@@ -120,6 +133,7 @@ var ScholiumEndpoints = {
 
   async apply(data) {
     const libraryID = this.library(data);
+    await this.loaded(libraryID);
     const att = this.attachment(data, libraryID);
     const lib = libraryID === Zotero.Libraries.userLibraryID ? null : Zotero.Libraries.get(libraryID);
     if (lib && (lib.editable === false || lib.filesEditable === false)) {
@@ -217,9 +231,42 @@ var ScholiumEndpoints = {
     // (2) the note and the annotations, then the old ones go, in one transaction: a failure leaves the paper as it was
     const created = { highlight: 0, underline: 0, text: 0, note: 0, image: 0 };
     const allowed = new Set(["highlight", "underline", "text", "note", "image"]);
-    await Zotero.DB.executeTransaction(async () => {
+    // the changes in place: only the fields given, which are those that changed
+    const change = (ann, u) => {
+      if ("comment" in u) ann.annotationComment = String(u.comment || "");
+      if ("color" in u) ann.annotationColor = String(u.color || "#ffd400").toLowerCase();
+      if ("text" in u && (ann.annotationType === "highlight" || ann.annotationType === "underline")) ann.annotationText = String(u.text || "");
+      if ("pageLabel" in u) ann.annotationPageLabel = String(u.pageLabel);
+      if ("sortIndex" in u) ann.annotationSortIndex = String(u.sortIndex);
+      // the tool's own tags as the configuration has them; the tool's tag and the user's are never removed
+      if (u.tags && typeof u.tags === "object") {
+        for (const t of (Array.isArray(u.tags.remove) ? u.tags.remove : [])) if (typeof t === "string" && !ownTags.has(t)) ann.removeTag(t);
+        for (const t of (Array.isArray(u.tags.add) ? u.tags.add : [])) if (typeof t === "string" && t.trim() && !ownTags.has(t.trim())) ann.addTag(t.trim());
+      }
+      if (u.position) {
+        const pos = Object.assign({}, u.position);
+        if (ann.annotationType === "note") { delete pos.fontSize; delete pos.rotation; const r = pos.rects[0]; pos.rects = [[r[0], r[3] - 22, r[0] + 22, r[3]]]; }
+        ann.annotationPosition = JSON.stringify(pos);
+      }
+    };
+    // Zotero does not let the user change an annotation that another member of the group wrote, only delete it: one of the
+    // tool's is written anew with the change, and the old one goes
+    const theirs = a => typeof a.isEditable === "function" && !a.isEditable();
+    const anew = a => {
+      const n = new Zotero.Item("annotation");
+      n.libraryID = libraryID;
+      n.parentID = att.id;
+      n.annotationType = a.annotationType;
+      if (a.annotationType === "highlight" || a.annotationType === "underline") n.annotationText = a.annotationText || "";
+      for (const k of ["annotationComment", "annotationColor", "annotationPageLabel", "annotationSortIndex", "annotationPosition"]) n[k] = a[k];
+      n.setTags(a.getTags().map(t => ({ tag: t.tag })));
+      return n;
+    };
+    const touched = [];   // what a failure leaves changed in memory
+    const write = () => Zotero.DB.executeTransaction(async () => {
       if (newNote) await newNote.save();
       if (rewriteNote) {
+        touched.push(rewriteNote);
         rewriteNote.setNote(data.note.html);
         await rewriteNote.save();
       }
@@ -246,28 +293,31 @@ var ScholiumEndpoints = {
         created[type]++;
         createdKeys.push(ann.key);
       }
-      // the changes in place: only the fields given, which are those that changed
       for (const [ann, u] of changes) {
-        if ("comment" in u) ann.annotationComment = String(u.comment || "");
-        if ("color" in u) ann.annotationColor = String(u.color || "#ffd400").toLowerCase();
-        if ("text" in u && (ann.annotationType === "highlight" || ann.annotationType === "underline")) ann.annotationText = String(u.text || "");
-        if ("pageLabel" in u) ann.annotationPageLabel = String(u.pageLabel);
-        if ("sortIndex" in u) ann.annotationSortIndex = String(u.sortIndex);
-        // the tool's own tags as the configuration has them; the tool's tag and the user's are never removed
-        if (u.tags && typeof u.tags === "object") {
-          for (const t of (Array.isArray(u.tags.remove) ? u.tags.remove : [])) if (typeof t === "string" && !ownTags.has(t)) ann.removeTag(t);
-          for (const t of (Array.isArray(u.tags.add) ? u.tags.add : [])) if (typeof t === "string" && t.trim() && !ownTags.has(t.trim())) ann.addTag(t.trim());
+        if (theirs(ann)) {
+          const own = anew(ann);
+          change(own, u);
+          await own.save();
+          created[own.annotationType] = (created[own.annotationType] || 0) + 1;
+          createdKeys.push(own.key);
+          old.push(ann);
+          continue;
         }
-        if (u.position) {
-          const pos = Object.assign({}, u.position);
-          if (ann.annotationType === "note") { delete pos.fontSize; delete pos.rotation; const r = pos.rects[0]; pos.rects = [[r[0], r[3] - 22, r[0] + 22, r[3]]]; }
-          ann.annotationPosition = JSON.stringify(pos);
-        }
+        touched.push(ann);
+        change(ann, u);
         await ann.save();
         updatedKeys.push(ann.key);
       }
       for (const a of old) await a.erase();
     });
+    try { await write(); }
+    catch (e) {
+      // the database is as it was; what was changed in memory is read from it again, or the next listing would show it
+      for (const item of touched) {
+        try { if (typeof item.reload === "function") await item.reload(null, true); } catch (err) { this.log("not read again: " + err); }
+      }
+      throw e;
+    }
     if (newNote) { noteCreated = true; noteKeys.push(newNote.key); }
     if (rewriteNote) noteKeys.push(rewriteNote.key);
     // the reader's eye button turns on with the first write of a user who never used it (ScholiumToggle.showOnce)

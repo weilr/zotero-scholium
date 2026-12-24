@@ -23,11 +23,17 @@ Object.assign(ScholiumRunner, {
       }
     }
     this.startFolders();
+    this.loadDrafts().catch(e => this.log("drafts not read: " + e));
     if (this.pendingLogs.size) this.scheduleLogRetry();
     // more runs at once allowed in the settings: what waits starts
     try { this.maxRunsObserver = Zotero.Prefs.registerObserver(this.pref + "maxRuns", () => this.pump(), true); }
     catch (e) { this.log("settings not observed: " + e); }
-    try { this.fontObserver = Zotero.Prefs.registerObserver("fontSize", () => { for (const win of this.windows()) this.scaleFont(win); }); }
+    try { this.fontObserver = Zotero.Prefs.registerObserver("fontSize", () => {
+      // a list read at its end stays there with the taller lines
+      const ends = [...this.panes.values()].flatMap(p => this.paneViews(p)).filter(v => v.list.clientHeight > 0 && this.atEnd(v.list));
+      for (const win of this.windows()) this.scaleFont(win);
+      for (const v of ends) v.list.scrollTop = v.list.scrollHeight;
+    }); }
     catch (e) { this.log("font size not observed: " + e); }
     this.registerPane(pluginID);
     try {
@@ -57,7 +63,10 @@ Object.assign(ScholiumRunner, {
     // Zotero's handlers for an update do not wait for each other: the copy it replaces may stop after this one
     // started, so its papers are looked for again a moment later
     this.restoreQueue().catch(e => this.log("queue not restored: " + e));
-    this.restoreTimer = setTimeout(() => { this.restoreQueue().catch(e => this.log("queue not restored: " + e)); }, 5000);
+    this.restoreTimer = setTimeout(() => {
+      this.restoreQueue().catch(e => this.log("queue not restored: " + e));
+      this.loadDrafts().catch(e => this.log("drafts not read: " + e));
+    }, 5000);
   },
 
   // the papers still to do when an update replaces this copy, the running one first, as a preference that the new
@@ -67,7 +76,7 @@ Object.assign(ScholiumRunner, {
     const plain = j => ({ key: j.att.key, libraryID: j.att.libraryID, agent: j.agent, extra: j.extra || "", say: j.say || "",
                           resume: j.resume || null, home: j.home || "", asked: !!j.asked, question: !!j.question, annotate: !!j.annotate, own: j.own || 0,
                           interrupted: !!j.interrupted, updated: !!j.updated, fresh: !!j.fresh, conv: j.conv || null, asking: !!j.asking,
-                          logged: !!j.logged, throttled: !!j.throttled, retried: !!j.retried, retryAt: j.retryAt || 0, kind: j.kind || "chat",
+                          logged: !!j.logged, throttled: !!j.throttled, retried: !!j.retried, tries: j.tries || 0, retryAt: j.retryAt || 0, kind: j.kind || "chat",
                           compact: !!j.compact, qid: j.qid || null, failed: !!j.failed, quote: j.quote || null, rewind: j.rewind || null,
                           turnAt: Number.isInteger(j.turnAt) ? j.turnAt : null, leftAt: this.leftOf(j.leftAt),
                           newConv: !!j.newConv, papers: Array.isArray(j.papers) ? j.papers : null, annotationQueue: j.annotationQueue || null,
@@ -141,7 +150,7 @@ Object.assign(ScholiumRunner, {
       Object.assign(job, { agent, extra: String(s.extra || ""), say: String(s.say || ""), resume: s.resume || null, home: typeof s.home === "string" ? s.home : this.configDir(agent), asked: !!s.asked,
                            question: !!s.question, annotate: !!s.annotate, own: Number(s.own) || 0, updated: !!s.updated, fresh: !!s.fresh,
                            conv: typeof s.conv === "string" && s.conv ? s.conv : null, asking: !!(s.asking || s.question),
-                           logged: !!s.logged, newConv: !!s.newConv, interrupted: !!s.interrupted, throttled: !!s.throttled, retried: !!s.retried,
+                           logged: !!s.logged, newConv: !!s.newConv, interrupted: !!s.interrupted, throttled: !!s.throttled, retried: !!s.retried, tries: Number(s.tries) || 0,
                            retryAt: Number(s.retryAt) || 0, kind, compact: !!s.compact, qid, failed: !!(qid && s.failed),
                             quote: this.quoteOf(s.quote), rewind: this.pointOf(s.rewind),
                             annotationQueue: s.annotationQueue && typeof s.annotationQueue === "object" ? s.annotationQueue : null,
@@ -194,6 +203,8 @@ Object.assign(ScholiumRunner, {
   // `update`: an update or a downgrade replaces this copy, which hands the papers still to do over to the new one.
   // The running paper's log records that its run was interrupted.
   stop(update = false) {
+    this.waitingToDrafts(update);
+    this.saveDrafts();
     this.stopped = true;
     if (Zotero.ScholiumLogWriter === this) delete Zotero.ScholiumLogWriter;
     const running = [...this.runs.values()].filter(r => !r.gone);
@@ -253,9 +264,15 @@ Object.assign(ScholiumRunner, {
     this.citations.clear();
     for (const d of this.figuresDrawn.values()) { try { if (d.proc) d.proc.kill(); } catch (e) {} }
     this.figuresDrawn.clear();
+    this.stopPreparing();
     this.ownSkillReady = null;
     try { if (this.codexRefresh) this.codexRefresh.close(); } catch (e) {}
     this.unsent.clear();
+    this.edits.clear();
+    clearTimeout(this.draftsRetry);
+    this.draftsAt.clear();
+    this.draftTwins.clear();
+    this.draftsFile = null;
     for (const win of this.windows()) this.removeFromWindow(win);
     try { if (this.paneID) Zotero.ItemPaneManager.unregisterSection(this.paneID); } catch (e) {}
     // Zotero takes a section's button out of the reader's sidenav only through an open reader's item pane: once the reader

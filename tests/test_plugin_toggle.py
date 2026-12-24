@@ -281,6 +281,32 @@ const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
     listeners = [];
   }
 
+  // shown, then hidden while the pictures of areas are still read: hidden in the end, as the button says
+  {
+    const wait = ms => new Promise(r => setTimeout(r, ms)), plain = ReaderInstance.prototype._getAnnotation;
+    ReaderInstance.prototype._getAnnotation = async function (item) { if (item.annotationType === 'image') await wait(10); return plain.call(this, item); };
+    const { Reader, toggle } = boot('en-US', { [PREF]: false });
+    toggle.start('x');
+    const att = attachment([annotation('h1', ['zotero-scholium']), ...[1, 2, 3, 4].map(n => annotation('area' + n, ['zotero-scholium'], 'image'))]);
+    attachments.set(att.id, att);
+    const tab = Reader.open(att); await wait(30);
+    buttons(tab)[0].click(); await wait(15); buttons(tab)[0].click(); await wait(200);
+    facts.quickClicks = [toggle.readPref(), tab.view.size];
+    toggle.stop(); await settle(); listeners = [];
+    ReaderInstance.prototype._getAnnotation = plain;
+  }
+  // another plugin's openPreview and push, there before Scholium: they work on once the first reader is open, and after the stop
+  {
+    const { Reader, toggle } = boot('en-US'), calls = [];
+    const was = Reader.openPreview, push = Reader._readers.push;
+    Reader.openPreview = async function (...a) { calls.push('preview'); return was.apply(this, a); };
+    Reader._readers.push = function (...a) { calls.push('push'); return push.apply(this, a); };
+    toggle.start('x');
+    const att = newAttachment(); Reader.open(att); await settle(); await Reader.openPreview(att); Reader.open(att);
+    facts.otherPlugins = [calls.slice(), hasOwn(Reader, 'openPreview'), hasOwn(Reader._readers, 'push')];
+    toggle.stop(); await settle(); await Reader.openPreview(att); facts.otherPlugins.push(calls.length); listeners = [];
+  }
+
   // the first reader after start is an item-pane preview
   {
     const { Reader, toggle } = boot('en-US');
@@ -364,6 +390,15 @@ def test_first_run_is_hidden_without_showing_them_first(facts):
     assert facts["prefBeforeClick"] is False
     assert facts["buttonsOnOpen"] == 2
     assert facts["buttonHidden"] == HIDDEN_BUTTON
+
+
+def test_the_last_click_wins(facts):
+    assert facts["quickClicks"] == [False, 0]
+
+
+def test_what_another_plugin_put_there_stays(facts):
+    calls, preview, push, after = facts["otherPlugins"]
+    assert calls.count("push") == 2 and "preview" in calls and preview is True and push is True and after == len(calls) + 1
 
 
 def test_one_click_switches_every_reader_and_is_saved(facts):

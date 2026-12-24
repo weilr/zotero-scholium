@@ -464,7 +464,7 @@ SCENARIOS = r"""
     const SPATH = '/data/scholium/papers/ATT1/sentences.json';
     const sentences = sentenceCache({ sentences: [
       { id: 12, page: 4, text: 'First sentence.', rects: [[72, 600, 300, 612]] },
-      { id: 13, page: 4, text: 'Second sentence.', rects: [[72, 588, 210, 600]] },
+      { id: 13, page: 4, text: 'Second sentence.', rects: [[72, 588, 210, 600]], nextRects: [[72, 700, 180, 712]] },
       { id: 20, page: 5, text: 'Third sentence.', rects: [[72, 500, 200, 512]] }] });
     const reply = [ev({ type: 'system', subtype: 'init', apiKeySource: 'none', model: 'claude-opus-5-5', session_id: 'S1' }),
                    said('小模型学到相似性（[#12][#13] [#20]）。之后 [#12] 结束，[#999]。'),
@@ -611,7 +611,8 @@ SCENARIOS = r"""
       { id: 3, page: 4, text: 'C.', rects: [[1, 2, 3, 4], [1, 2, 3]] },
       { id: 4, page: 4, text: 'D.', rects: 'x' },
       { id: 5, page: 4, text: 'E.', rects: [] },
-      { id: 6, page: 4, text: 'F.' }] }).replace('"INF"', '1e999');
+      { id: 6, page: 4, text: 'F.' },
+      { id: 7, page: 4, text: 'G over the page break.', rects: [[1, 2, 3, 4]], nextRects: [[5, 6, 7, 8]] }] }).replace('"INF"', '1e999');
     const h = harness({ logs: { [SPATH]: sentences } });
     h.runner.start('x');
     await h.pane(h.item1); await settle(40);
@@ -620,6 +621,7 @@ SCENARIOS = r"""
     const rects = [1, 2, 3, 4, 5, 6].map(id => map.get(id).rects);
     await h.runner.locate('ATT1', map.get(2)); await settle(20);
     await h.runner.locate('ATT1', map.get(3)); await settle(20);
+    await h.runner.locate('ATT1', map.get(7)); await settle(20);
     facts.citeRects = { rects, opened: h.log.readerOpened.map(o => o.location) };
   }
   // a page whose label is not its number: the prompt and the history name the PDF's page, the prompt the label beside it;
@@ -866,8 +868,9 @@ def test_locate_without_a_sentence_or_page_opens_nothing(facts):
 def test_positions_other_than_four_numbers_are_dropped(facts):
     f = facts["citeRects"]
     assert f["rects"] == [[[1, 2, 3, 4], [5.5, 6, 7, 8.25]], None, [[1, 2, 3, 4]], None, None, None]
-    assert f["opened"] == [{"pageIndex": 3}, {"position": {"pageIndex": 3, "rects": [[1, 2, 3, 4]]}}], \
-        "a sentence left without a position opens its page"
+    assert f["opened"] == [{"pageIndex": 3}, {"position": {"pageIndex": 3, "rects": [[1, 2, 3, 4]]}},
+                           {"position": {"pageIndex": 3, "rects": [[1, 2, 3, 4]], "nextPageRects": [[5, 6, 7, 8]]}}], \
+        "a sentence left without a position opens its page; one over the page break is shown on both pages"
 
 
 def test_citations_of_one_page_side_by_side_are_one_chip_kept_with_their_punctuation(facts):
@@ -876,7 +879,8 @@ def test_citations_of_one_page_side_by_side_are_one_chip_kept_with_their_punctua
     assert g["groups"] == ["（p.4p.5）。", "p.4"], "brackets and punctuation stay on the chips' line"
     assert g["chips"] == [["p.4", "12,13"], ["p.5", "20"], ["p.4", "12"]]
     assert g["head"] == "第 4 页" and g["texts"] == ["First sentence.", "Second sentence."]
-    assert g["opened"] == {"position": {"pageIndex": 3, "rects": [[72, 600, 300, 612], [72, 588, 210, 600]]}}
+    assert g["opened"] == {"position": {"pageIndex": 3, "rects": [[72, 600, 300, 612], [72, 588, 210, 600]],
+                                          "nextPageRects": [[72, 700, 180, 712]]}}
 
 
 def test_the_chips_and_their_punctuation_do_not_wrap_apart():
@@ -930,7 +934,7 @@ def test_a_sentences_file_that_cannot_be_read_is_tried_again(facts):
 
 def test_the_english_question_prompt_asks_for_sentence_numbers(facts):
     p = facts["citePromptEn"]
-    assert "put its sentence number after it as [#123] (several: [#12][#15])" in p
+    assert "put the number of the sentence it comes from as [#123]: inside your sentence" in p and "in every paragraph on this paper, never collected at its end" in p
     assert "/data/scholium/papers/ATT1/sentences.json --out /data/scholium/papers/ATT1/sentences.txt" in p
 
 

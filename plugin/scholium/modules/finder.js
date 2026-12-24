@@ -4,6 +4,7 @@
 Object.assign(ScholiumRunner, {
   SEARCH_MS: 200,   // from the last key typed to the search
   SEARCH_MAX: 40,   // the conversations of other papers it shows, the newest
+  SEARCH_SLICE_MS: 30,   // how long it searches before the window has a turn
 
   // the PDF of a key of keyOf, whatever its library; null when it is not there
   attOfKey(key) {
@@ -19,54 +20,123 @@ Object.assign(ScholiumRunner, {
     try { return ((att.parentID && Zotero.Items.get(att.parentID)) || att).getDisplayTitle(); } catch (e) { return ""; }
   },
 
-  // the words of a conversation, the user's and the answers', read again when its log changed
+  // the items of the group libraries among these keys, which Zotero loads only once a group is opened
+  async loadLibraries(keys) {
+    const ids = new Set(keys.map(k => /_g(\d+)$/.exec(k)).filter(Boolean).map(m => Number(m[1])));
+    for (const id of ids) {
+      try {
+        const library = Zotero.Libraries.get(Zotero.Groups.getLibraryIDFromGroupID(id));
+        if (library && library.waitForDataLoad) await library.waitForDataLoad("item");
+      } catch (e) { this.log(`group ${id} not loaded: ` + e); }
+    }
+  },
+
+  // the words of a conversation, the user's with the passages they quote and the answers', of a run that did not end its
+  // answer what it wrote; read again when its log changed. With them how they are searched (searchable)
   async chatText(c) {
     const had = this.chatTexts.get(c.path);
     if (had && had.at === c.at) return had.text;
     const parts = [];
-    let raw = "";
+    let raw = "", left = [];   // left: what a run wrote since its last step, before its result
     try { raw = await IOUtils.readUTF8(c.path); } catch (e) { return ""; }
     for (const line of raw.split("\n")) {
-      if (!/^\{"type":\s*"(?:scholium|result)"/.test(line)) continue;   // the agent's steps are not searched
+      const codex = /^\{"method":\s*"item\/completed"/.test(line);
+      if (codex && !line.includes('"agentMessage"')) {   // the agent's steps, and what it wrote between them, are not searched
+        if (/"type":\s*"(?:commandExecution|fileChange|mcpToolCall|webSearch)"/.test(line)) left = [];
+        continue;
+      }
+      if (!codex && !/^\{"type":\s*"(?:scholium|result|assistant)"/.test(line)) continue;
       let e = null;
       try { e = JSON.parse(line); } catch (err) { continue; }
-      if (e.type === "result" ? !e.is_error : e.subtype === "prompt" || e.subtype === "steer") parts.push(String((e.type === "result" ? e.result : e.text) || ""));
+      if (codex) {
+        const item = (e.params && e.params.item) || {};
+        if (item.type === "agentMessage" && item.text) left.push(String(item.text));
+      } else if (e.type === "assistant") {
+        for (const c of (e.message && Array.isArray(e.message.content) && e.message.content) || []) {
+          if (c && c.type === "text" && c.text) left.push(String(c.text));
+          else if (c && c.type === "tool_use") left = [];
+        }
+      } else if (e.type === "result") {
+        const text = !e.is_error && typeof e.result === "string" ? e.result : "";
+        parts.push(...left.filter(t => !text.includes(t)), text);
+        left = [];
+      } else if (e.subtype === "run") { parts.push(...left); left = []; }
+      else if (e.subtype === "unfinished") left.push(String(e.text || ""));
+      else if (e.subtype === "prompt" || e.subtype === "steer") {
+        if (e.quote && e.quote.text) parts.push(String(e.quote.text));
+        parts.push(String(e.text || ""));
+      }
     }
-    const text = parts.join("\n");
-    this.chatTexts.set(c.path, { at: c.at, text });
+    const text = parts.concat(left).join("\n");
+    this.chatTexts.set(c.path, { at: c.at, text, folded: this.searchable(text) });
     return text;
   },
 
-  // where words are found in a conversation: "" for its title, some of the text around the first of them for its text, null
-  // when it does not have them all
-  found(words, title, text) {
-    const low = s => String(s || "").normalize("NFKC").toLowerCase();
-    const all = low(title) + "\n" + low(text);
-    if (!words.length || !words.every(w => all.includes(w))) return null;
-    if (words.every(w => low(title).includes(w))) return "";
-    const flat = String(text).replace(/\[#\d+\]/g, "").replace(/\s+/g, " "), at = low(flat).indexOf(words.find(w => low(flat).includes(w)) || words[0]);
-    const from = Math.max(0, at - 24);
+  // letters and quotation marks as they are compared
+  fold(s) { return String(s || "").normalize("NFKC").toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"'); },
+
+  // a text as it is shown, without the marks of the formatting and the citations, which may stand within a phrase
+  shownWords(text) {
+    return String(text || "").replace(/\s*\[#\d+\]/g, "").replace(/\[([^\]\n]*)\]\([^()\s]*\)/g, "$1").replace(/[*`]+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, "");
+  },
+
+  // what the words are looked for in: the text as it is written and as it is shown
+  searchable(text) { return this.fold(text) + "\n" + this.fold(this.shownWords(text)); },
+
+  // where words are found in a conversation: "title", "text", or null when it does not have them all
+  found(words, title, folded) {
+    const head = this.fold(title);
+    if (!words.length || !words.every(w => head.includes(w) || folded.includes(w))) return null;
+    return words.every(w => head.includes(w)) ? "title" : "text";
+  },
+
+  // some of a text around the first of the words that it has, as it is shown
+  excerpt(words, text) {
+    const flat = this.shownWords(text).replace(/\s+/g, " ").normalize("NFC"), folded = this.fold(flat), word = words.find(w => folded.includes(w));
+    const at = word ? folded.indexOf(word) : 0;
+    // the place in the text as it stands: folding makes some characters longer (… ½ ﬁ) and others shorter. By pieces, then
+    // by characters
+    let from = 0, n = 0;
+    for (const size of [2048, 1]) {
+      while (n < at && from < flat.length) {
+        let to = Math.min(flat.length, from + size);
+        if (/[\uDC00-\uDFFF]/.test(flat.charAt(to))) to += 1;   // not half a character
+        const more = this.fold(flat.slice(from, to)).length;
+        if (size > 1 && n + more > at) break;
+        n += more;
+        from = to;
+      }
+    }
+    from = Math.max(0, from - 24);
+    if (/[\uDC00-\uDFFF]/.test(flat.charAt(from))) from += 1;
     return (from > 0 ? "…" : "") + this.cut(flat.slice(from), 90);
   },
 
-  searchWords(typed) { return String(typed || "").normalize("NFKC").toLowerCase().split(/\s+/).filter(Boolean); },
+  searchWords(typed) { return this.fold(typed).split(/\s+/).filter(Boolean); },
 
   // the conversations that have all the words, of the paper shown (own) and of the others, newest first: { key, id, path, at,
-  // title, near, paper }. null once going() says that the search is over
+  // title, near, paper }; more: how many of the others are left out. null once going() says that the search is over
   async searchChats(typed, own, going = () => true) {
     const words = this.searchWords(typed), mine = [], others = [];
     const keys = [...new Set(own.concat((await this.children(PathUtils.join(this.root(), "papers"))).map(p => PathUtils.filename ? PathUtils.filename(p) : p.split(/[\\/]/).pop())))];
+    await this.loadLibraries(keys);
+    let since = Date.now();
     for (const key of keys) {
       const att = this.attOfKey(key);
       if (!att || this.discarded(att)) continue;
-      for (const c of await this.conversations(key)) {
+      for (const c of await this.conversations(key)) try {
+        if (Date.now() - since > this.SEARCH_SLICE_MS) { await Zotero.Promise.delay(0); since = Date.now(); }   // the window goes on meanwhile
         if (!going()) return null;
-        const title = await this.convTitle(key, c.id), near = this.found(words, title, await this.chatText(c));
-        if (near !== null) (own.includes(key) ? mine : others).push(Object.assign(c, { title, near, paper: own.includes(key) ? "" : this.paperTitle(att) }));
-      }
+        const title = await this.convTitle(key, c.id), text = await this.chatText(c), kept = this.chatTexts.get(c.path);
+        const where = this.found(words, title, kept ? kept.folded : "");
+        if (where) (own.includes(key) ? mine : others).push(Object.assign(c, { title, text: where === "text" ? text : "", att }));
+      } catch (e) { this.log(`conversation ${c.path} not searched: ` + e); }
     }
+    if (!going()) return null;
     const newest = list => list.sort((a, b) => b.at - a.at);
-    return going() ? { mine: newest(mine), others: newest(others).slice(0, this.SEARCH_MAX) } : null;
+    // the words around a hit, only for those that are shown
+    const shown = (list, of) => list.map(({ text, att, ...c }) => Object.assign(c, { near: text ? this.excerpt(words, text) : "", paper: of ? this.paperTitle(att) : "" }));
+    return { mine: shown(newest(mine), false), others: shown(newest(others).slice(0, this.SEARCH_MAX), true), more: Math.max(0, others.length - this.SEARCH_MAX) };
   },
 
   // what runs or waits for papers other than those shown: { key, kind, conv, title, running }
@@ -78,16 +148,20 @@ Object.assign(ScholiumRunner, {
       seen.add(id);
       out.push({ key, kind, conv: j.conv || null, title: j.title || this.paperTitle(j.att), running: !!this.runOfJob(j) });
     }
-    return out;
+    return out.sort((a, b) => b.running - a.running);
   },
 
   // a paper selected in the library with its section on a tab; conv: the conversation its chat goes to, when given
   async goToPaper(win, key, kind = "chat", conv = null) {
+    await this.loadLibraries([key]);
     const att = this.attOfKey(key);
     if (!att || !win || !win.ZoteroPane) return false;
     if (kind === "chat" && conv) await this.chooseConv(key, conv);
     try { if (win.Zotero_Tabs) win.Zotero_Tabs.select("zotero-pane"); } catch (e) {}
-    try { await win.ZoteroPane.selectItem(att.parentID || att.id); } catch (e) { this.log("paper not selected: " + e); return false; }
+    // an item with several PDFs shows the one Zotero opens: another one is selected itself
+    let shown = null;
+    try { shown = att.parentID ? await this.resolve(Zotero.Items.get(att.parentID)) : null; } catch (e) {}
+    try { await win.ZoteroPane.selectItem(shown && shown.att.id === att.id ? att.parentID : att.id); } catch (e) { this.log("paper not selected: " + e); return false; }
     let pane = null;
     for (let i = 0; i < 20 && !(pane = this.paneFor(win, key)); i++) await Zotero.Promise.delay(50);
     if (!pane) return false;
@@ -108,10 +182,13 @@ Object.assign(ScholiumRunner, {
     input.setAttribute("aria-label", this.text("historySearch"));
     input.placeholder = this.text("historySearch");
     let timer = null;
-    input.addEventListener("input", () => {
+    const typed = e => {
+      if (e && e.isComposing) return;   // an input method's word is searched once it is whole
       clearTimeout(timer);
       timer = setTimeout(() => { this.renderHistory(pane).catch(e => this.log("history failed: " + e)); }, this.SEARCH_MS);
-    });
+    };
+    input.addEventListener("input", typed);
+    input.addEventListener("compositionend", () => typed());
     input.addEventListener("keydown", e => {
       if (e.isComposing) return;   // the keys of an input method's word are its own
       if (e.key === "Escape" && input.value) {   // first the words, then the layer

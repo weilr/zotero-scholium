@@ -63,7 +63,7 @@ Object.assign(ScholiumRunner, {
     panes.append(ed.input, ed.preview);
     ed.status = el("span", "scholium-hint");
     ed.save = this.paneButton(doc, this.text("profileSave"), () => {
-      this.saveProfile(ed).then(ok => { if (ok) this.closeProfile(ed, false); });
+      this.saveProfile(ed).then(ok => { if (ok && !ed.dirty) this.closeProfile(ed, false); });   // what was typed meanwhile is not saved yet
     }, "primary");
     ed.cancel = this.paneButton(doc, this.text("profileCancel"), () => { this.closeProfile(ed); });
     const foot = el("div", "scholium-editor-foot");
@@ -88,6 +88,7 @@ Object.assign(ScholiumRunner, {
     win.addEventListener("keydown", ed.onKey, true);
     // back in Zotero from another program: the file as it is now, unless it is being edited here
     ed.onFocus = () => { if (!ed.dirty) this.loadProfile(ed); };
+    ed.input.readOnly = true;   // until the file is there: what was typed before would be replaced
     win.addEventListener("focus", ed.onFocus);
     doc.documentElement.append(ed.root);
     this.editor = ed;
@@ -101,9 +102,12 @@ Object.assign(ScholiumRunner, {
       if (await this.exists(ed.path)) text = await IOUtils.readUTF8(ed.path);
     } catch (e) {
       Object.assign(ed, { readFailed: true, message: { text: this.text("profileReadFailed", String(e && e.message || e)), error: true } });
+      ed.input.readOnly = false;
       this.paintEditor(ed);
       return;
     }
+    ed.input.readOnly = false;
+    if (ed.loaded && ed.dirty) return;   // typed in while the file was read
     if (ed.loaded && text === ed.disk) {
       if (ed.readFailed) { Object.assign(ed, { readFailed: false, message: null }); this.paintEditor(ed); }
       return;
@@ -127,7 +131,9 @@ Object.assign(ScholiumRunner, {
       const text = String(ed.input.value).replace(/\r\n/g, "\n").replace(/\n/g, ed.eol);
       await IOUtils.makeDirectory(this.root(), { createAncestors: true, ignoreExisting: true });
       await IOUtils.writeUTF8(ed.path, text, { tmpPath: ed.path + ".tmp" });
-      Object.assign(ed, { disk: text, dirty: false, message: { text: this.text("profileSaved", this.clock(Date.now())), error: false } });
+      // what was typed while it was written is not saved yet
+      const still = String(ed.input.value).replace(/\r\n/g, "\n").replace(/\n/g, ed.eol) === text;
+      Object.assign(ed, { disk: text, dirty: !still, message: { text: this.text("profileSaved", this.clock(Date.now())), error: false } });
       this.paintEditor(ed);
       return true;
     } catch (e) {

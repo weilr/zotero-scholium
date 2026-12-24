@@ -8,6 +8,7 @@ import re
 import pytest
 
 from plugin_harness import NODE, run_scenarios
+from zotero_scholium import cli
 
 pytestmark = pytest.mark.skipif(NODE is None, reason="Node.js is required for plugin tests")
 
@@ -89,6 +90,55 @@ const askBoth = async (h, popup) => {
     facts.newRevision = { first, after: calls(h).length, cited: h.runner.citations.has('ATT1'), prompt: h.log.stdin[1] };
     h.runner.stop();
   }
+  // the same PDF, its text written by an earlier version: made anew, and the session that goes on is not told to read it again
+  {
+    const h = harness(base({ logs: { ...valid }, scriptRuns: { extract: ['412 sentences\n', 0] },
+                             scripts: [[init, ...ending('答。')], [init, ...ending('再答。')], [init, ...ending('又答。')]] }));
+    h.runner.start('x');
+    await ask(h); await settle(600);
+    const first = calls(h).length;
+    h.log.writes[OUT + '/sentences.json'] = sentenceCache({ sentences: [{ id: 1, page: 15, text: 'Figure 1: old' }] });
+    await ask(h, '再看一下'); await settle(600);
+    facts.earlierVersion = { first, after: calls(h).length, prompt: h.log.stdin[1], resumed: h.log.calls[1].opts.arguments.includes('--resume') };
+    h.runner.stop();
+  }
+  // a text of the PDF as it is, whose sentences an earlier version told: made anew once a session, whichever script writes it;
+  // the old one serves when that fails
+  {
+    const older = { ...valid, [OUT + '/sentences.json']: sentenceCache({ sentences: [{ id: 1, page: 15, text: 'Figure 1: old' }], text_sha256: sha256('a\n'), rules: 0 }) };
+    for (const [name, exit] of [['olderRules', 0], ['olderRulesFails', 1]]) {
+      const h = harness(base({ logs: { ...older }, scriptRuns: { extract: ['412 sentences\n', exit] }, scripts: [[init, ...ending('答。')], [init, ...ending('再答。')]] }));
+      h.runner.start('x');
+      await ask(h); await settle(600);
+      const extracts = () => calls(h).filter(c => c.args.includes('extract')).length, first = extracts();
+      if (!exit) h.log.writes[OUT + '/sentences.json'] = sentenceCache({ sentences: [{ id: 1, page: 15, text: 'Figure 1: old' }],   // by an older script
+                                                                         text_sha256: sha256(h.log.writes[OUT + '/sentences.txt']), rules: 0 });
+      h.log.mtimes[OUT + '/sentences.json'] = h.log.clock + 5000;
+      await ask(h, '再看一下'); await settle(600);
+      facts[name] = { first, after: extracts(), prompt: h.log.stdin[0], next: h.log.stdin[1] };
+      h.runner.stop();
+    }
+    const h = harness({}); facts.rules = h.runner.TEXT_RULES;
+  }
+  // while an older text is made anew (the box had the focus): a follow-up is not told to read it again, and when that fails or
+  // is stopped the older text serves, and is made anew at the next question after a stop
+  for (const [name, exit] of [['underWay', 0], ['underWayFails', 1]]) {
+    const scriptRuns = { extract: ['412 sentences\n', 0] };
+    const h = harness(base({ logs: { ...valid }, scriptRuns, scripts: [[init, ...ending('答。')], [init, ...ending('再答。')]] }));
+    const S = h.runner.subprocess(), call = S.call; let open = null, gate = null;
+    S.call = async o => { if (gate && o.arguments.includes('extract')) await gate; return call.call(S, o); };
+    h.runner.start('x');
+    const p = await h.pane(h.item1); await settle(40);
+    const older = () => { h.log.writes[OUT + '/sentences.json'] = sentenceCache({ sentences: [{ id: 1, page: 15, text: 'Figure 1: old' }], text_sha256: sha256('a\n'), rules: 0 });
+                          h.log.mtimes[OUT + '/sentences.json'] = h.log.clock + 5000; h.runner.prepared.clear(); h.runner.extractedNow.clear(); };
+    if (exit) { older(); scriptRuns.extract = ['', 1]; }
+    else { p.pane().input.type('一'); p.pane().send.click(); await settle(600); older(); }
+    gate = new Promise(r => { open = r; });
+    p.pane().input.fire('focus'); await settle(60); const began = h.runner.extracting.size;
+    p.pane().input.type('二'); p.pane().send.click(); await settle(150); open(); await settle(700);
+    facts[name] = { began, prompt: h.log.stdin.at(-1), agents: h.log.calls.length };
+    h.runner.stop();
+  }
   // a scanned PDF: the agent is told the paper is a scan, and answers from its record and notes
   for (const locale of ['zh-CN', 'en-US']) {
     const h = harness(base({ locale, scriptRuns: { extract: ['{"error": "the PDF has no text layer"}', 3] } }));
@@ -96,6 +146,29 @@ const askBoth = async (h, popup) => {
     await ask(h); await settle(600);
     facts['scanned_' + locale] = { agent: h.log.calls.length, prompt: h.log.stdin[0] || null,
                                    ends: convLines(h).filter(l => l.subtype === 'end').map(l => l.outcome) };
+    h.runner.stop();
+  }
+  // a PDF that cannot be opened: the agent is told so, and does not try to read it another way
+  for (const [locale, why] of [['zh-CN', 'password'], ['en-US', 'damaged']]) {
+    const h = harness(base({ locale, scriptRuns: { extract: [JSON.stringify({ error: 'x', unreadable: why }), 4] } }));
+    h.runner.start('x');
+    await ask(h); await settle(600);
+    facts['shut_' + locale] = { agent: h.log.calls.length, prompt: h.log.stdin[0] || null };
+    h.runner.stop();
+  }
+  // the user replaces the PDF that could not be opened, and asks again in the same conversation; the first answer's notice
+  {
+    const runs = { extract: [JSON.stringify({ error: 'x', unreadable: 'password' }), 4] };
+    const h = harness(base({ scriptRuns: runs }));
+    h.runner.start('x');
+    await ask(h); await settle(600);
+    const n = h.log.notices.at(-1), first = calls(h).length;
+    await ask(h); await settle(600);
+    const same = calls(h).length;
+    runs.extract = ['412 sentences\n', 0]; h.log.writes['D:/Zotero/storage/ATT1/paper.pdf'] = 'without the password';
+    await ask(h); await settle(600);
+    facts.newPdf = { first, same, then: calls(h).length, resumed: h.log.calls.at(-1).opts.arguments.includes('--resume'), prompts: h.log.stdin,
+                       notice: n.descriptions, errors: n.errors };
     h.runner.stop();
   }
   // a scanned PDF shown with another paper: the other one's extract runs too
@@ -244,6 +317,28 @@ def test_a_follow_up_revalidates_the_pdf_even_at_the_same_timestamp(facts):
     assert "旧的提取结果已失效" in r["prompt"]
 
 
+def test_a_session_does_not_read_the_same_paper_again_after_an_update(facts):
+    r = facts["earlierVersion"]
+    assert (r["first"], r["after"], r["resumed"]) == (0, 1, True)
+    assert "extract" not in r["prompt"] and "再看一下" in r["prompt"]
+
+
+def test_a_text_told_by_earlier_rules_is_made_anew_once(facts):
+    assert facts["rules"] == cli.TEXT_RULES
+    r = facts["olderRules"]
+    assert (r["first"], r["after"]) == (1, 1) and "paper-text" in r["prompt"] and "extract" not in r["next"]
+    r = facts["olderRulesFails"]
+    assert (r["first"], r["after"]) == (1, 1), "not tried again before every question"
+    assert re.search(r"\n<(paper-text-\w+)>\na\n</\1>\n", r["prompt"]) and "已失效" not in r["prompt"], "the text that is there serves"
+
+
+def test_a_question_sent_while_an_older_text_is_made_anew(facts):
+    r = facts["underWay"]
+    assert (r["began"], r["agents"]) == (1, 2) and "extract" not in r["prompt"]
+    r = facts["underWayFails"]
+    assert r["began"] == 1 and "<paper-text" in r["prompt"] and "已失效" not in r["prompt"], "the text that is there serves"
+
+
 def test_a_text_already_there_goes_with_the_question_and_a_failed_extract_is_left_to_the_agent(facts):
     t = facts["there"]
     assert t["calls"] == [] and t["agent"] == 1 and re.search(r"\n<(paper-text-\w+)>\na\n</\1>\n", t["prompt"])
@@ -264,6 +359,21 @@ def test_a_question_about_a_scanned_pdf_runs_and_is_told_so(facts, locale):
     s = facts["scanned_" + locale]
     assert s["agent"] == 1 and s["ends"] == [] and s["prompt"].count(SCAN[locale]) == 1
     assert "插件已经运行了 extract" not in s["prompt"] and "The plugin has already run extract" not in s["prompt"]
+
+
+@pytest.mark.parametrize(("locale", "said"), [
+    ("zh-CN", "这篇论文的 PDF 打不开（需要密码）：不要运行 extract，也不要用别的办法读它。"),
+    ("en-US", "The paper's PDF cannot be opened (the file is damaged or no PDF): do not run extract, nor try to read it another way.")])
+def test_a_question_about_a_pdf_that_cannot_be_opened(facts, locale, said):
+    s = facts["shut_" + locale]
+    assert s["agent"] == 1 and s["prompt"].count(said) == 1 and "扫描件" not in s["prompt"] and "is a scan" not in s["prompt"]
+
+
+def test_a_replaced_pdf_is_read_in_the_same_conversation(facts):
+    f = facts["newPdf"]
+    assert (f["first"], f["same"], f["then"]) == (1, 1, 2) and f["resumed"], "extracted again only once the file is another one"
+    assert "用户换过了 PDF" not in f["prompts"][1] and "用户换过了 PDF，现在能读了" in f["prompts"][2] and "插件已经运行了 extract" in f["prompts"][2]
+    assert f["errors"] == 0 and not any("需要密码" in d for d in f["notice"]), "the notice of an answered question is its answer"
 
 
 def test_a_scanned_pdf_shown_with_another_paper_still_has_the_others_extract(facts):

@@ -171,10 +171,18 @@ Object.assign(ScholiumRunner, {
     const turns = log.turns.map(t => Object.assign({}, t, { points: Object.assign({}, t.points), sessions: Object.assign({}, t.sessions), homes: Object.assign({}, t.homes) }));
     const states = Object.fromEntries(this.AGENTS.map(a => [a, Object.fromEntries(Object.entries(log.states[a]).map(([home, s]) => [home, copy(s)]))]));
     const chosen = a => this.agentState({ states }, a, this.configDir(a));
-    return { entries: log.entries.slice(), turns, states,
-             result: log.result, question: log.question, agents: { claude: chosen("claude"), codex: chosen("codex") },
+    // its last run has no end and is not going on: Zotero ended without its shutdown (a crash, a power cut). It is shown as
+    // interrupted, not as finished
+    const cut = log.cut && ![...this.runs.values()].some(r => !r.gone && r.log === path)
+      && !this.queue.some(j => j.conv && this.started(j) && this.convPath(this.keyOf(j.att), j.conv) === path) ? this.cutEnd() : null;   // nor waiting to go on
+    if (cut && turns.length && !turns[turns.length - 1].ended) turns[turns.length - 1].ended = cut.text;
+    return { entries: log.entries.concat(cut ? this.entries(cut) : []), turns, states,
+             result: cut ? { type: "result", subtype: cut.outcome, is_error: true, result: cut.text } : log.result, question: log.question, agents: { claude: chosen("claude"), codex: chosen("codex") },
              papers: (log.papers || []).map(r => Object.assign({}, r)), cwds: Object.assign({}, log.cwds), path, id };
   },
+
+  // the end of a run whose log has none, as stop() writes it
+  cutEnd() { return { type: "scholium", subtype: "end", outcome: "interrupted", text: this.text("interruptedLine") }; },
 
   // an agent's own session of a conversation in a configuration's folder, as parseLog gives it: none where it did not run
   // with that folder. The runs of an earlier version with its Codex home folder set (adoptCodexHome) name no folder: theirs
@@ -182,7 +190,7 @@ Object.assign(ScholiumRunner, {
   agentState(log, agent, home = "") {
     const states = log && log.states && log.states[agent];
     return (states && (states[home] || (home && agent === "codex" && home === this.getPref("codexHomeWas") && states[""])))
-      || { session: null, through: -1, point: null, rewind: null, context: null, lastAt: 0, lastEnd: 0, stale: null, cwd: null };
+      || { session: null, through: -1, point: null, rewind: null, context: null, lastAt: 0, lastEnd: 0, stale: null, unread: null, cwd: null };
   },
 
   // what readLog gives of a log, read once; null when it cannot be read. agent: whose the runs of a log without run
@@ -198,7 +206,7 @@ Object.assign(ScholiumRunner, {
     // the session moves on, the context the session took up, when its latest run that did its work started and ended
     // (lastEnd Infinity: the log ends with that run, cut short without its end), and the first turn it saw that another
     // agent answered again since (Infinity: none)
-    const blank = () => ({ session: null, through: -1, point: null, rewind: null, context: null, lastAt: 0, lastEnd: 0, stale: Infinity });
+    const blank = () => ({ session: null, through: -1, point: null, rewind: null, context: null, lastAt: 0, lastEnd: 0, stale: Infinity, unread: null });
     const agents = { claude: blank(), codex: blank() };
     // agents has each agent's session in the folder of its latest run (homes, "": its own); those in the other folders it
     // ran with wait in others until it runs with their folder again
@@ -217,7 +225,10 @@ Object.assign(ScholiumRunner, {
     // turn, count once the message reached the agent
     let pending = null, result = null, question = false, opened = false, reached = false, runAt = 0, runMine = false, timed = false;
     let compacting = false;   // the run is a compaction: its result is no turn's
+    let over = true;          // the run read has its end in the log
     let papers = [];          // the other papers of a question about several, as its latest message named them
+    let told = null;          // what the run read tells its agent of the paper's PDF: { pdf } as it could not be read (pdfStamp), or
+                              // { pdf: null } that it can be now; its session knows it once the message reached it
     // where each turn starts in the text; bare: where a run line without the user's words starts
     let at = 0, bare = null;
     // a turn knows each agent's point and session at its start, which a cut before it goes back to
@@ -228,7 +239,7 @@ Object.assign(ScholiumRunner, {
     // an agent without its session, or without a point to go back to: a new session of it goes on with the conversation,
     // and the point of the old one names a message or turn the new one does not have
     const anew = a => {
-      Object.assign(agents[a], { session: null, through: -1, point: null, rewind: null, stale: Infinity });
+      Object.assign(agents[a], { session: null, through: -1, point: null, rewind: null, stale: Infinity, unread: null });
       if (agents[a].context) agents[a].context = Object.assign({}, agents[a].context, { used: 0, parts: null });
     };
     for (const line of text.split("\n")) {
@@ -237,11 +248,21 @@ Object.assign(ScholiumRunner, {
       if (!line.trim()) continue;
       let event;
       try { event = JSON.parse(line); } catch (e) { continue; }
+      if (!event || typeof event !== "object") continue;
+      if (event.type === "scholium" && event.subtype === "unread") {
+        told = { pdf: typeof event.pdf === "string" ? event.pdf : null };
+        continue;
+      }
       // the start of a run, its agent, and the user's words when it starts a turn; a run without them answers the turn
       // before (a second try, a retry, a continuation)
       if (event.type === "scholium" && event.subtype === "run") {
         // a run that did its work and was cut short without its end (Zotero closed during it) ended before this one
         if (runMine && !timed && event.at > 0) agents[by].lastEnd = event.at;
+        if (!over) {
+          this.addEntries(entries, this.entries(this.cutEnd()));
+          if (turns.length && !turns[turns.length - 1].ended) turns[turns.length - 1].ended = this.cutEnd().text;
+        }
+        over = !!event.compact;   // a compaction without its end says so itself (compactNode)
         by = own(event.agent) || own(agent) || "claude";
         turnTo(by, event.home);
         opened = typeof event.user === "string";
@@ -250,7 +271,7 @@ Object.assign(ScholiumRunner, {
         if (opened) turns.push(turn(event.user, start));
         if (event.rewind) agents[by].rewind = { point: event.rewind, from: agents[by].session };
         reached = false;
-        pending = null;
+        pending = told = null;
         runAt = event.at > 0 && !event.compact ? event.at : 0;   // counts once the run reached the agent
         runMine = timed = false;
         this.addEntries(entries, this.entries(event));
@@ -296,6 +317,7 @@ Object.assign(ScholiumRunner, {
         bare = null;
         if (!turns.length) turns.push(turn(this.text("annotateThis"), start));
       }
+      if (event.type === "result" || (event.type === "scholium" && ["end", "time", "gone"].includes(event.subtype))) over = true;   // gone: a new session goes on with it
       const me = agents[by];
       // the run's end time counts for the agent once the run reached it and did its work; a run cut short has its length
       // on its end line
@@ -315,6 +337,7 @@ Object.assign(ScholiumRunner, {
       if (!reached && this.reached(event)) {
         reached = true;
         if (pending) me.session = pending;
+        if (told) me.unread = told.pdf;
         if (runAt) { me.lastAt = runAt; runMine = true; }   // since the session's last run that did its work
         if (turns.length) {
           turns[turns.length - 1].reached = true;
@@ -365,10 +388,10 @@ Object.assign(ScholiumRunner, {
     if (runMine && !timed) agents[by].lastEnd = Infinity;
     // stale: null when no turn it saw was answered again by another agent
     const out = a => ({ session: a.session, through: a.through, point: a.point, rewind: a.rewind ? a.rewind.point : null,
-                        context: a.context, lastAt: a.lastAt, lastEnd: a.lastEnd, stale: a.stale === Infinity ? null : a.stale,
+                        context: a.context, lastAt: a.lastAt, lastEnd: a.lastEnd, stale: a.stale === Infinity ? null : a.stale, unread: a.unread,
                         cwd: (a.session && cwds[a.session]) || null });
     const states = Object.fromEntries(this.AGENTS.map(a => [a, Object.fromEntries([[homes[a], agents[a]], ...others[a]].map(([home, s]) => [home, out(s)]))]));
-    return { entries: entries.slice(-this.MAX_ENTRIES), turns, result, question, states, papers, cwds };
+    return { entries: entries.slice(-this.MAX_ENTRIES), turns, result, question, states, papers, cwds, cut: !over };
   },
 
   // the error lines of the latest run, which a new session took over: they leave the entries
@@ -652,7 +675,7 @@ Object.assign(ScholiumRunner, {
     Object.assign(view, { shownKey: key, shownConv: log ? id : null, shownAgent: agent, shownPath: path, live: false,
                           history: !!log, turns: log ? log.turns.length : 0, question: false, context: log ? log.agents[agent].context : null,
                           entries: log ? log.entries : [], draft: null, own });
-    if (intro) { view.list.replaceChildren(pane.annotIntro = intro); view.runCount = 0; }
+    if (intro) { view.list.replaceChildren(pane.annotIntro = intro); view.runCount = 0; view.drawn = null; }
     else this.renderTranscript(view, log.entries, false);
     this.swapUnsent(pane, before);
     this.paintPane(pane);

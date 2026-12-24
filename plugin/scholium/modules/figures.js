@@ -8,9 +8,9 @@ Object.assign(ScholiumRunner, {
 
   // a figure or table as users name it, in any case and with or without a space: the word, then a number or several (Figs.
   // 1 and 2, 图1和2, 图 2-4); 图 and 表 not as the end of another word (意图, 代表)
-  FIGURE_NAMES: new RegExp("(?:(?<![\\p{L}\\d])(fig(?:ure|ura)?s?|abb(?:ildung(?:en)?)?|рис(?:унок|унке|унка|унки)?|tab(?:le|elle|leau|la|ela|ellen|leaux)?s?|табл(?:ица|ице|ицы)?)\\.?"
+  FIGURE_NAMES: new RegExp("(?:(?<![\\p{L}\\d])(fig(?:ure|ura)?s?|abb(?:ildung(?:en)?)?|рис(?:ун\\p{L}+)?|tab(?:le|elle|leau|la|ela|ellen|leaux)?s?|табл(?:иц\\p{L}*)?)\\.?"
                            + "|(?<![意试試企])([图圖図]|그림)|(?<![代发發外])(表|표))"
-                           + "\\s*((?:[a-z]\\.?)?\\d+(?:\\.\\d+)?|[ivx]{1,5}(?![\\p{L}]))(?:\\s?[a-h](?![\\p{L}]))?"
+                           + "\\s*((?:[a-z]\\.?)?\\d+(?:\\.\\d+)?|[ivx]{1,5}(?![\\p{L}]))(?:\\s?[a-h](?![\\p{L}]|\\s*\\d))?"
                            + "((?:\\s*(?:,|、|，|&|~|-|–|and|und|et|or|to|bis|和|与|與|及|至|到|と|и|y|e)\\s*\\d+(?:\\.\\d+)?(?:[a-h](?![\\p{L}]))?)*)", "giu"),
 
   // words that a question about a picture has, also without its number ("I don't understand this figure"). Not 意图, 图像编码
@@ -36,7 +36,7 @@ Object.assign(ScholiumRunner, {
     // passed over: the label alone does not tell which is meant
     const first = new Map();
     for (const s of sentences ? sentences.values() : []) {
-      const m = this.CAPTION.exec(s.text), key = m && this.figureKey(m[1] || m[2], m[3]);
+      const key = this.captionKey(s.text);
       if (key && !(first.get(key) <= s.page)) first.set(key, s.page);
     }
     for (const f of out) if (first.get(f.key) < f.page && !out.some(o => o.key === f.key && o.page <= first.get(f.key))) f.unsure = first.get(f.key);
@@ -47,11 +47,15 @@ Object.assign(ScholiumRunner, {
   figuresNamed(words, list) {
     const keys = [];
     for (const m of String(words || "").matchAll(this.FIGURE_NAMES)) {
-      const kind = m[3] || /^(?:tab|табл)/i.test(m[1] || "") ? "table" : "figure", numbers = [m[4]];
+      const kind = m[3] || /^(?:tab|табл)/i.test(m[1] || "") ? "table" : "figure", before = String(words).slice(0, m.index);
+      // 图 2-3 is a figure of a thesis when the paper has one of that number, else two figures
+      const pair = /^\s*[-–]\s*(\d+)/.exec(m[5] || ""), one = pair && this.figureKey(kind, `${m[4]}-${pair[1]}`);
+      if (one && list.some(f => f.key === one)) { keys.push(one); continue; }
+      const numbers = [this.moreFigures(before, m[4])];
       let last = m[4];
       for (const n of String(m[5] || "").matchAll(/([^\d.]*?)(\d+(?:\.\d+)?)/g)) {
-        if (/[-–~至到]|\bto\b|\bbis\b/i.test(n[1])) for (let i = Number(last) + 1; i < Number(n[2]) && numbers.length < 10; i++) numbers.push(String(i));
-        numbers.push(last = n[2]);
+        if (/[-–~至到]|\bto\b|\bbis\b/i.test(n[1])) for (let i = Number(last) + 1; i < Number(n[2]) && numbers.length < 10; i++) numbers.push(this.moreFigures(before, String(i)));   // Supplementary Figs. 1 and 2
+        numbers.push(this.moreFigures(before, last = n[2]));
       }
       keys.push(...numbers.map(n => this.figureKey(kind, n)));
     }

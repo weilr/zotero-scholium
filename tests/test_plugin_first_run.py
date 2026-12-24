@@ -59,7 +59,7 @@ SCENARIOS = r"""
     p.annotate(); await settle(600);
     const sent = h.log.codexProcs.flatMap(x => x.sent).map(m => m.method).filter(m => typeof m === 'string');
     facts[name] = { card: card(p), threads: sent.filter(m => m === 'thread/start').length, asked: sent.filter(m => m === 'account/read').length,
-                    kept: JSON.stringify(h.runner).includes('someone@example.com') };
+                    kept: JSON.stringify(h.runner, (k, v) => (k === 'draftsTimer' ? undefined : v)).includes('someone@example.com') };
     h.runner.stop();
   }
 

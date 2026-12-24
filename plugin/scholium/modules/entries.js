@@ -14,7 +14,7 @@ Object.assign(ScholiumRunner, {
     if (event.type === "assistant" && event.error !== "authentication_failed") {
       for (const c of content) {
         if (!c) continue;
-        if (c.type === "text" && String(c.text || "").trim()) out.push({ kind: "text", text: String(c.text).trim(), error: !!event.error });
+        if (c.type === "text" && String(c.text || "").trim()) out.push(Object.assign({ kind: "text", text: String(c.text).trim(), error: !!event.error }, event.error === "rate_limit" ? { limit: true } : {}));
         else if (c.type === "tool_use") out.push({ kind: "tool", name: String(c.name), text: `${c.name}(${this.toolSummary(c.input || {})})` });
       }
     }
@@ -60,12 +60,13 @@ Object.assign(ScholiumRunner, {
     }
     // the end of a run without a result of its own: cancelled, failed before a result, interrupted; with how long it ran
     if (event.type === "scholium" && event.subtype === "end") {
-      out.push(Object.assign({ kind: "final", text: String(event.text || "").trim() || this.text(event.outcome || "failed"), error: true },
+      const said = String(event.text || "").trim() || this.text(event.outcome || "failed");
+      out.push(Object.assign({ kind: "final", text: event.agent ? this.failureWords(said, event.agent) : said, error: true },
                              event.outcome === "cancelled" ? { cancelled: true } : {},
                              this.AGENTS.includes(event.skill) ? { skill: event.skill } : {},
                              Number.isFinite(event.duration_ms) && event.duration_ms >= 0 ? { duration: event.duration_ms } : {}));
     }
-    if (event.type === "scholium" && event.subtype === "retry") out.push({ kind: "info", text: this.text("retrying") });
+    if (event.type === "scholium" && event.subtype === "retry") out.push({ kind: "info", retry: true, text: event.wait > 0 ? this.text("retryingIn", event.wait, event.n, event.of) : this.text("retrying") });
     if (event.type === "scholium" && event.subtype === "shown" && event.count > 0) out.push({ kind: "info", text: this.text("shownStay", event.count) });
     // the numbers an annotation's card shows, as counted when it ended
     if (event.type === "scholium" && event.subtype === "counts") {
@@ -82,7 +83,9 @@ Object.assign(ScholiumRunner, {
     if (event.type === "result" && (event.is_error || (event.subtype && event.subtype !== "success"))) {
       const errors = Array.isArray(event.errors) ? event.errors.map(String).join("\n") : "";
       const text = String(event.result || errors || this.failureText(event.subtype)).trim();
-      if (event.result || !this.gone(errors)) out.push({ kind: "final", text: /Please run \/login\b/.test(text) ? this.text("notSignedIn", "claude") : text, error: true });
+      const words = /Please run \/login\b/.test(text) ? this.text("notSignedIn", "claude")
+        : (typeof event.unreachable === "boolean" ? event.unreachable : this.unreachable(text)) ? this.text("unreachable", this.agentName(event.agent === "codex" ? "codex" : "claude"), text) : text;
+      if (event.result || !this.gone(errors)) out.push({ kind: "final", text: words, said: text, error: true });   // said: as the agent wrote it
     }
     return out;
   },
@@ -143,13 +146,16 @@ Object.assign(ScholiumRunner, {
 
   itemStatus(item) { return this.text(item.status === "declined" ? "itemDeclined" : "itemFailed"); },
 
-  // add entries to a transcript; a failed run's result that repeats Claude Code's last message is
-  // shown once. Returns the entries added.
+  // add entries to a transcript; a failure that Claude Code wrote as its last message too is shown once, as the failure.
+  // Returns the entries added.
   addEntries(list, entries) {
     const added = [];
     for (const e of entries) {
       const prev = list[list.length - 1];
-      if (e.kind === "final" && prev && prev.kind === "text" && prev.text === e.text) continue;
+      if (e.kind === "final" && e.error && prev && prev.kind === "text" && prev.text === (e.said || e.text)) {
+        if (prev.limit) continue;   // a usage limit is no failure: the run waits, and the state line says for what
+        list.pop();
+      }
       list.push(e);
       added.push(e);
     }
@@ -185,7 +191,7 @@ Object.assign(ScholiumRunner, {
       // the agent writes Markdown: set as the profile's preview sets it
       const content = doc.createElement("div");
       content.className = "scholium-content scholium-markdown";
-      try { content.append(...this.renderMarkdown(doc, entry.text)); }
+      try { content.append(...this.renderMarkdown(doc, this.withoutNone(entry.text))); }
       catch (e) {
         content.textContent = entry.text;   // the source rather than a section that does not render
         this.log("markdown failed: " + e);

@@ -606,9 +606,20 @@ SCENARIOS = r"""
       await settle(600);
       const card = p.pane().annot.list.children.at(-1).children.find(c => c.className === 'scholium-card');
       const line = convLines(h).find(l => l.subtype === 'counts') || {};
-      out[name] = { core: line.core, warnings: line.warnings, title: card && card.children[0].textContent, usage: card && card.children[2].textContent };
+      out[name] = { core: line.core, warnings: line.warnings, title: card && card.children[0].textContent, usage: card && card.children.at(-1).textContent };
+      const left = card && card.children.find(n => n.className === 'scholium-card-left');
+      out[name].left = left ? textOf(left) : null;
     }
     facts.countsCases = out;
+    // sentences named by their numbers are the chips of their pages; one the paper does not have leaves the words
+    const h = harness({ locale: 'zh-CN' }), r = h.runner, all = n => [n].concat((n.children || []).flatMap(all));
+    r.citations.set('ATT1', { map: new Map([[51, { page: 7, text: 'a' }], [59, { page: 8, text: 'b' }], [60001, { page: 8, text: 'c' }]]), figures: new Map() });
+    facts.refs = Object.fromEntries(['第 51、59 句译文多了“%”', '第51句和第 60 句', '见 [#59]', 'sentences 51 and 59 add a sign', 'Sentence #51 is long', '第 7 页译文偏长', '第 2 点', '第 59、60001 句', '[#59]、[#60001] 的译文', '[#51], [#59] and [#60001] are long', '[#51]、第 7 页'].map(w => {
+      const card = r.withCites('ATT1', () => r.countsNode(h.paneDoc, { highlights: 3, warnings: w })), left = card.children.find(n => n.className === 'scholium-card-left');
+      return [w, [textOf(left), all(left).filter(n => n.className === 'scholium-cite').length]];
+    }));
+    facts.stray = r.warningsOf('高亮 3 条，剩余警告：译文含“SAA”】【。');
+    facts.refNotice = r.withCites('ATT1', () => r.citedText(r.sentenceRefs('剩余警告：第 51 句译文偏长')));
     const w = harness();
     facts.warningsTable = ['剩余警告：无', '高亮 3 条，剩余警告：无。', '剩余警告：没有', '剩余警告：无法定位 2 句', '剩余警告：没有找到第 2 页',
                            'remaining warnings: none', '30 highlights, remaining warnings: none.', 'No warnings.', 'no warnings\n剩余警告：label']
@@ -1065,11 +1076,22 @@ def test_the_numbers_of_the_card(facts):
     assert c["core"]["core"] == 2, "the core colour of the configuration that wrote the annotations"
     assert c["core"]["warnings"] == "" and c["core"]["title"] == "✓ 批注完成，没有剩余警告"
     assert c["english"]["core"] == 1 and c["english"]["warnings"] == "style_warnings: 2"
-    assert c["english"]["title"] == "✓ 批注完成，剩余警告：style_warnings: 2"
+    assert (c["english"]["title"], c["english"]["left"]) == ("✓ 批注完成", "剩余警告：style_warnings: 2")
     assert c["silent"]["warnings"] is None and c["silent"]["title"] == "✓ 批注完成"
     assert re.fullmatch(r"3 轮 · \d\d:\d\d", c["silent"]["usage"])
     # 无 is "none" only on its own; the reply's last line, the skill's summary, says it
-    assert c["unplaced"]["warnings"] == "无法定位 2 句" and c["unplaced"]["title"] == "✓ 批注完成，剩余警告：无法定位 2 句"
+    assert c["unplaced"]["warnings"] == "无法定位 2 句" and c["unplaced"]["left"] == "剩余警告：无法定位 2 句"
+    assert c["silent"]["left"] is None and c["core"]["left"] is None
+    r = facts["refs"]
+    assert r["第 51、59 句译文多了“%”"] == ["剩余警告：p.7p.8译文多了“%”", 2] and r["见 [#59]"][1] == 1
+    assert r["sentences 51 and 59 add a sign"][1] == 2 and r["Sentence #51 is long"][1] == 1
+    assert r["第51句和第 60 句"] == ["剩余警告：p.7和第 60 句", 1], "one the paper does not have stays as it was written"
+    assert r["第 59、60001 句"] == ["剩余警告：p.8", 1], "one chip for the sentences of one page"
+    assert r["[#59]、[#60001] 的译文"] == ["剩余警告：p.8 的译文", 1], "the same named as citations with commas"
+    assert r["[#51], [#59] and [#60001] are long"][1] == 2 and r["[#51]、第 7 页"][0] == "剩余警告：p.7、第 7 页"
+    assert r["第 7 页译文偏长"][1] == 0 and r["第 2 点"][1] == 0
+    assert facts["stray"] == "译文含“SAA”"
+    assert "#51" not in facts["refNotice"] and "p.7" in facts["refNotice"]
     assert c["elsewhere"]["warnings"] == "第 4 页“label”警告已接受"
     assert facts["warningsTable"] == ["", "", "", "无法定位 2 句", "没有找到第 2 页", "", "", "", "label"]
     assert facts["warningsCounted"] == ['第 8 页译文提到 "DPO" 未出现在原句中，属提示性质，已写入', "第 3 页译文偏长；第 5 页术语缺失", "2 条", "", "",
@@ -1083,7 +1105,7 @@ def test_a_second_try_and_a_continuation_are_the_annotations(facts):
     # a failed try that the annotation goes on from, or waits to go on from, is a line; the card is the end's
     r = facts["annotAgain"]["retried"]
     assert r["waiting"] == {"parts": [["scholium-entry prompt", "scholium-entry final error", "scholium-entry info"]], "retries": 0}
-    assert r["parts"] == [["scholium-entry prompt", "scholium-entry final error", "scholium-entry info"], ["scholium-fold", "scholium-card none"]]
+    assert r["parts"] == [["scholium-entry prompt"], ["scholium-fold", "scholium-card none"]], "the first try's failure is over"
     assert r["cards"] == ["scholium-card none"], "one card of the end (the harness's run writes none), no red card"
     assert r["retries"] == 0 and r["counts"] == 1
     c = facts["annotAgain"]

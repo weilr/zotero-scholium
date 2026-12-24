@@ -64,7 +64,12 @@ Object.assign(ScholiumRunner, {
     const next = Math.min(...this.queue.map(j => j.retryAt > now ? j.retryAt : Infinity));
     if (next < Infinity && !this.retryWait) {
       this.retryWait = true;
-      Zotero.Promise.delay(Math.min(next - now, 1000)).then(() => { this.retryWait = false; this.pump(); });
+      Zotero.Promise.delay(Math.min(next - now, 1000)).then(() => {
+        this.retryWait = false;
+        // the seconds left count down
+        for (const pane of this.panes.values()) { const j = this.tabNext(pane); if (j && j.retryAt > Date.now()) this.paintPane(pane); }
+        this.pump();
+      });
     }
     this.refresh();
   },
@@ -127,7 +132,8 @@ Object.assign(ScholiumRunner, {
       }
       if (outcome && outcome.retry) {
         // the message was sent: what waits for the second try is no queued row
-        this.queue.unshift(Object.assign({}, job, { retried: true, retryAt: Date.now() + this.NET_RETRY_MS, qid: null }));
+        const tries = this.triesOf(job);
+        this.queue.unshift(Object.assign({}, job, { retried: true, tries: tries + 1, retryAt: Date.now() + this.NET_WAITS_MS[Math.min(tries, this.NET_WAITS_MS.length - 1)], qid: null }));
         this.refresh();
         this.settleRun(this.tabOf(job));   // the paper is busy again: no retry button
       }
@@ -343,7 +349,7 @@ Object.assign(ScholiumRunner, {
             if (this.runOfView(view) !== run) continue;
             const t = view.liveTime;
             const key = t && (t.key || "workingFor");
-            if (t && t.node.isConnected) t.node.textContent = this.text(key === "workingFor" && run.shown ? "workingShown" : key, words, run.shown);
+            if (t && t.node.isConnected) t.node.textContent = this.text(key === "workingFor" && run.shown ? "workingShown" : key, words, run.shown, run.agent);
           }
           this.paintRing(pane);
         } catch (e) {}

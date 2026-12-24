@@ -46,12 +46,14 @@ Object.assign(ScholiumRunner, {
     const elsewhere = this.runsElsewhere(pane.keys);
     if (elsewhere.length) {
       rows.push(this.historyHead(doc, this.text("otherPapers")));
-      for (const r of elsewhere) {
+      for (const r of elsewhere.slice(0, this.ELSEWHERE_MAX)) {
         const row = this.foundRow(pane, this.cut(r.title, 60), this.text(!r.running ? "convWaiting" : r.kind === "annotate" ? "convAnnotating" : "convRunning"), "",
                                   () => { this.closePopover(pane, "history"); return this.goToPaper(win, r.key, r.kind, r.conv); });
         row.className += " going";
+        row.of = [r.key, r.kind, r.conv || ""].join("/");
         rows.push(row);
       }
+      if (elsewhere.length > this.ELSEWHERE_MAX) rows.push(this.historyHead(doc, this.text("moreRows", elsewhere.length - this.ELSEWHERE_MAX), "scholium-history-empty"));
     }
     let group = null;
     for (const c of all) {
@@ -67,7 +69,7 @@ Object.assign(ScholiumRunner, {
     // a title being typed stays in its box
     const renaming = pane.renaming;
     if (renaming) renaming.moved = true;
-    this.historyRows(p, rows);
+    this.historyRows(pane, rows);
     const again = renaming && all.find(c => !c.deleted && c.key === renaming.c.key && c.id === renaming.c.id);
     if (again) this.renameRow(pane, rowOf.get(again), again, renaming.input.value);
     else if (renaming) pane.renaming = null;
@@ -81,10 +83,22 @@ Object.assign(ScholiumRunner, {
     return head;
   },
 
-  // the rows under the search box, which stays in place with its focus
-  historyRows(p, rows) {
-    for (const c of [...p.node.children]) if (c !== p.search) c.remove();
+  ELSEWHERE_MAX: 5,   // the rows of other papers above the paper's own conversations
+
+  // the rows under the search box, which stays in place with its focus; a row that had the focus has it again
+  historyRows(pane, rows) {
+    const p = pane.popover;
+    let had = null;   // the row, by its conversation (titles may be the same), and which of its buttons
+    for (const row of [...p.node.children]) {
+      if (row === p.search) continue;
+      const at = [...row.children].indexOf(pane.doc.activeElement);
+      if (at >= 0 && row.of) had = { of: row.of, at };
+      row.remove();
+    }
     p.node.append(...rows);
+    // a conversation just deleted has Undo in the place of its buttons
+    const row = had && rows.find(r => r.of === had.of), again = row && (row.children[had.at] || row.children[row.children.length - 1]);
+    if (again) { try { again.focus({ preventScroll: true }); } catch (e) {} }
   },
 
   // the conversations that have the words typed
@@ -94,20 +108,23 @@ Object.assign(ScholiumRunner, {
     if (!hits || !here()) return;
     const doc = pane.doc, win = doc.defaultView, rows = [];
     if (hits.mine.length) rows.push(this.historyHead(doc, this.text("thisPaper")));
-    for (const c of hits.mine) rows.push(this.foundRow(pane, this.cut(c.title, 60), this.clock(c.at), c.near, () => this.openConv(pane, c)));
+    const of = (row, c) => Object.assign(row, { of: c.key + "/" + c.id });
+    for (const c of hits.mine) rows.push(of(this.foundRow(pane, this.cut(c.title, 60), this.clock(c.at), c.near, () => this.openConv(pane, c)), c));
     if (hits.others.length) rows.push(this.historyHead(doc, this.text("otherPapers")));
     for (const c of hits.others) {
-      rows.push(this.foundRow(pane, this.cut(c.title, 60), this.clock(c.at), [c.paper, c.near].filter(Boolean).join(" · "),
-                              () => { this.closePopover(pane, "history"); return this.goToPaper(win, c.key, "chat", c.id); }));
+      rows.push(of(this.foundRow(pane, this.cut(c.title, 60), this.clock(c.at), [c.paper, c.near].filter(Boolean).join(" · "),
+                                 () => { this.closePopover(pane, "history"); return this.goToPaper(win, c.key, "chat", c.id); }), c));
     }
+    if (hits.more) rows.push(this.historyHead(doc, this.text("moreRows", hits.more), "scholium-history-empty"));
     if (!rows.length) rows.push(this.historyHead(doc, this.text("searchNone"), "scholium-history-empty"));
-    this.historyRows(pane.popover, rows);
+    this.historyRows(pane, rows);
     this.placePopover(pane);
   },
 
   historyRow(pane, c) {
     const doc = pane.doc;
     const row = doc.createElement("div");
+    row.of = c.key + "/" + c.id;
     const span = (cls, text) => {
       const s = doc.createElement("span");
       s.className = cls;

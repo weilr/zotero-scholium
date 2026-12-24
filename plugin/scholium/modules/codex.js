@@ -602,6 +602,7 @@ Object.assign(ScholiumRunner, {
                    result: failed ? String(error.message || turn.status) : state.text, session_id: state.thread,
                    duration_ms: turn.durationMs > 0 ? turn.durationMs : Date.now() - ctx.running.started, num_turns: state.calls,
                    usage: this.codexUsage(state.usage) };
+    if (failed) ctx.result.unreachable = this.unreachable(ctx.result.result, ctx.errorInfo);   // a later history says so too
     const unfinished = this.unfinished(ctx.running);   // what the turn showed of a message it did not finish, before its end
     await this.appendLog(ctx, (unfinished ? [JSON.stringify(unfinished)] : []).concat(JSON.stringify(ctx.result)));
     if (unfinished) this.appendEntries(ctx.running, this.entries(unfinished));

@@ -23,13 +23,34 @@ SCENARIOS = r"""
   facts.redacted = Object.fromEntries([home + '/x/claude.exe', home.replace(/\//g, '\\\\') + '\\\\y', home + 'er/z', 'the folder is ' + home + '.', "/data/storage/K/O'Brien - 2024 - Parkinson's disease.pdf not found", 'C:\\\\Users\\\\JANEDO~1\\\\Temp',
     'github_pat_11ABCDEFG0abcdefghijkl', 'cr_0123456789abcdef0123456789abcdef', '/data/storage/K/Smith 等 - 2024 - Title.pdf not found',
     'mail me@example.org now', 'key sk-ant-abcdef123456', 'Authorization: Bearer abcdefghijklmnop', 'an ordinary sentence: 3 of 5'].map(s => [s, h.runner.redacted(s)]));
+  // none of the secrets, in any of these ways to write them
+  const SAID = ['proxy http://jane:S3cret!pass@proxy.corp.example:8080 refused', 'http://jane:S3cret@proxy:3128', 'https://__token__:S3cret@nexus.example/simple/', 'https://relay.example/v1?key=S3cret12', 'x-api-key: S3cret0123',
+    'Authorization: Basic S3cretFuZTpz', 'ANTHROPIC_AUTH_TOKEN=S3cret34ef56', 'key sess-S3cret0123456789', "no such file: 'Doe 2025 - SECRET title.pdf'", 'cannot open Doe 2025 - SECRET title.pdf',
+    'D:\\\\Papers\\\\\\u0053ECRET \\u79d8.pdf', 'E:\\Papers\\2025 - SECRET title\\Doe 2025.pdf', '/data/storage/ABCD2345/A SECRET title.epub: no text', 'C:\\Users\\Jane Doe\\x', '/c/Users/Jane Doe/x', '/mnt/c/Users/Jane Doe/x',
+    'cut at C:\\Users\\Jane D', 'projects\\C--Users-Jane-Doe-Zotero\\a.jsonl', 'C:\\Users\\x\\OneDrive - SECRET University\\y', 'user Jane.D@corp has no licence',
+    'cannot open Doe, J. and Roe, K. - 2025 - SECRET title (draft).pdf', "Error: 'SECRET title: a subtitle, part 2.pdf' is damaged", "Failed to open file '/mnt/papers/SECRET: a study.pdf'", 'failed for SECRET; title.pdf',
+    '/run/media/Jane/disk/x', '/Volumes/Jane Doe/x', '\\\\server\\Jane.D\\x', 'x-api-key S3cret0123', '--api-key S3cret0123'];
+  facts.kept = SAID.map(s => [s, h.runner.redacted(s)]).filter(([, out]) => /S3cret|SECRET|Jane|Doe/.test(out));
+  // text that takes a careless pattern for ever: runs of slashes, a path escaped twice, long words
+  facts.slow = ['a comment ' + '/'.repeat(5000), 'OSError: E:' + '\\\\\\\\folder'.repeat(300), 'x'.repeat(200000), ("'a " + '/b ').repeat(2000), 'key '.repeat(2000), '://'.repeat(2000), "'".repeat(8000)]
+    .map(s => { const t = Date.now(); h.runner.redacted(s); return Date.now() - t; });
+  facts.linked = h.runner.redacted("no such file: 'E:\\Papers\\Reviews for ICML\\Doe and Roe - 2024 - A SECRET Title.pdf'", ['A SECRET Title', 'Doe and Roe - 2024 - A SECRET Title.pdf']);
+  facts.keys = ['Incorrect API key provided: sk-proj-ab*******xyz9.', 'API key provided: 0123456789abcdefABCD', 'gsk_abcdefghijk1234', 'hf_abcdefghij12', 'glpat-abcdefgh12', 'AKIAABCDEFGHIJKLMNOP', 'Zotero key P9NiFoyLeZu2bZNvvuQPDWsd'].map(s => h.runner.redacted(s));
+  facts.model = h.runner.redacted('model claude-haiku-5-5-20261001 is not available');
+  facts.named = h.runner.redacted('no text in A SECRET Title of Mine, page 2', ['A SECRET Title of Mine', 'short', null]);
+  facts.names = h.runner.paperNames(h.att1);
+  facts.reasons = ['invalid token: expired', 'API key is missing', 'token: not valid', 'Split the .pdf into parts'].map(s => h.runner.redacted(s));
+  facts.useful = ['OSError: [WinError 5] access denied: ' + home + '/a b/c.txt', 'input tokens: 200, exit code 3', 'npm error 404 https://registry.npmjs.org/x'].map(s => h.runner.redacted(s));
   const put = (name, text, age = 0) => { h.log.writes[DIR + name] = text; h.log.mtimes[DIR + name] = now - age; };
   put('annotate-codex-1.jsonl', line({ type: 'scholium', subtype: 'run', at: now - 5000, agent: 'codex' }) + line({ type: 'scholium', subtype: 'prompt', text: 'A SECRET QUESTION' })
     + line({ type: 'scholium', subtype: 'prefailed', step: 'extract', exit: 1, late: false, said: 'OSError: ' + home + '/a.txt' })
     + line({ type: 'result', is_error: false, result: 'AN ANSWER' }));
-  put('chat-2.jsonl', line({ type: 'scholium', subtype: 'run', at: now - 9000, agent: 'claude' }) + line({ type: 'result', is_error: true, result: 'API Error: 500' })
+  put('chat-2.jsonl', line({ type: 'scholium', subtype: 'run', at: now - 9000, agent: 'claude' }) + line({ type: 'result', is_error: true, result: 'TRIED AGAIN' })
+    + line({ type: 'scholium', subtype: 'retry', wait: 10, n: 1, of: 3 }) + line({ type: 'scholium', subtype: 'run', at: now - 8500, agent: 'claude' }) + line({ type: 'result', is_error: true, result: 'API Error: 500' })
     + line({ type: 'scholium', subtype: 'run', at: now - 8000, agent: 'claude' }) + line({ type: 'scholium', subtype: 'end', outcome: 'cancelled', text: 'stopped' })
-    + line({ type: 'scholium', subtype: 'run', at: now - 7000, agent: 'claude' }) + line({ type: 'scholium', subtype: 'end', outcome: 'failed', text: 'exit code 1' }));
+    + line({ type: 'scholium', subtype: 'run', at: now - 7000, agent: 'claude' }) + line({ type: 'scholium', subtype: 'end', outcome: 'failed', text: 'exit code 1' })
+    // an answer, then a failure that an earlier version explained with the answer's last line
+    + line({ type: 'scholium', subtype: 'run', at: now - 6000, agent: 'claude' }) + line({ type: 'result', is_error: false, result: 'So.\nTHE SECRET CONCLUSION' }) + line({ type: 'scholium', subtype: 'end', outcome: 'failed', text: 'THE SECRET CONCLUSION' }));
   put('chat-old.jsonl', line({ type: 'scholium', subtype: 'run', at: now - 30 * 86400000, agent: 'claude' }) + line({ type: 'result', is_error: true, result: 'LONG AGO' }), 30 * 86400000);
   // a conversation of today with a failure of three months ago; a long error that ends in the paper's file name
   put('chat-mixed.jsonl', line({ type: 'scholium', subtype: 'run', at: now - 90 * 86400000, agent: 'claude' }) + line({ type: 'result', is_error: true, result: 'MONTHS AGO' })
@@ -48,7 +69,7 @@ SCENARIOS = r"""
   vm.runInNewContext(fs.readFileSync(path.join(path.dirname(process.argv[2]), 'settings.js'), 'utf8'),
                      { window: {}, document, setTimeout, clearTimeout, Zotero: Object.assign({}, h.zotero, { Scholium: Object.assign({}, h.zotero.Scholium, api) }), ChromeUtils: { importESModule: () => ({}) } });
   onLoad({ target: { classList: { contains: c => c === 'scholium-settings' } } });
-  els['scholium-check-report'].fire('command'); await settle(40);
+  els['scholium-check-report'].fire('command'); els['scholium-check-report'].fire('command'); await settle(40);   // twice at once: one report
   els['scholium-check-report'].fire('command'); await settle(40);
   facts.button = { checks, reports: reports.slice(), disabled: !!els['scholium-check-report'].disabled };
   let release; hold = new Promise(r => { release = r; });
@@ -73,6 +94,13 @@ def test_a_text_for_others_names_no_folder_mail_key_or_paper(facts):
     assert r[2] == "~/z", "another user's folder"
     assert r[3:6] == ["the folder is ~.", "<Zotero data>/storage/K/<PDF> not found", "~\\\\Temp"] and r[6:8] == ["<key>", "<key>"]
     assert r[8] == "<Zotero data>/storage/K/<PDF> not found"
+    assert facts["kept"] == []
+    assert facts["useful"] == ["OSError: [WinError 5] access denied: ~/a b/c.txt", "input tokens: 200, exit code 3", "npm error 404 https://registry.npmjs.org/x"]
+    assert max(facts["slow"]) < 400, facts["slow"]
+    assert facts["linked"] == "no such file: '<PDF>'" and all(k.endswith("<key>") for k in facts["keys"]), facts["keys"]
+    assert "claude-haiku-5-5-20261001" in facts["model"]
+    assert facts["named"] == "no text in <title>, page 2" and "Paper ITEM1" in facts["names"]
+    assert facts["reasons"] == ["invalid token: expired", "API key is missing", "token: not valid", "Split the .pdf into parts"]
     assert r[9:] == ["mail <mail> now", "key <key>", "Authorization: Bearer <key>", "an ordinary sentence: 3 of 5"]
 
 
@@ -81,9 +109,9 @@ def test_the_report_has_the_versions_the_check_and_the_last_failures(facts):
     assert facts["copied"] == [facts["text"]]
     assert lines[:5] == ["Scholium 0.3.0 · Zotero 10.0.11 · Windows 11 26200", "✓ Claude Code: 2.1.0, ~/bin/claude.exe", "✗ uv: missing", "", "Last failures:"]
     assert [re.sub(r"^\d\d-\d\d \d\d:\d\d ", "", x) for x in lines[5:]] == [
-        "annotate, codex: before the agent: extract, exit code 1: OSError: ~/a.txt", "chat, claude: failed: exit code 1", "chat, claude: API Error: 500",
+        "annotate, codex: before the agent: extract, exit code 1: OSError: ~/a.txt", "chat, claude: failed", "chat, claude: failed: exit code 1", "chat, claude: API Error: 500",
         "chat, claude: " + "z" * 330 + " ~/Zotero/storage/K/<PDF>"]
-    for word in ("SECRET", "ANSWER", "LONG AGO", "MONTHS AGO", "stopped", facts["home"]):
+    for word in ("SECRET", "TRIED AGAIN", "ANSWER", "LONG AGO", "MONTHS AGO", "stopped", facts["home"]):
         assert word not in facts["text"], word
 
 

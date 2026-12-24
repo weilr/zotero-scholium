@@ -306,9 +306,15 @@ Object.assign(ScholiumRunner, {
         continue;
       }
       if (m[19] !== undefined) {
-        at = re.lastIndex;
-        const f = !inLink && this.paperFigure(m[17] || m[18], m[19]);
-        parent.append(f ? this.figureNode(doc, m[0], f) : doc.createTextNode(m[0]));
+        const word = m[17] || m[18], number = this.moreFigures(text.slice(0, m.index), m[19]);
+        let f = !inLink && this.paperFigure(word, number), shown = m[0];
+        const dash = m[19].search(/[-–]/);
+        if (!f && dash > 0) {   // figures 2-4: the first one
+          f = !inLink && this.paperFigure(word, number.replace(/[-–].*$/, ""));
+          shown = m[0].slice(0, m[0].lastIndexOf(m[19]) + dash);
+        }
+        at = re.lastIndex = m.index + shown.length;
+        parent.append(f ? this.figureNode(doc, shown, f) : doc.createTextNode(shown));
         continue;
       }
       if (m[11] !== undefined) {   // punctuation after an address ends the sentence, not the address
@@ -461,7 +467,7 @@ Object.assign(ScholiumRunner, {
           for (const x of data.sentences) {
             if (x && Number.isInteger(x.id) && x.page > 0) map.set(x.id, { page: x.page, text: String(x.text || ""), rects: this.positionRects(x.rects) });
           }
-          entry = { stamp, map, figures: this.paperFigures(data.figures, map), listed: this.figureList(data.figures, map), pdfHash: data.pdf_sha256, textHash: data.text_sha256 };
+          entry = { stamp, map, figures: this.paperFigures(data.figures, map), listed: this.figureList(data.figures, map), pdfHash: data.pdf_sha256, textHash: data.text_sha256, rules: data.rules || 0 };
         } else entry = { stamp, map };   // a malformed index is retried when it changes
       }
       if (entry.pdfHash && (pdf || entry !== this.citations.get(key)) && entry.pdfHash !== await this.fileHash(file)) {

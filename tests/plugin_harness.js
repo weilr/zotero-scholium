@@ -284,9 +284,9 @@ const CONTENT = require('node:path').join(require('node:path').dirname(process.a
 const ROOT_URI = require('node:url').pathToFileURL(require('node:path').dirname(process.argv[2])).href + '/';
 
 const sha256 = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
-const sentenceCache = data => JSON.stringify({ pdf_sha256: sha256('PDF'), ...data });
+const sentenceCache = data => JSON.stringify({ pdf_sha256: sha256('PDF'), rules: 1000, ...data });
 
-function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, exitCode = 0, script = null, claudeExists = true, gateFirst = false,
+function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, exitCode = 0, script = null, claudeExists = true, updates = false, gateFirst = false,
                    home = 'dirsvc', eraseFails = false, logs = {}, models = 'ok', claudeAt = CLAUDE, scripts = [], readFails = false,
                    writeFails = false, codex = {}, logTimes = {}, notes = [], secondPdf = false, failLogWrites = null, stdinFails = false, holdDirs = false,
                    unreadable = [], unremovable = [], addonManager = null, env = {}, present = [], dirs = {}, auth = 'in', python = {},
@@ -759,8 +759,9 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
       },
       // a test's own files (existing) are there, not empty; written ones have their length
       stat: async p => {
+        if (/^[A-Za-z]:\\/.test(p)) p = p.replace(/\\/g, '/');   // the tests' folders are written with /
         if (p in log.writes) return { type: 'regular', lastModified: log.mtimes[p] || 0, size: log.writes[p].length };
-        if (files.has(p) || p.endsWith('/paper.pdf')) return { type: 'regular', lastModified: log.mtimes[p] || 0, size: 1 };
+        if (files.has(p) || p.endsWith('/paper.pdf')) return { type: 'regular', lastModified: log.mtimes[p] || 0, size: /\.exe$/i.test(p) ? 1e6 : 1 };
         if (holds(p)) return { type: 'directory', lastModified: 0, size: 0 };
         throw Error('NotFoundError');
       },
@@ -801,7 +802,7 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
   const runner = context.ScholiumRunner;
   // one run at a time unless a test sets the number (the runs of several conversations at once: test_plugin_runs.py)
   runner.MAX_RUNS_DEFAULT = 1;
-  runner.NET_RETRY_MS = 40;
+  runner.NET_WAITS_MS = [40];
   // each run's end as finish() is given it: its outcome and the tokens' detail (a chat's state line shows them, an
   // annotation's card the numbers)
   log.ended = [];
@@ -858,7 +859,8 @@ function harness({ locale = 'zh-CN', prefs = {}, existing = [], confirm = true, 
     }, pane: () => runner.panes.get(body) };
   };
   const styles = () => mainDoc.documentElement.children.map(c => [c.tagName, c.id, c.attrs.rel, c.attrs.href]);
-  return { runner, zotero: context.Zotero, setAlerts: a => { alerts = a; }, log, item1, item2, att1, att2, note, pane, store, groupPaper, see, resize, focus, observers, timers, fire, styles, sheet, paneWin, paneDoc, lastFocus, El,
+  if (!updates) runner.beingReplaced = async () => false;   // a program that is gone is not installed (updates: it may be replacing itself)
+  return { runner, zotero: context.Zotero, io: context.IOUtils, setAlerts: a => { alerts = a; }, log, item1, item2, att1, att2, note, pane, store, groupPaper, see, resize, focus, observers, timers, fire, styles, sheet, paneWin, paneDoc, lastFocus, El,
            ann: (key, type, color, tags = ['zotero-scholium']) => annotation(key, tags, type, color),
            flat: view => flatNodes(runner, view),
            chromePackage: context.chromePackage, replacing: context.replacing, takingOver: context.takingOver,

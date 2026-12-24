@@ -74,7 +74,10 @@ Object.assign(ScholiumRunner, {
   askable(win) {
     let items = [];
     try { items = win.ZoteroPane.getSelectedItems() || []; } catch (e) {}
-    return items.filter(i => i && ((i.isRegularItem && i.isRegularItem()) || (i.isPDFAttachment && i.isPDFAttachment())));
+    const papers = items.filter(i => i && ((i.isRegularItem && i.isRegularItem()) || (i.isPDFAttachment && i.isPDFAttachment())));
+    // a paper selected together with its PDFs is one
+    const ids = new Set(papers.map(i => i.id));
+    return papers.filter(i => !i.parentID || !ids.has(i.parentID));
   },
 
   // a paper as a question about several keeps it: its PDF's library and key, and its title

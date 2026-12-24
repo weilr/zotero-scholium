@@ -41,7 +41,7 @@ Object.assign(ScholiumRunner, {
         continue;
       }
       found = pane;
-      try { if (pane.body.checkVisibility && pane.body.checkVisibility()) return pane; } catch (e) {}
+      try { if (pane.body.checkVisibility && pane.body.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })) return pane; } catch (e) {}
     }
     return found;
   },
@@ -182,7 +182,7 @@ Object.assign(ScholiumRunner, {
     try { p.off(); } catch (e) {}
     try { p.node.remove(); } catch (e) {}
     pane.popover = null;
-    if (inside && p.took && p.anchor) { try { p.anchor.focus({ preventScroll: true }); } catch (e) {} }
+    if (inside && p.anchor) { try { p.anchor.focus({ preventScroll: true }); } catch (e) {} }
     return true;
   },
 
@@ -528,6 +528,8 @@ Object.assign(ScholiumRunner, {
   releaseFit(pane) {
     try { if (pane.unfit) pane.unfit(); } catch (e) {}
     try { if (pane.unopen) pane.unopen(); } catch (e) {}
+    try { if (pane.unbox) pane.unbox(); } catch (e) {}
+    for (const view of this.paneViews(pane)) { try { if (view.unfollow) view.unfollow(); } catch (e) {} }
   },
 
   // a section's two views: the chat (the section itself, as before) and the annotation tab's
@@ -656,11 +658,13 @@ Object.assign(ScholiumRunner, {
     box.addEventListener("keydown", e => { if (e.key === "Escape" && this.escape(pane)) { e.preventDefault(); e.stopPropagation(); } });
     const line = div("scholium-line");
     pane.state = div("scholium-state");          // one line of small text at the right
-    // Continue now: the runs of the agent whose limit the tab's next run waits for
+    // Continue now: the runs of the agent whose limit the tab's next run waits for; Try now: the tab's next try after a
+    // failed connection
     pane.resume = this.paneButton(doc, this.text("resumeNow"), () => {
       const next = this.tabNext(pane);
       const hold = next && this.heldByLimit(next);
       if (hold) this.resumeQueue(hold.agent, hold.home);
+      else if (next && next.retryAt) { next.retryAt = 0; this.pump(); }
     }, "quiet small");
     // the run that waits for a limit given to the agent and configuration chosen now
     pane.handOver = this.paneButton(doc, "", () => { this.handOver(pane).catch(e => this.log("not handed over: " + e)); }, "small");
@@ -669,11 +673,13 @@ Object.assign(ScholiumRunner, {
     pane.chatView = div("scholium-view chat");
     pane.list = div("scholium-log");
     this.followLinks(pane.list, win);
+    this.followPlace(pane);
     pane.chatView.append(pane.list);
     pane.annotView = div("scholium-view annotate");
     pane.annot = { kind: "annotate", doc, list: div("scholium-log"), shownKey: null, shownConv: null, shownPath: null, live: false,
                    history: false, turns: 0, question: false, context: null, draft: null, foldOpen: new Map(), pane };
     this.followLinks(pane.annot.list, win);
+    this.followPlace(pane.annot);
     // the introduction is the list's content until a session or a run is drawn there
     pane.annot.own = keys.length === 1 ? this.ownCount(item.libraryID, keys[0]) : 0;
     pane.annotIntro = this.introNode(doc, null, pane.annot.own);
@@ -696,6 +702,7 @@ Object.assign(ScholiumRunner, {
     // follow-up; it grows with the text
     // the saved prompts above the chat's box (paintSaved)
     pane.saved = div("scholium-saved");
+    this.prepareOnHover(pane, pane.saved);
     const talk = pane.composer = div("scholium-composer");
     pane.input = doc.createElement("textarea");
     pane.input.className = "scholium-input";
@@ -705,6 +712,8 @@ Object.assign(ScholiumRunner, {
     pane.input.setAttribute("no-native", "true");
     pane.input.setAttribute("no-windows-native", "true");
     pane.input.value = this.unsent.get(this.unsentKey(pane)) || "";   // what was typed here before and not sent
+    this.followBox(pane);
+    pane.input.addEventListener("focus", () => { this.prepareText(pane); });
     pane.input.addEventListener("input", () => {
       this.keepUnsent(pane);
       this.fitInput(pane);
@@ -753,6 +762,7 @@ Object.assign(ScholiumRunner, {
     // the running paper's transcript at once; another conversation once its log is read (loadHistory)
     for (const k of keys) for (const r of this.paperRuns(k)) if (r.kind === "annotate" || this.chosenNow(k, r)) this.showLive(pane, r);
     this.paintPane(pane);
+    if (old && old.savedEdit) this.editSaved(pane, old.savedEdit.at, old.savedEdit.draft());   // a saved prompt being edited stays, with its words
     // a passage or papers asked about before the section was drawn: the words to them go in the box
     if (pending || papers) { try { pane.input.focus(); } catch (e) {} }
     this.loadModels().catch(() => {});

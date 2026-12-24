@@ -102,14 +102,29 @@ Object.assign(ScholiumRunner, {
   // not share it)
   paperRule(key, conv = null) {
     const paper = this.paperPath(key), own = PathUtils.join(this.outDir(key), conv ? `config-${conv}.json` : "config.json");
-    // paper.json of another library than My Library also names it (library_id, and group_id for a group)
-    const n = /_g\d+$/.test(key) ? 6 : /_l\d+$/.test(key) ? 5 : 4;
     return this.zh() ? `${paper} 是插件的文件，只读，不要修改：只有 extract（代替 --pdf）和 --list 用 --config ${paper}。`
-                       + `你的配置另写一个文件，放在输出目录里（如 ${own}），从 ${paper} 的${"四五六"[n - 4]}个键写起，--apply 用它。`
+                       + `你的配置另写一个文件，放在输出目录里（如 ${own}），--apply 用它；PDF 路径、key 和输出目录不用写，脚本从旁边的 paper.json 取。`
                        + "不要把 PDF 路径、论文标题或其他题录写进命令行。"
                      : `${paper} is the plugin's and read-only; do not edit it. Only extract (in place of --pdf) and --list take --config ${paper}. `
-                       + `Write your configuration to a file of your own in the output directory (e.g. ${own}), starting from the ${["four", "five", "six"][n - 4]} keys of ${paper}, `
-                       + "and give that one to --apply. Never put the PDF's path, the paper's title or other metadata on a command line.";
+                       + `Write your configuration to a file of your own in the output directory (e.g. ${own}) and give that one to --apply; leave out the PDF's path, `
+                       + "the keys and the output directory, which the script takes from the paper.json beside it. Never put the PDF's path, the paper's title or other metadata on a command line.";
+  },
+
+  // in a question's prompt, what it takes to add, change or delete a few annotations, so that the skill's description, --help and
+  // status need not be read for them
+  quickLines(job, own) {
+    const s = job.skill, run = job.scriptRun;
+    if (!s || !s.script || !run || !run.command || (own && !job.applied)) return [];
+    const file = own && job.applied ? null : PathUtils.join(this.outDir(this.keyOf(job.att)), `${this.configStem(job.conv)}.json`);
+    const quoted = p => (/[^\p{L}\p{N}\\/:._~-]/u.test(p) ? `"${p}"` : p), cmd = `${run.name} ${quoted(s.script)}`;
+    return this.zh() ? [`只加、改或删几条批注时，不用读技能说明，也不用跑 --help 和 status：高亮写成 {"id": 句子编号, "core": false, "comment": "这一句的译文"}（论文和你的回答是同一种语言时不写 comment），放进 "highlights"；`
+        + `页边批注写成 {"id": 句子编号, "text": "一两句话"}，放进 "summaries"。`
+        + (file ? `新建 ${file}，只写要加的条目；以后改它的条目时，编辑同一个文件并设 "cleanup": true。` : `编辑 ${job.applied.config}，设 "cleanup": true。`)
+        + `然后运行 ${cmd} --config ${file ? quoted(file) : quoted(job.applied.config)} --apply，输出里 "applied": true 就是写好了；"changes" 写明加了、改了、删了哪几条，和用户要的核对一遍再回答。`]
+      : [`To add, change or delete a few annotations you need neither the skill's description nor --help or status: a highlight is {"id": sentence number, "core": false, "comment": "the sentence's translation"} `
+        + `(no comment when the paper is in the language you answer in) in "highlights", a margin note {"id": sentence number, "text": "one or two sentences"} in "summaries". `
+        + (file ? `Make ${file} with just the new entries; to change its entries later, edit the same file and set "cleanup": true. ` : `Edit ${job.applied.config} and set "cleanup": true. `)
+        + `Then run ${cmd} --config ${file ? quoted(file) : quoted(job.applied.config)} --apply; "applied": true in its output means it is written, and "changes" names what was added, changed and deleted: compare it with what the user asked before you answer.`];
   },
 
   // the prompt's line on how the skill's script runs here (scriptProgram), once the run has looked it up
@@ -135,6 +150,12 @@ Object.assign(ScholiumRunner, {
     const label = this.text("warningsLabel"), none = this.text("warningsNone");
     return zh ? `剩余警告，写成“${label}：…”（没有时写“${label}：${none}”）`
               : `remaining warnings as “${label}: …” (“${label}: ${none}” when there are none)`;
+  },
+
+  // what counts as a warning left, and how its sentence is named, for the card (sentenceRefs)
+  warningsRule(zh) {
+    return zh ? `${this.text("warningsLabel")}里只写确实还有问题的：提醒过、你核对后译文没有错的不算。说到某一句时写成 [#句子编号]，不要写“第几句”。`
+              : `As ${this.text("warningsLabel")} give only what is still wrong: a reminder that you checked and found the translation right is none. Name a sentence as [#its number].`;
   },
 
   // the prompt's lines of the status and extract the plugin ran before the agent (preRun): the agent goes on from them.
@@ -221,6 +242,13 @@ Object.assign(ScholiumRunner, {
   // its status is the agent's
   questionPreLines(job) {
     const p = job.pre;
+    if (p && p.scanned && p.why) {
+      const locked = p.why === "pdfPassword";
+      return [this.zh() ? `这篇论文的 PDF 打不开（${locked ? "需要密码" : "文件已损坏，或者不是 PDF"}）：不要运行 extract，也不要用别的办法读它。按它的题录和笔记（status）回答；`
+                          + `问题需要正文时，告诉用户${locked ? "另存一份不带密码的 PDF" : "重新下载 PDF"}并替换附件。`
+                        : `The paper's PDF cannot be opened (${locked ? "it needs a password" : "the file is damaged or no PDF"}): do not run extract, nor try to read it another way. `
+                          + `Answer from its record and notes (status); when the question needs the text, tell the user to ${locked ? "save a copy without the password" : "download the PDF again"} and replace the attachment.`];
+    }
     if (p && p.scanned) {
       return [this.zh() ? "这篇论文的 PDF 是扫描件，没有文字层：extract 读不出它的正文，不要运行 extract。按它的题录和笔记（status）回答；"
                           + "问题需要正文时，告诉用户先做 OCR 文字识别（例如 ocrmypdf，或 Acrobat 的“识别文本”）。"
@@ -228,13 +256,18 @@ Object.assign(ScholiumRunner, {
                           + "record and notes (status); when the question needs the text, tell the user to run OCR on it first (e.g. ocrmypdf, "
                           + "or Acrobat's Recognize Text)."];
     }
+    const txt = PathUtils.join(this.outDir(this.keyOf(job.att)), "sentences.txt");
+    const now = !job.readable ? [] : [(this.zh() ? "用户换过了 PDF，现在能读了：前面说的不能读、不要读，不再适用。" : "The user replaced the PDF, and it can be read now: what was said of it before no longer holds.")
+      + (p && p.lines >= 0 ? "" : job.readable === "text" ? (this.zh() ? `正文已经提取在 ${txt}，直接读它。` : ` Its text is in ${txt}: read it.`)
+        : this.zh() ? "请运行 extract 读取正文。" : " Run extract to read its text.")];
+    if (now.length && !(p && p.lines >= 0)) return now;
+    if (job.resume && job.sameText) return [];   // the session has the text
     if (!p || !(p.lines >= 0)) {
       if (!job.staleText) return [];
       return [this.zh() ? "旧的提取结果已失效，请重新运行 extract 后再读正文。"
                         : "The previous extraction is stale. Run extract again before reading the text."];
     }
-    const txt = PathUtils.join(this.outDir(this.keyOf(job.att)), "sentences.txt");
-    return [this.zh() ? `插件已经运行了 extract，写好了 ${txt}（${p.lines} 行，开头几行是索引）和同一目录的 sentences.json：直接读 sentences.txt，`
+    return [...now, this.zh() ? `插件已经运行了 extract，写好了 ${txt}（${p.lines} 行，开头几行是索引）和同一目录的 sentences.json：直接读 sentences.txt，`
                         + "不要再运行 extract；问题要用题录（作者、出处、笔记）时再运行 status。"
                       : `The plugin has already run extract: it wrote ${txt} (${p.lines} lines; its first lines are the index) and sentences.json `
                         + "beside it. Read sentences.txt and do not run extract again; run status only when the question needs the paper's record "
@@ -257,13 +290,13 @@ Object.assign(ScholiumRunner, {
       "这个问题同时涉及下面几篇论文。每个 paper.json 给出那篇论文的 PDF 路径、两个 key 和输出目录：按需对每篇用 --config 它的 paper.json 运行 extract，"
         + "读它自己输出目录里的 sentences.txt。句子编号 [#123] 只用于上面这篇，引用它的原句时每次都写成 [#123]，不要写成“第 29 句”；"
         + "引用其他论文时写论文标题和页码（可加“第 N 句”），不用 [#…]。",
-      ...files.map(f => `- ${f.path}（${f.title}${f.sentences ? "；sentences.txt 已写好" : f.scanned ? "；扫描件，没有文字层" : f.staleText ? "；旧提取已失效，重新运行 extract" : ""}）`),
+      ...files.map(f => `- ${f.path}（${f.title}${f.sentences ? "；sentences.txt 已写好" : f.scanned ? (f.why ? "；PDF 打不开，不要读它" : "；扫描件，没有文字层") : f.staleText ? "；旧提取已失效，重新运行 extract" : ""}）`),
     ] : [
       "The question is also about the papers below. Each paper.json gives that paper's PDF path, its two keys and its output directory: "
         + "run extract with --config and its paper.json as needed, and read the sentences.txt in its own output directory. Sentence numbers [#123] "
         + "are for the paper above only: quote its sentences with [#123] every time, never as “sentence 29”; for the others, name the paper and "
         + "the page (and, if you like, “sentence N”), without [#…].",
-      ...files.map(f => `- ${f.path} (${f.title}${f.sentences ? "; sentences.txt is there" : f.scanned ? "; a scan without a text layer" : f.staleText ? "; stale text, run extract again" : ""})`),
+      ...files.map(f => `- ${f.path} (${f.title}${f.sentences ? "; sentences.txt is there" : f.scanned ? (f.why ? "; its PDF cannot be opened, do not read it" : "; a scan without a text layer") : f.staleText ? "; stale text, run extract again" : ""})`),
     ];
   },
 
@@ -302,6 +335,7 @@ Object.assign(ScholiumRunner, {
         ...this.languageLines(),
         // the user confirmed a redo, and the plugin could not delete them first: they may be another configuration's
         own ? `这篇论文已有 ${own} 条本工具的注释，用户已确认整篇重做：配置里设 cleanup: true；--apply 报告 cleanup_other 时加 --accept cleanup_other（上面不要用 --accept 的唯一例外）。` : "这篇论文目前没有本工具的注释。",
+        this.warningsRule(true),
         ...(job.extra ? ["", "用户的附加要求：", job.extra] : []),
         "",
         "批注写入后会自己出现在打开的 PDF 里（阅读器工具栏的眼睛按钮显示或隐藏 Scholium 的批注），不要让用户关闭再打开 PDF。",
@@ -333,6 +367,7 @@ Object.assign(ScholiumRunner, {
         + "Never mention flags, scripts, shells, permissions or “auto mode”.",
       ...this.languageLines(),
       own ? `The paper already carries ${own} annotations of this tool; the user confirmed a complete redo: set cleanup: true in the configuration, and when --apply reports cleanup_other, pass --accept cleanup_other (the one exception to the rule on --accept above).` : "The paper carries no annotations of this tool yet.",
+      this.warningsRule(false),
       ...(job.extra ? ["", "The user's extra instructions:", job.extra] : []),
       "",
       "The annotations appear in the open PDF by themselves (the eye button in the reader's toolbar shows or hides Scholium's annotations): do not tell the user to close and reopen it.",
@@ -368,9 +403,9 @@ Object.assign(ScholiumRunner, {
       ...this.annotationLines(job, own),
       ...this.figureLines(job),
       (job.paperFiles || []).length
-        ? "引用上面这篇论文的原句时，每次都在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]），只有这种格式会显示为引用；"
+        ? this.citeRule(true)
           + `编号来自 extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}。`
-        : `引用论文原句时，在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]）；编号来自 extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}。`,
+        : `${this.citeRule()}编号来自 extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}。`,
       "回答里不提 sentences.txt、文件、脚本或命令，也不解释句子编号或为什么没有引用；不要另写“Sources:”之类的来源行，引用写 [#123] 即可。",
       "回答里的公式写成 LaTeX：行内用 $…$，单独成行用 $$…$$；写进 Zotero 的批注和笔记仍按技能的写法。",
       "",
@@ -399,9 +434,9 @@ Object.assign(ScholiumRunner, {
       ...this.annotationLines(job, own),
       ...this.figureLines(job),
       (job.paperFiles || []).length
-        ? "When you quote a sentence of the paper above, always put its sentence number after it as [#123] (several: [#12][#15]); only that form "
-          + `shows as a citation. The numbers come from extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}.`
-        : `When you quote a sentence of the paper, put its sentence number after it as [#123] (several: [#12][#15]); the numbers come from extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}.`,
+        ? this.citeRule(true)
+          + ` The numbers come from extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}.`
+        : `${this.citeRule()} The numbers come from extract --config ${paper} --sentences ${outDir}/sentences.json --out ${outDir}/sentences.txt${reuse}.`,
       "In the answer, never mention sentences.txt, files, scripts or commands, nor explain the sentence numbers or why something has none; "
         + "add no “Sources:” line: the [#123] citations are enough.",
       "Write the answer's formulas in LaTeX: $…$ inline, $$…$$ on a line of their own; annotations and notes written to Zotero "
@@ -412,6 +447,15 @@ Object.assign(ScholiumRunner, {
       "",
       "When you wrote to Zotero, end with one line only: what changed, remaining warnings. Leave that line out when only answering.",
     ]).join("\n");
+  },
+
+  // how an answer cites the paper: behind each figure and claim, as the example has it, since agents else collect the numbers
+  // at the end of a paragraph, where nobody can tell which is whose. above: other papers are asked about too
+  citeRule(above = false) {
+    return this.zh() ? `${above ? "上面这篇" : ""}论文里的做法、数字和结论，后面紧跟着写它出自哪一句的编号 [#123]：写在句子里面、标点之前，讲这篇论文的每一段都要有，不要攒到段末一起写，例如“每个段落先编码成向量 [#45]，再由门控决定保留多少历史 [#47]；召回率因此提高 4.2 个百分点 [#123]，耗时只增加 6% [#126]”。`
+        + "一处一两个就够；只有 [#123] 这种格式会显示为引用。"
+      : `Right behind what the paper${above ? " above" : ""} does, finds and measures put the number of the sentence it comes from as [#123]: inside your sentence, before the punctuation, in every paragraph on this paper, never collected at its end, `
+        + "as in “each passage is encoded as a vector [#45], and a gate decides how much of the past is kept [#47]; recall rises by 4.2 points [#123], and the time per question by only six percent [#126]”. One or two are enough for a statement; only [#123] shows as a citation.";
   },
 
   // the same with the paper's text in it (questionText): the agent answers from it at once, and turns to the skill only for
@@ -441,12 +485,13 @@ Object.assign(ScholiumRunner, {
       ...this.scriptLines(job).map(l => "- " + l),
       ...this.writeLines(job),
       ...this.annotationLines(job, own).map(l => "- " + l),
+      ...this.quickLines(job, own).map(l => "- " + l),
       ...this.figureLines(job).map(l => "- " + l),
       ...this.papersLines(job),
       "",
       "这是从 Zotero 里发来的无人值守任务：不要向用户提问，不要启动子代理。只回答，不写批注和笔记；用户在问题里明确要求时，才按技能的流程写入 Zotero。",
       ...this.languageLines(),
-      `引用${others ? "上面这篇" : ""}论文的原句时，每次都在句末写它的句子编号，格式 [#123]（多句写 [#12][#15]），只有这种格式会显示为引用。`,
+      this.citeRule(others),
       "回答里不提正文标记、文件、脚本或命令，也不解释句子编号或为什么没有引用；不要另写“Sources:”之类的来源行，引用写 [#123] 即可。",
       "回答里的公式写成 LaTeX：行内用 $…$，单独成行用 $$…$$；写进 Zotero 的批注和笔记仍按技能的写法。",
       "写入了 Zotero 时，结束时最后一行只写一句：改了什么，剩余警告。只回答问题时不写这一行。",
@@ -473,13 +518,14 @@ Object.assign(ScholiumRunner, {
       ...this.scriptLines(job).map(l => "- " + l),
       ...this.writeLines(job),
       ...this.annotationLines(job, own).map(l => "- " + l),
+      ...this.quickLines(job, own).map(l => "- " + l),
       ...this.figureLines(job).map(l => "- " + l),
       ...this.papersLines(job),
       "",
       "This is an unattended task sent from Zotero: do not ask the user anything and do not start sub-agents. Only answer; write no annotations "
         + "and no note unless the question asks for them, and then write to Zotero as the skill describes.",
       ...this.languageLines(),
-      `When you quote a sentence of the paper${others ? " above" : ""}, always put its sentence number after it as [#123] (several: [#12][#15]); only that form shows as a citation.`,
+      this.citeRule(others),
       "In the answer, never mention the text's marks, files, scripts or commands, nor explain the sentence numbers or why something has none; "
         + "add no “Sources:” line: the [#123] citations are enough.",
       "Write the answer's formulas in LaTeX: $…$ inline, $$…$$ on a line of their own; annotations and notes written to Zotero follow the skill.",
@@ -579,7 +625,7 @@ Object.assign(ScholiumRunner, {
         "",
         this.said(job),
         "",
-        "写入了 Zotero 时，结束时最后一行只写一句：改了什么，剩余警告。只回答问题时不写这一行。",
+        "写入了 Zotero 时，结束时最后一行只写一句：改了什么（以输出里的 changes 为准，和用户要的不符就先改对；说到某一条时写出它的几个字，如“错误分析有两处”那条 [#25]，不要只写编号），剩余警告。只回答问题时不写这一行。",
       ] : [
         "Below is a follow-up message about this paper, sent from Zotero. It is still unattended: do not ask the user anything and do not start sub-agents. "
           + "Answer a question directly; write annotations or a note only when the user asks for them, and then write to Zotero as the skill describes.",
@@ -593,7 +639,7 @@ Object.assign(ScholiumRunner, {
         "",
         this.said(job),
         "",
-        "When you wrote to Zotero, end with one line only: what changed, remaining warnings. Leave that line out when only answering.",
+        "When you wrote to Zotero, end with one line only: what changed (as changes in the output names it; when that is not what the user asked for, correct it first; name an entry by a few of its words, as in the one on “two weak spots” [#25], not by its number alone), remaining warnings. Leave that line out when only answering.",
       ]).join("\n");
     }
     return (zh ? [
@@ -602,6 +648,7 @@ Object.assign(ScholiumRunner, {
       ...this.languageLines(),
       ...(job.own ? ["改已经写入的批注或补几条时，都编辑写入它们的那份配置（它是这篇论文的全部批注），设 cleanup: true 整份重写"
                      + "（阅读笔记也改时再设 note_replace: true）；不要另写只含新条目的配置，否则下次整份重写时会把它们删掉。"] : []),
+      ...(job.byPage ? [job.byPage] : []),
       "除非用户的话要求这个例外，否则不要用 --accept、--allow-warnings 或 --allow-missed：把报告里的问题改掉。",
       // A deletion cannot be undone in Zotero: the report names the changes before its pane action authorizes them.
       "user_edit 和 cleanup_other 不适用上面的例外，在用户确认之前不要尝试 --accept：--apply 报告它们时，保留这些批注和笔记的现状仍能完成"
@@ -610,13 +657,14 @@ Object.assign(ScholiumRunner, {
         + "普通回复不会授权；只同意部分时先按新要求缩小配置并重新报告，等待新按钮确认。只有 SCHOLIUM_CONFIRMED 中列出的那些批注和笔记"
         + "才可使用 --accept user_edit 或 --accept cleanup_other；其他仍须保留。不要向用户提参数、脚本、命令行、权限或“自动模式”。",
       ...this.skillLines(job),
+      this.warningsRule(true),
       ...changed,
       ...this.writeLines(job),
       ...this.papersLines(job),
       "",
       this.said(job),
       "",
-      `改了批注时，结束时最后一行只写一句：改了什么，${this.warningsPart(true)}；用户这次的要求带来的数量变化（例如核心高亮因此超出范围）`
+      `改了批注时，结束时最后一行只写一句：改了什么（以输出里的 changes 为准，和用户要的不符就先改对；说到某一条时写出它的几个字，如“错误分析有两处”那条 [#25]，不要只写编号），${this.warningsPart(true)}；用户这次的要求带来的数量变化（例如核心高亮因此超出范围）`
         + "不算警告。只回答问题时不写这一行。",
     ] : [
       "Below is a follow-up message about this paper and its annotations, sent from Zotero. It is still unattended: do not ask the user anything and do not start sub-agents. "
@@ -626,6 +674,7 @@ Object.assign(ScholiumRunner, {
       ...(job.own ? ["To change annotations already written or to add a few, edit the configuration they were written from (it holds the paper's whole "
                      + "set) and set cleanup: true, so that the whole set replaces them (and note_replace: true when the reading note changes); do not "
                      + "write a separate configuration with just new entries, which the next whole rewrite would delete."] : []),
+      ...(job.byPage ? [job.byPage] : []),
       "Do not pass --accept, --allow-warnings or --allow-missed unless the user's message asks for that exception: correct the findings instead.",
       "That exception does not cover user_edit and cleanup_other: do not try --accept for them before the user confirms. When --apply "
         + "reports them, keep those annotations and notes as they are in the configuration (the report says how) where that still does what "
@@ -635,13 +684,14 @@ Object.assign(ScholiumRunner, {
         + "Only the annotations and notes listed in SCHOLIUM_CONFIRMED allow --accept user_edit or --accept cleanup_other; preserve all others. "
         + "Never mention flags, scripts, shells, permissions or “auto mode” to the user.",
       ...this.skillLines(job),
+      this.warningsRule(false),
       ...changed,
       ...this.writeLines(job),
       ...this.papersLines(job),
       "",
       this.said(job),
       "",
-      `When annotations changed, end with one line only: what changed, ${this.warningsPart(false)}; a count the user's request changed `
+      `When annotations changed, end with one line only: what changed (as changes in the output names it; when that is not what the user asked for, correct it first; name an entry by a few of its words, as in the one on “two weak spots” [#25], not by its number alone), ${this.warningsPart(false)}; a count the user's request changed `
         + "on purpose (core highlights outside the range) is no warning. Leave that line out when only answering.",
     ]).join("\n");
   },
@@ -742,6 +792,8 @@ Object.assign(ScholiumRunner, {
     if (/\buv: (?:command )?not found|command not found: uv\b|Unknown command: uv\b|'uv' is not recognized/i.test(text)) return "noUv";
     // extract's error for a scan without OCR, as JSON (the script's source holds it in another form)
     if (/"error":\s*"the PDF has no text layer/.test(text)) return "noTextLayer";
+    const shut = /"unreadable":\s*"(password|damaged)"/.exec(text);
+    if (shut) return shut[1] === "password" ? "pdfPassword" : "pdfDamaged";
     return /scholium\.py\b|(?:^|[\s;&|("'])scholium\s/.test(command) ? null : before;
   },
 
@@ -837,9 +889,9 @@ Object.assign(ScholiumRunner, {
   // the same with the time so far, for the line's tooltip
   runningTitle(run) {
     if (!run) return "";
-    if (run.source && run.source.compact) return this.text("compactingState", this.durationWords(this.elapsed(run)));
+    if (run.source && run.source.compact && !run.updating) return this.text("compactingState", this.durationWords(this.elapsed(run)));
     const retry = run.retry;
-    const step = (run.preRun && !this.STEPS.includes(run.step) ? this.text("preRun") : run.asking ? this.text("working") : this.stepText(run.step, run))
+    const step = (run.updating ? this.text("updatingAgent", "", 0, run.agent) : run.preRun && !this.STEPS.includes(run.step) ? this.text("preRun") : run.asking ? this.text("working") : this.stepText(run.step, run))
       + (retry ? " · " + this.text("reconnecting", retry.attempt, retry.max) : "");
     return this.text("running", step, this.durationWords(this.elapsed(run)));
   },

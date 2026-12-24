@@ -63,15 +63,59 @@ Object.assign(ScholiumRunner, {
              areas: own.filter(a => a.annotationType === "image").length };
   },
 
+  // the prompt's line on where the entries of the paper's configuration are: a message names them as they are seen, "the one on
+  // page 5", and the configuration has the numbers of their sentences. null when it cannot be read
+  async entriesByPage(job) {
+    const key = this.keyOf(job.att), zh = this.zh();
+    const file = job.applied ? job.applied.config : PathUtils.join(this.outDir(key), this.configStem(job.conv) + ".json");
+    try {
+      const read = async f => this.agentsJSON(await IOUtils.readUTF8(f));
+      const config = await read(file), index = await this.loadCitations(key, null, job.path), pages = new Map();
+      // the pages of some only, or of another PDF's, would mislead
+      if (!index || !index.map.size || (config.attachment_key && config.attachment_key !== job.att.key)) return null;
+      // the highlights there are, by their letters: an entry whose highlight the user deleted is named apart
+      const letters = s => String(s || "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase(), marks = job.att.getAnnotations().filter(a => ScholiumToggle.isOwn(a) && a.annotationText).map(a => letters(a.annotationText));
+      const there = s => { const t = letters(s.text).slice(0, 40); return !t || marks.some(m => m.includes(t) || (m.length >= 12 && t.includes(m.slice(0, 40)))); };
+      const gone = [], sets = [config];
+      for (const name of Array.isArray(config.parts) ? config.parts : []) if (/^[^\\/:]+$/.test(name)) sets.push(await read(PathUtils.join(PathUtils.parent(file), name)));
+      for (const [kind, list] of [[0, "highlights"], [1, "summaries"], [2, "regions"]]) {
+        for (const x of sets.flatMap(s => (Array.isArray(s[list]) ? s[list] : [])).filter(e => e && typeof e === "object")) {
+          const ids = Array.isArray(x.ids) ? x.ids : Number.isInteger(x.id) ? [x.id] : [], at = index.map.get(ids[0]);
+          const page = at ? at.page : x.page;
+          if (!(page > 0)) { if (kind === 2) continue; return null; }   // a figure is given by its number
+          if (!kind && at && !there(at)) gone.push(ids.join("–"));
+          if (!pages.has(page)) pages.set(page, [[], [], []]);
+          pages.get(page)[kind].push(ids.length ? ids.join("–") : `“${String(x.text || x.anchor || (x.figure ? "Fig. " + x.figure : x.table ? "Table " + x.table : x.comment) || "").replace(/\s+/g, " ").slice(0, 24).trim()}”`);
+        }
+      }
+      if (!pages.size) return null;
+      const left = gone.length && gone.length * 2 <= marks.length + gone.length ? gone.join(zh ? "、" : ", ") : "";   // most of them: their letters do not compare
+      const words = zh ? ["高亮", "页边批注", "图框"] : ["highlights", "margin notes", "frames"];
+      const said = [...pages].sort((a, b) => a[0] - b[0]).map(([p, sets2]) => `p.${p} ` + sets2.map((l, i) => (l.length ? `${words[i]} ${l.join(zh ? "、" : ", ")}` : "")).filter(Boolean).join(zh ? "，" : ", ")).join(zh ? "；" : "; ");
+      return zh ? `配置 ${file} 里各条所在的页（数字是句子编号 id）：${said}。${left ? `其中高亮 ${left} 现在不在 Zotero 里（用户删掉了，或没有写入），不算在内。` : ""}用户说第几页、最后一页的某一条时，以这里为准。`
+                : `The pages of the entries of ${file} (the numbers are the ids of their sentences): ${said}. ${left ? `Highlights ${left} are not in Zotero now (deleted by the user, or never written); they do not count. ` : ""}Go by these when the user names one by its page.`;
+    } catch (e) { return null; }
+  },
+
   // the core colour of the configuration the paper was written with last; Zotero's red without one
   async coreColor(key) {
     const applied = await this.readApplied(key);
     try {
-      let c = applied && JSON.parse(await IOUtils.readUTF8(applied.config)).core_color;
+      let c = applied && this.agentsJSON(await IOUtils.readUTF8(applied.config)).core_color;
       if (typeof c === "string") c = this.ZOTERO_COLORS[c.trim().toLowerCase()] || c.trim();
       if (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)) return c.toLowerCase();
     } catch (e) {}
     return "#ff6666";
+  },
+
+  // an answer without a closing "remaining warnings: none", which the agent writes for the annotation's card (warningsPart) and
+  // which tells a reader nothing; the words before it end with a full stop
+  withoutNone(text) {
+    const s = String(text), own = [this.text("warningsLabel"), this.text("warningsNone")].map(w => String(w || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const m = new RegExp(`([，,；;]?)\\s*(?:剩[余餘]警告|remaining warnings${own[0] ? "|" + own[0] : ""})\\s*[:：]\\s*(?:无|無|none${own[1] ? "|" + own[1] : ""})\\s*[。.]?\\s*$`, "i").exec(s);
+    const before = m ? s.slice(0, m.index).trimEnd() : "";
+    if (!before) return s;
+    return /[\p{L}\p{N}\])）”"]$/u.test(before) ? before + (/[\u3040-\u30ff\u3400-\u9fff]/.test(before.slice(-12)) ? "。" : ".") : before;
   },
 
   // what the agent's closing words say of the warnings left: "" for none, the warnings, or null when they do not say. The
@@ -80,7 +124,7 @@ Object.assign(ScholiumRunner, {
   // (warningsPart)
   warningsOf(text) {
     const s = String(text || "").trim().split("\n").pop();
-    const end = x => x.trim().replace(/[\s.。．!！]+$/, "");   // without the sentence's closing mark
+    const end = x => x.trim().replace(/[\s.。．!！]+$/, "").replace(/】【$/, "");   // without the sentence's closing mark, and what a model's own citation left
     const label = String(this.text("warningsLabel") || ""), none = String(this.text("warningsNone") || "").toLowerCase();
     // none: a word for none on its own (无法定位 2 句 and "keine Übersetzung für S. 3" are warnings), with an aside in
     // brackets or after a comma (无（全部修正）, "none, all fixed"), or followed by the label's own word ("aucun

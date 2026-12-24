@@ -137,6 +137,15 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
     facts.stopWhileCreated = { pending, stopped, kills: h.log.scriptKills, job: !!h.runner.job, agent: h.log.calls.length, timers: h.live() };
     h.runner.stop();
   }
+  // a PDF that cannot be opened: no agent either, and what to do about it on the card and in the notice
+  for (const why of ['password', 'damaged']) {
+    const h = harness(base({ scriptRuns: { extract: [JSON.stringify({ error: 'the PDF cannot be opened', unreadable: why }, null, 1), 4] } }));
+    h.runner.start('x');
+    const { pane } = await annotate(h); await settle(600);
+    const text = h.runner.text(why === 'password' ? 'pdfPassword' : 'pdfDamaged');
+    facts['shut_' + why] = { agent: h.log.calls.length, card: card(pane) === h.runner.text('annotNoneScan', text), title: card(pane), notice: h.log.notices.at(-1).descriptions, text, failed: failures(h) };
+    h.runner.stop();
+  }
   // a scanned PDF's notice is the whole message, as an error
   {
     const h = harness(base({ scriptRuns: { extract: ['{"error": "no text layer"}', 3] } }));
@@ -345,6 +354,13 @@ def test_a_scanned_pdf_ends_the_run_before_any_agent(facts):
     f = facts["scanned"]
     assert len(f["calls"]) == 1 and f["agent"] == 0 and f["prompt"] is None
     assert f["card"] == f["noText"] and f["job"] is False
+
+
+@pytest.mark.parametrize(("why", "words"), [("password", "需要密码才能打开"), ("damaged", "打不开")])
+def test_a_pdf_that_cannot_be_opened_ends_the_run_before_any_agent(facts, why, words):
+    f = facts["shut_" + why]
+    assert f["agent"] == 0 and f["failed"] == [] and words in f["text"]
+    assert f["text"] in f["title"] and f["notice"] == [f["text"]]
 
 
 def test_an_extract_that_never_ends_is_given_up_and_left_to_the_agent(facts):

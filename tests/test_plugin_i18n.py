@@ -143,12 +143,13 @@ SCENARIOS = r"""
       pane.tabAnnotate.click(); await settle(10);
       pane.annotGo.click(); h.att1.getAnnotations = () => [OWN]; await settle(600);
       const c = pane.annot.list.children.at(-1).children.find(n => typeof n.className === 'string' && n.className.startsWith('scholium-card'));
-      cards[k] = c ? c.children[0].textContent : null;
+      const left = c && c.children.find(n => n.className === 'scholium-card-left');
+      cards[k] = c ? c.children[0].textContent + (left ? '|' + textOf(left) : '') : null;
       prompt = h.log.stdin[0] || null;
       h.runner.stop();
     }
     facts.warnings[lang] = { label, none, parsed, cards, closing: prompt && prompt.split('\n').pop(),
-                             own: [h0.runner.text('annotDoneWarn', 'W3'), h0.runner.text('annotDoneClean')] };
+                             own: [h0.runner.text('annotDone') + '|', h0.runner.text('annotDoneClean')], lead: h0.runner.text('annotDoneWarn', 'W3') };
   }
   // the prompts: an annotation, a question, and a follow-up of that question
   const qInit = ev({ type: 'system', subtype: 'init', apiKeySource: 'none', model: 'claude-opus-5-5', session_id: 'S1' });
@@ -254,7 +255,10 @@ def test_the_warnings_left_are_read_in_every_language(facts, lang):
     assert (f["label"], f["none"]) == WARNINGS[lang]
     assert f["parsed"] == {"named": "W3", "capital": "W3", "none": "", "noneCapital": "", "english": "W3", "englishNone": "",
                            "chinese": "W3", "chineseNone": "", "silent": None}
-    assert f["cards"] == {"named": f["own"][0], "none": f["own"][1]}, "the card shows them, or that none are left"
+    title, left = f["cards"]["named"].split("|")
+    assert title + "|" == f["own"][0] and f["cards"]["none"] == f["own"][1]
+    assert left.endswith("W3") and left[1:] in f["lead"] and left[0].isupper() == left[0].isalpha() or lang in ("zh-CN", "zh-TW", "ja-JP", "ko-KR"), left
+    assert left.lower().rstrip("w3") and left.lower() in f["lead"].lower(), "what is left, on a line of its own"
     label, none = WARNINGS[lang]
     if lang == "en-US":
         assert f["closing"] == CLOSING_EN

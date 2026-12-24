@@ -100,7 +100,7 @@ def test_paper_json_and_the_prompt_name_the_group(facts):
     assert f["dirs"] == ["ATT1_g777"]
     p = f["prompt"]
     assert "- 附件 key：ATT1\n- 群组文库：777（status 和 samples 加 --group 777）\n" in p
-    assert "从 /data/scholium/papers/ATT1_g777/paper.json 的六个键写起" in p
+    assert "PDF 路径、key 和输出目录不用写，脚本从旁边的 paper.json 取。" in p
     assert "群组文库：777（status 和 samples 加 --group 777）" in facts["apart"]["question"], "a question's prompt too"
 
 

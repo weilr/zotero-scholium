@@ -35,7 +35,7 @@ Object.assign(ScholiumRunner, {
         .then(async ok => {
           if (!ok) {
             if (!steerTarget()) return;
-            if (!(await this.send(att, say, { kind: tab, conv: shownConv, quote, papers, steerTarget }))) return;
+            if (!(await this.send(att, say, { kind: tab, conv: shownConv, quote, papers, steerTarget, from: view }))) return;
           }
           if (typed) this.clearSent(pane, tab, say, key);
           if (quote && pane.quote === quote) this.setQuote(pane, null);
@@ -73,7 +73,7 @@ Object.assign(ScholiumRunner, {
     if (typed) pane.sending = say;
     // a chat's message goes with the other papers above the box
     const papers = pane.tab === "chat" ? (pane.others || []).slice() : undefined;
-    return this.send(att || pane.item, say, { kind: pane.tab, conv: view.shownConv, before, quote, papers, confirmation })
+    return this.send(att || pane.item, say, { kind: pane.tab, conv: view.shownConv, before, quote, papers, confirmation, from: view })
       .then(sent => {
         if (!sent) return false;
         if (typed) this.clearSent(pane, tab, say, key);
@@ -88,7 +88,7 @@ Object.assign(ScholiumRunner, {
   clearSent(pane, tab, say, key = "") {
     if (pane.tab === tab && (!key || key === this.unsentKey(pane))) {
       if (String(pane.input.value || "").trim() === say) this.clearInput(pane);
-    } else if (key && String(this.unsent.get(key) || "").trim() === say) this.unsent.delete(key);
+    } else if (key && String(this.unsent.get(key) || "").trim() === say) this.setUnsent(key, "");
   },
 
   // the conversation a tab shows, compacted by the agent chosen (an annotation session by its own agent): Claude Code's
@@ -97,7 +97,7 @@ Object.assign(ScholiumRunner, {
     if (!this.compactable(pane)) return false;
     const view = this.viewOf(pane, pane.tab);
     const att = this.attOf(pane.item.libraryID, view.shownKey);
-    return !!att && this.send(att, focus, { compact: true, kind: pane.tab, conv: view.shownConv });
+    return !!att && this.send(att, focus, { compact: true, kind: pane.tab, conv: view.shownConv, from: view });
   },
 
   // whether the tab shows a conversation that is free to compact (its session is looked up when it is sent)
@@ -112,10 +112,10 @@ Object.assign(ScholiumRunner, {
     const key = pane.annot.shownKey || pane.keys[0];
     const att = key && pane.item && this.attOf(pane.item.libraryID, key);
     if (!att) return;
-    const agent = this.agent();
+    const agent = this.agent(), wishes = this.unsentKey(pane);
     const queued = this.annotationQueueSnapshot(key, agent);
-    const go = (replace = false) => this.annotate([att], { extra, confirmed: true, replace, agent, queueConsent: { [key]: queued } })
-      .then(n => { if (n && String(pane.input.value || "").trim() === extra) this.clearInput(pane); })
+    const go = (replace = false) => this.annotate([att], { extra, confirmed: true, replace, agent, queueConsent: { [key]: queued }, from: pane.annot })
+      .then(n => { if (n) this.clearSent(pane, "annotate", extra, wishes); })
       .catch(e => this.log("annotate failed: " + e));
     const own = att.getAnnotations().filter(a => ScholiumToggle.isOwn(a)).length;
     if (!own && !queued.length) { go(); return; }
@@ -226,8 +226,26 @@ Object.assign(ScholiumRunner, {
   keepUnsent(pane) {
     const key = this.unsentKey(pane);
     if (!key) return;
-    if (String(pane.input.value || "").trim()) this.unsent.set(key, pane.input.value);
+    this.setUnsent(key, String(pane.input.value || "").trim() ? pane.input.value : "", pane);
+  },
+
+  // the words kept for a box; the same box of another section (from: the one typed in) follows, unless it has other words
+  setUnsent(key, words, from = null) {
+    const had = this.unsent.get(key) || "";
+    if (words) this.unsent.set(key, words);
     else this.unsent.delete(key);
+    for (const p of this.panes.values()) {
+      if (p === from || p.input.value === words || this.unsentKey(p) !== key || p.input.value !== had) continue;
+      p.input.value = words;
+      this.fitInput(p);
+    }
+    const twin = !words && this.draftTwins.get(key);   // sent or deleted: what was given back is not kept elsewhere
+    if (twin) {
+      this.draftTwins.delete(key);
+      this.draftTwins.delete(twin.other);
+      if (this.unsent.get(twin.other) === twin.text) this.unsent.delete(twin.other);
+    }
+    this.draftsLater();
   },
 
   clearInput(pane) {
@@ -257,16 +275,43 @@ Object.assign(ScholiumRunner, {
     this.keepAtEnd(pane, () => this.fitBox(pane));
   },
 
+  // the box measured again when it gets another width: the item pane made wider or narrower, or its first layout (Zotero 7
+  // draws a reader's first section before it has one)
+  followBox(pane) {
+    const win = pane.doc.defaultView;
+    if (!win || !win.ResizeObserver) return;
+    let width = 0;
+    try {
+      const o = new win.ResizeObserver(() => {
+        const now = pane.input.clientWidth;
+        if (now === width) return;   // its height changes with each fit
+        width = now;
+        if (!(now > 0)) return;      // folded away: measured again once it is back, at the same width too
+        this.fitInput(pane);
+      });
+      o.observe(pane.input);
+      pane.unbox = () => o.disconnect();
+    } catch (e) { this.log("box not followed: " + e); }
+  },
+
+  // the height the placeholder takes, measured in another box of the same look and width: words written into the user's own
+  // box, if only for a moment, empty its Undo (Ctrl/⌘+Z after all of it was deleted)
+  placeholderHeight(pane) {
+    const probe = pane.doc.createElement("textarea");
+    probe.className = pane.input.className;
+    for (const [name, value] of [["rows", "1"], ["no-native", "true"], ["no-windows-native", "true"]]) probe.setAttribute(name, value);
+    Object.assign(probe.style, { position: "absolute", visibility: "hidden", height: "auto", width: pane.input.getBoundingClientRect().width + "px" });
+    probe.value = pane.input.placeholder;
+    pane.composer.append(probe);
+    try { return probe.scrollHeight; }
+    finally { probe.remove(); }
+  },
+
   fitBox(pane) {
     try {
       const input = pane.input;
       input.style.height = "auto";
-      let height = input.scrollHeight;
-      if (!input.value && input.placeholder) {
-        input.value = input.placeholder;
-        height = input.scrollHeight;
-        input.value = "";
-      }
+      const height = !input.value && input.placeholder ? this.placeholderHeight(pane) : input.scrollHeight;
       input.style.height = height + "px";
     } catch (e) {}
     this.paintSend(pane);

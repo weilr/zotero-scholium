@@ -1,7 +1,7 @@
 // ScholiumRunner, continued: Annotate, sending, the runs of a paper and a conversation, and the queue
 
 Object.assign(ScholiumRunner, {
-  async annotate(items, { extra = "", confirmed = false, replace = false, agent = this.agent(), queueConsent = null } = {}) {
+  async annotate(items, { extra = "", confirmed = false, replace = false, agent = this.agent(), queueConsent = null, from = null } = {}) {
     let jobs = [];
     let found = 0, readOnly = false;
     for (const item of items || []) {
@@ -44,7 +44,7 @@ Object.assign(ScholiumRunner, {
       replace = true;
     }
     for (const [i, j] of jobs.entries()) {
-      Object.assign(j, { own: own[i], extra, agent, annotate: true, asking: false, kind: "annotate", annotationQueue: { rows: queues[i] } });
+      Object.assign(j, { own: own[i], extra, agent, annotate: true, asking: false, kind: "annotate", annotationQueue: { rows: queues[i] }, from });
       await this.place(j);
     }
     // another annotation may have been queued for a paper meanwhile
@@ -60,6 +60,7 @@ Object.assign(ScholiumRunner, {
       if (!ready.length) { this.refresh(); return 0; }
     }
     this.enqueue(ready);
+    for (const j of ready) if (!this.active.has(j)) j.from = null;
     // a paper's tab that shows an earlier session shows the session to come while its annotation waits
     const waiting = ready.filter(j => this.queue.includes(j));
     for (const pane of [...this.panes.values()]) {
@@ -115,14 +116,15 @@ Object.assign(ScholiumRunner, {
     const agent = view.kind === "chat" ? this.agent() : this.convAgent(conv);
     // the retried conversation is the one the chat's messages go to; the annotation tab's is its latest session already
     if (view.kind === "chat") await this.chooseConv(key, conv);
-    await this.send(att, turn.user, { retry: true, conv, kind: view.kind, agent, quote: turn.quote || null });
+    await this.send(att, turn.user, { retry: true, conv, kind: view.kind, agent, quote: turn.quote || null, from: view });
   },
 
   // the user's words to the paper, to the chosen agent in the conversation the paper's messages go to: the first message of
   // a new one, which answers without annotating, or the next one; while the paper's run of the tab goes on or waits, a
   // message queued behind it; false when that is not possible now. opts: retry (the same words again in conv, already
   // logged), compact, kind, conv (the conversation a queued message belongs to), before (a held queued message the words go
-  // ahead of), quote, agent, rewind (the point an edited question goes back to), edited
+  // ahead of), quote, agent, rewind (the point an edited question goes back to), edited, from (the view the words were sent
+  // from, whose list goes to its end as their run starts, unless they wait)
   async send(item, say, opts = {}) {
     if (!item || (!say && !opts.compact)) return false;
     const job = await this.resolve(item);
@@ -145,11 +147,12 @@ Object.assign(ScholiumRunner, {
     // the run of another conversation of the paper, and that of the other tab, leave it free; a compaction, a retry or an
     // edited question is no message to queue
     const conv = kind !== "chat" ? undefined : opts.conv || await this.currentConv(this.keyOf(job.att));
-    const busy = this.busy(this.keyOf(job.att), kind, conv);
+    const busy = this.busy(this.keyOf(job.att), kind, conv), pane = opts.from && opts.from.pane;
+    if (pane && pane.item) job.typedAt = pane.item.key;   // the item of the section they were typed in: the paper or its PDF
     if (busy && (opts.compact || opts.retry || opts.edited)) return false;
     Object.assign(job, { agent: (opts.retry || opts.edited) && opts.agent ? opts.agent : this.agent(), say, own: job.att.getAnnotations().filter(a => ScholiumToggle.isOwn(a)).length,
                          kind, retry: !!opts.retry, compact: !!opts.compact, quote: opts.quote || null, rewind: opts.rewind || null,
-                         edited: !!opts.edited, confirmation,
+                         edited: !!opts.edited, confirmation, from: opts.from || null,
                          // Only a pane action carries confirmation; its sequence must be after the report.
                          sentSeq: opts.retry || opts.edited || opts.compact ? 0 : ++this.sendSeq,
                          conv: conv || null, newConv: conv === null },   // newConv: the first words of a new conversation, whichever one is shown when they go
@@ -157,7 +160,7 @@ Object.assign(ScholiumRunner, {
                   kind === "chat" && Array.isArray(opts.papers) ? { papers: opts.papers } : {});
     // the paper is busy: the words wait in the queue of the conversation, as Codex queues a follow-up
     if (busy) {
-      Object.assign(job, { qid: String(++this.qseq), conv: (kind === "chat" ? conv : opts.conv) || null });
+      Object.assign(job, { qid: String(++this.qseq), conv: (kind === "chat" ? conv : opts.conv) || null, from: null });
       if (kind === "annotate" && job.conv) job.agent = this.convAgent(job.conv);   // an annotation session's, from now on
       if (confirmation) confirmation.job = job;
       else if (job.conv) this.heldBack.delete(`${this.keyOf(job.att)}/${job.conv}`);
@@ -168,7 +171,7 @@ Object.assign(ScholiumRunner, {
     }
     // words to the annotation tab without a session go with a new annotation, as its extra wishes
     if (kind === "annotate" && !opts.retry && !opts.compact && !opts.steerTarget && !(await this.annotationConv(this.keyOf(job.att), this.agent()))) {
-      return (await this.annotate([job.att], { extra: say })) > 0;
+      return (await this.annotate([job.att], { extra: say, from: opts.from || null })) > 0;
     }
     if (opts.retry) Object.assign(job, { conv: opts.conv, logged: true });
     // a compaction is the shown conversation's: the chat's by the agent chosen, an annotation session's by its own agent
@@ -183,6 +186,7 @@ Object.assign(ScholiumRunner, {
     if (confirmation) confirmation.job = job;   // accepted: later view changes do not revoke this job's exact report
     else if (!opts.retry && !opts.compact && job.conv) this.heldBack.delete(`${this.keyOf(job.att)}/${job.conv}`);
     this.enqueue([job], ahead >= 0 ? ahead : this.conversationAt());
+    if (!this.active.has(job)) job.from = null;   // it waits for a free place: the user may read on meanwhile
     return true;
   },
 
@@ -195,7 +199,10 @@ Object.assign(ScholiumRunner, {
     const att = job.att;
     const agent = (job.kind || "chat") === "annotate" ? job.agent : "";
     const keys = [att.parentItemKey, att.key].filter(Boolean).map(item => `${att.libraryID}/${item}/${job.kind || "chat"}/${agent}/${job.conv || ""}`);
-    for (const k of keys) if (!this.unsent.get(k)) this.unsent.set(k, words);
+    const free = keys.filter(k => !this.unsent.get(k));
+    for (const k of free) this.unsent.set(k, words);
+    if (free.length === 2) free.forEach((k, i) => this.draftTwins.set(k, { other: free[1 - i], text: words }));
+    this.draftsLater();
     for (const pane of this.panes.values()) {
       if (!keys.includes(this.unsentKey(pane)) || String(pane.input.value || "").trim()) continue;
       pane.input.value = words;
@@ -212,6 +219,7 @@ Object.assign(ScholiumRunner, {
       if (!text) continue;
       this.unsent.delete(k(from));
       if (!this.unsent.get(k(to))) this.unsent.set(k(to), text);
+      this.draftsLater();
     }
   },
 

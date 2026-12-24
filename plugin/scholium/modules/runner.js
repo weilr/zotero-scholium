@@ -102,7 +102,7 @@ var ScholiumRunner = {
                             // service's limit holds that agent's runs; null while none does
   restoreTimer: null,
   RETRY_MS: 10 * 60000,     // the wait when the agent names no reset time
-  NET_RETRY_MS: 30000,      // the wait before the second try of a run whose connection failed
+  NET_WAITS_MS: [10000, 30000, 60000],   // the waits before the further tries of a run whose connection failed
   pref: "extensions.scholium.",
   STEPS: ["extract", "reading", "writing", "applying"],   // loading the skill and a dry run, when an agent does one, are no steps
   // a conversation given to a new session of its agent: beyond HISTORY_FROM exchanges, the latest HISTORY_WHOLE whole and the
@@ -130,13 +130,21 @@ var ScholiumRunner = {
   paneID: null,
   citations: new Map(),     // attachment key -> the last 20 papers' verified sentence and figure indexes
   ownSkillReady: null,      // the promise of the plugin's own copy of the skill, looked at once a session (ownSkill)
+  UNREAD: ["noTextLayer", "pdfPassword", "pdfDamaged"],   // why a PDF's text cannot be read, each a text of its own
+  UPDATE_WAIT_S: 120,       // the longest a run waits for a program that is being replaced
+  UPDATE_FRESH_MS: 10 * 60000,   // a program is being replaced when its folder changed in this time
+  programsSeen: new Map(),  // an agent -> { path, version (Codex's) } of the program its last run of this session used (programNow)
+  updatesMissed: new Map(), // an agent -> when its program did not come back in time
+  codexFound: null,         // the { path, version } autoCodex found last
+  preparing: null,          // the key of the paper whose text is being got ready now
+  prepared: new Map(),      // a paper's key -> { stamp (its PDF's), proc, stopped } of the text got ready this session (prepareText)
   figuresDrawn: new Map(),  // a paper's key -> { hash (its PDF's), proc } of the images drawn of its figures this session (drawFigures)
   codexPlugins: new Map(),  // a configuration's folder -> the ids of the Codex plugins switched on, as listed last this session (codexQuiet)
   codexMcp: new Map(),      // a configuration's folder -> the names of its MCP servers to switch off in a Codex thread (codexServerNames)
   codexListed: new Set(),   // the folders whose servers Codex listed in this session, or for which the list after a run was tried
   codexRefresh: null,       // the Codex server listing them after a run
   chatTexts: new Map(),     // the words of the conversations a search read: path -> { at, text }
-  places: new Map(),        // where a conversation left while it was scrolled up was read: its log's path -> scrollTop
+  places: new Map(),        // where a conversation left while it was scrolled up was read: placeKey -> placeOf
   fontObserver: null,       // of Zotero's font size
   unsentQuotes: new Map(),  // the passage that goes with the next question about an item, until it is sent (setQuote)
   unsentPapers: new Map(),  // the other papers above the box of an item left meanwhile: { others, othersFor }
@@ -274,6 +282,10 @@ var ScholiumRunner = {
       noPython: zh ? `找不到 Python，安装 uv（在终端运行 ${uvInstall}），或安装 Python 3.9 或更高版本并运行 pip install -U pymupdf 后再试。`
                    : `Python was not found; install uv (run ${uvInstall} in a terminal), or install Python 3.9 or later and run pip install -U pymupdf, then try again.`,
       noUv: zh ? `找不到 uv，在终端运行 ${uvInstall} 安装后再试。` : `uv was not found; install it with ${uvInstall} in a terminal, then try again.`,
+      pdfPassword: zh ? "这个 PDF 需要密码才能打开，Scholium 读不了：另存一份不带密码的，替换附件后再试。"
+                      : "This PDF needs a password to be opened, so Scholium cannot read it: save a copy without the password, replace the attachment with it, then try again.",
+      pdfDamaged: zh ? "这个文件打不开：PDF 已损坏，或者它不是 PDF（例如下载时存下的是登录网页）。重新下载论文的 PDF，替换附件后再试。"
+                     : "This file cannot be opened: the PDF is damaged, or it is no PDF (a sign-in page saved instead of it, for example). Download the paper's PDF again, replace the attachment, then try again.",
       noTextLayer: zh ? "这个 PDF 没有文字层（扫描件）：先做 OCR 文字识别（例如 ocrmypdf，或 Acrobat 的“识别文本”），再批注。"
                       : "The PDF has no text layer (a scanned document): run OCR on it first (e.g. ocrmypdf, or Acrobat's Recognize Text), then annotate again.",
       // the setup check of the settings page: each line's name, its sentence, and its button
@@ -296,6 +308,7 @@ var ScholiumRunner = {
       checkInstall: zh ? "安装" : "Install",
       checkRepair: zh ? "修复" : "Repair",
       checkNoProgram: agent => zh ? `未找到：安装 ${this.agentName(agent)}，或在上方指定它的程序。` : `Not found: install ${this.agentName(agent)}, or set its program above.`,
+      checkUpdating: zh ? "正在更新，稍后再检查一次。" : "Being updated: check again in a moment.",
       checkProgramGone: zh ? "上方指定的程序不存在：改正路径，或清空以自动查找。" : "The program set above does not exist: correct the path, or clear it to find the program automatically.",
       checkSignedIn: zh ? "已登录。" : "Signed in.",
       checkSignedOut: agent => agent === "codex"
@@ -358,6 +371,7 @@ var ScholiumRunner = {
       deleteThis: zh ? "删除批注" : "Delete annotations",
       logButton: zh ? "打开日志" : "Show log",
       logNotSaved: zh ? "记录尚未保存，将自动重试。关闭 Zotero 可能丢失最近内容。" : "Record not saved yet. Retrying automatically. Closing Zotero may lose recent content.",
+      editNotSent: zh ? "修改没有发出：对话记录无法读写，或在此期间有了变动。" : "Your edit was not sent: the conversation's record could not be read or written, or it changed in the meantime.",
       saveNote: zh ? "存为笔记" : "Save as note",
       noteSaved: zh ? "已存为这篇论文的笔记" : "Saved as a note of the paper",
       noteNotSaved: why => zh ? `没有存为笔记：${why}` : `Not saved as a note: ${why}`,
@@ -374,6 +388,7 @@ var ScholiumRunner = {
       shownStay: n => zh ? `已显示的 ${n} 条批注留在 PDF 里` : `the ${n} annotations already shown stay in the PDF`,
       workedPlain: zh ? "已处理" : "Worked",
       preRun: zh ? "正在读取 PDF…" : "Reading the PDF…",
+      updatingAgent: (t, n, agent) => zh ? `${this.agentName(agent)} 正在更新，完成后继续${t ? " · " + t : ""}` : `${this.agentName(agent)} is updating, then it goes on${t ? " · " + t : ""}`,
       profileOpen: zh ? "个人配置 ↗" : "Personal profile ↗",
       profileTitle: zh ? "个人配置" : "Personal profile",
       profileAbout: zh ? "每次批注都遵循这份个人配置。重新统计文库只改写开头的统计，Interpretation 和 User's rules 两节保持不变。"
@@ -478,6 +493,9 @@ var ScholiumRunner = {
       annotUnfinished: zh ? "批注没有写完：智能体提前结束了" : "The annotation is not finished: the agent ended early",
       continuedUpdate: zh ? "插件已更新，接着中断的地方继续" : "The plugin was updated; continuing where the run stopped",
       retrying: zh ? "连接失败，30 秒后自动重试一次" : "The connection failed; trying once more in 30 seconds",
+      retryingIn: (s, n, of) => zh ? `${s} 秒后自动重试（${n}/${of}）` : `Trying again in ${s} seconds (${n}/${of})`,
+      unreachable: (agent, said) => zh ? `连不上 ${agent} 的服务：请检查网络或代理，然后重试。（${said}）`
+                                       : `${agent}'s service cannot be reached: check the network or the proxy, then try again. (${said})`,
       goneStopped: agent => zh ? `${agent === "codex" ? "Codex 里原来的会话已经不存在了（例如在 Codex 应用里删掉了）" : "Claude Code 里原来的会话已经不存在了（例如已被 Claude Code 清理）"}，刚才的任务没法接着做；再发一条消息，会开一个新会话，带着这段对话接着聊。`
                                : `The session in ${agent === "codex" ? "Codex no longer exists (for example, it was deleted in the Codex app)" : "Claude Code no longer exists (for example, Claude Code cleaned it up)"}, so the task cannot go on; a new message starts a new session that is given this conversation.`,
       tabChat: zh ? "对话" : "Chat",
@@ -538,6 +556,7 @@ var ScholiumRunner = {
       otherPapers: zh ? "其他论文" : "Other papers",
       thisPaper: zh ? "这篇论文" : "This paper",
       searchNone: zh ? "没有找到。" : "Nothing found.",
+      moreRows: n => zh ? `另有 ${n} 个没有列出` : `${n} more not listed`,
       historyEmpty: zh ? "没有别的对话。" : "No other conversations.",
       starter1: zh ? "这篇论文要解决什么问题？" : "What problem does this paper address?",
       starter2: zh ? "主要贡献有哪几点？" : "What are its main contributions?",
@@ -598,7 +617,8 @@ var ScholiumRunner = {
       partInput: zh ? "输入" : "Input",
       partCache: zh ? "缓存" : "Cache",
       partOutput: zh ? "输出" : "Output",
-      retryWait: zh ? "等待第二次尝试" : "waiting for the second try",
+      retryWait: s => zh ? `${s} 秒后重试` : `trying again in ${s} s`,
+      retryNow: zh ? "立即重试" : "Try now",
       continuing: zh ? "接着上次的对话" : "continuing the conversation",
       continuedNotice: zh ? "已在后台接着上次的对话处理。" : "Continuing the conversation in the background.",
       askNotice: zh ? "已在后台开始回答。过程见条目侧栏的 Scholium 区块。" : "Answering in the background. The Scholium section of the item pane shows the process.",

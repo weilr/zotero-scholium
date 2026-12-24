@@ -36,9 +36,10 @@ Object.assign(ScholiumRunner, {
       const before = this.unsentKey(pane, view);
       view.shownConv = id;
       view.shownPath = this.convPath(key, id);
+      if (view.entries) view.drawn = view.shownPath;   // its list shows this conversation already: drawn again it stays where it is read
       if (view === pane && pane.othersFor === null) pane.othersFor = view.shownPath;   // its other papers stay its own
       const text = this.unsent.get(before);
-      if (text) { this.unsent.delete(before); this.unsent.set(this.unsentKey(pane, view), text); }
+      if (text) { this.unsent.delete(before); this.unsent.set(this.unsentKey(pane, view), text); this.draftsLater(); }
     }
   },
 
@@ -53,12 +54,24 @@ Object.assign(ScholiumRunner, {
     const open = (at, continues = false) => {
       // a compaction is no turn: the run that goes on goes on with the last turn's run
       const before = continues ? runs.filter(r => !r.compact).pop() : null;
-      if (before) before.continued = true;
+      if (before) {
+        before.continued = true;
+        // a try whose connection failed says nothing any more once the next one began, nor what it had begun to answer
+        if (before.lead.concat(before.other).some(e => e.retry)) {
+          for (const list of [before.lead, before.other]) list.splice(0, list.length, ...list.filter(e => !e.retry && !(e.kind === "final" && e.error)));
+          before.answer = [];
+          before.failedTry = true;
+        }
+      }
       run = { start: at, end: 0, prompt: null, turn: before ? before.turn : null, lead: [], steps: [], answer: [], other: [], model: "", home: "", multi };
       runs.push(run);
     };
     for (const e of entries) {
-      if (e.kind === "run") { open(e.at, !!e.continues); run.compact = !!e.compact; run.home = e.home || ""; bare = true; continue; }
+      if (e.kind === "run") {
+        // a compaction tried again stands for the try whose connection failed
+        if (e.compact && run && run.compact && run.lead.concat(run.other).some(x => x.retry)) runs.pop();
+        open(e.at, !!e.continues); run.compact = !!e.compact; run.home = e.home || ""; bare = true; continue;
+      }
       // words steered into the turn under way start a segment that goes on with the turn
       if (e.kind === "prompt" && e.steer && run) { const home = run.home; open(0, true); Object.assign(run, { prompt: e, last: e, home }); bare = false; continue; }
       if (!run || (e.kind === "prompt" && !bare)) open(0);
@@ -66,6 +79,8 @@ Object.assign(ScholiumRunner, {
       run.last = e;
       // a run's end line gives how long it ran, for a run whose log has no time line after it (an interrupted one)
       if (e.kind === "final" && e.duration >= 0 && run.start > 0 && !run.end) run.end = run.start + e.duration;
+      // Claude Code writes a failure as its last message, too: it is shown once, as the failure
+      if (e.kind === "final" && e.error && e.said) run.answer = run.answer.filter(a => String(a.text).trim() !== e.said);
       if (e.kind === "prompt") {
         run.prompt = run.turn = e;
         if (e.multi !== undefined) run.multi = multi = e.multi;
@@ -83,7 +98,9 @@ Object.assign(ScholiumRunner, {
   // one run: the user's words; the lines before its steps; a line for its steps (what it does now while it runs, else how
   // long it worked; a click opens the steps); the answer; its other lines; then the model and the time with a copy button
   renderRun(view, run, index, live) {
-    return this.withCites(view.shownKey, () => this.drawRun(view, run, index, live), this.shownFolder(view), run.multi);
+    const node = this.withCites(view.shownKey, () => this.drawRun(view, run, index, live), this.shownFolder(view), run.multi);
+    if (run.failedTry && !node.children.length) node.hidden = true;   // nothing is left of it, not its room either
+    return node;
   },
 
   // the folder the shown conversation's agent runs in, which a relative image path in its answers starts from
@@ -92,7 +109,7 @@ Object.assign(ScholiumRunner, {
   },
 
   drawRun(view, run, index, live) {
-    if (run.compact) return this.compactNode(view, run, live);
+    if (run.compact) return this.compactNode(view, run, live, index);
     if (view.kind === "annotate" && run.turn && run.turn.annotate) return this.renderAnnotationRun(view, run, index, live);
     const doc = view.doc;
     const node = doc.createElement("div");
@@ -103,12 +120,18 @@ Object.assign(ScholiumRunner, {
       const editable = this.promptEditable(view, run);
       if (editable) {
         said.className += " editable";
+        said.promptDrawn = run.prompt;   // found again by an edit that was not sent (editBack)
         said.append(this.iconButton(doc, "edit", this.text("editPrompt"), () => this.startEdit(view, run, said), "quiet edit-prompt"));
       }
       // the question being edited: its box stays, and stands for the words drawn now
       const e = view.editing;
       if (editable && e && this.isEditing(view, e, run.prompt)) { e.said = said; e.drawn = true; node.append(e.box); }
-      else node.append(said);
+      else {
+        node.append(said);
+        // the section was drawn anew, or shows the conversation again: a question being edited there is still
+        const kept = editable && !e && this.keptEdit(view, run.prompt);
+        if (kept) this.startEdit(view, run, said, kept);
+      }
     }
     // the question that replaced the ones after it a moment ago: Undo under it
     if (this.replaced.size && this.undoAt(view) === index) node.append(this.undoNode(view));
@@ -129,8 +152,9 @@ Object.assign(ScholiumRunner, {
     };
     // a run stopped before any step: its stop after how long it worked
     const stopped = e => e.kind === "final" && e.cancelled;
-    for (const e of run.lead) if (!stopped(e)) node.append(line(e));
+    for (const e of run.lead) if (!stopped(e) && !(e.retry && !this.triesAgain(view, index))) node.append(line(e));
     if (run.steps.length || live) node.append(this.foldNode(view, run, index, live));
+    else if (run.failedTry) {}   // how long a failed try took says nothing
     else if (run.start > 0 && run.end >= run.start) node.append(this.workedNode(view, run));
     for (const e of run.lead) if (stopped(e)) node.append(line(e));
     for (const e of run.answer) node.append(this.entryNode(doc, e));
@@ -140,11 +164,18 @@ Object.assign(ScholiumRunner, {
         node.append(this.compactedLine(doc, e));
         continue;
       }
-      if (e.kind === "compacting") continue;
+      if (e.kind === "compacting" || (e.retry && !this.triesAgain(view, index))) continue;
       node.append(line(e));
     }
     if (!live && run.answer.length) node.append(this.metaNode(doc, run, view, retryable ? -1 : index));
     return node;
+  },
+
+  // whether another try of the run at index, a view's last one, is waited for (not any more once Zotero was closed
+  // meanwhile, nor under a run that others followed)
+  triesAgain(view, index) {
+    return index === (view.runCount || 0) - 1 && (this.queue.some(j => j.retried && this.keyOf(j.att) === view.shownKey && (j.kind || "chat") === view.kind && (j.conv || null) === (view.shownConv || null))
+      || [...this.runs.values()].some(r => r.key === view.shownKey && r.kind === view.kind && (r.conv || null) === (view.shownConv || null)));
   },
 
   // the agent's own compaction within a run: a line with the sizes
@@ -156,19 +187,19 @@ Object.assign(ScholiumRunner, {
   },
 
   // a compaction: one line, while it runs (its words swept, with the time) and then how it ended
-  compactNode(view, run, live) {
+  compactNode(view, run, live, index = (view.runCount || 0) - 1) {
     const doc = view.doc;
     const node = doc.createElement("div");
     node.className = "scholium-compact" + (live ? " live" : "");
     if (live) {
       const now = doc.createElement("span");
-      now.append(doc.createTextNode("◌ "), this.workingNode(view, "compactingFor"));
+      now.append(doc.createTextNode("◌ "), this.workingNode(view, (this.runOfView(view) || {}).updating ? "updatingAgent" : "compactingFor"));
       node.append(now);
       return node;
     }
     const lines = run.lead.concat(run.other);
-    const done = lines.filter(e => e.kind === "compacted").pop();
-    node.textContent = done ? this.text("compactedLine") + this.compactSizes(done) : this.text("compactStopped");
+    const done = lines.filter(e => e.kind === "compacted").pop(), again = this.triesAgain(view, index) && lines.find(e => e.retry);
+    node.textContent = done ? this.text("compactedLine") + this.compactSizes(done) : again ? again.text : this.text("compactStopped");
     const failure = lines.find(e => (e.kind === "final" && e.error) || e.kind === "compactFailed");
     if (!live && !done && failure) node.title = failure.text || "";
     return node;
@@ -214,9 +245,17 @@ Object.assign(ScholiumRunner, {
     const none = !(e.highlights || e.margin || e.notes || e.readingNotes || e.areas);
     if (none) node.className += " none";
     // a scanned PDF's: its message, without a row of zeros
-    title.textContent = none && e.scanned ? this.text("annotNoneScan", e.warnings)
+    title.textContent = e.scanned ? this.text("annotNoneScan", e.warnings)
       : none ? (e.warnings ? this.text("annotNoneWarn", e.warnings) : this.text("annotNone"))
-      : e.warnings === "" ? this.text("annotDoneClean") : e.warnings ? this.text("annotDoneWarn", e.warnings) : this.text("annotDone");
+      : e.warnings === "" ? this.text("annotDoneClean") : this.text("annotDone");
+    // what is left, on a line of its own, its sentences as the chips of their pages
+    let left = null;
+    if (!none && !e.scanned && e.warnings) {
+      left = doc.createElement("div");
+      left.className = "scholium-card-left";
+      const lead = this.text("annotDoneWarn", "").slice(this.text("annotDone").length).replace(/^[\s,，、]+/, "");
+      this.inlineMarkdown(doc, left, lead.charAt(0).toUpperCase() + lead.slice(1) + this.sentenceRefs(e.warnings));
+    }
     const nums = doc.createElement("div");
     nums.className = "scholium-card-nums";
     // framed figures and tables have a cell only when the run left some
@@ -234,8 +273,22 @@ Object.assign(ScholiumRunner, {
     usage.className = "scholium-card-usage";
     usage.textContent = [e.turns > 0 ? this.text("turns", e.turns) : "", e.tokens > 0 ? this.text("tokens", this.kTokens(e.tokens)) : "",
                          e.at ? this.clock(e.at) : ""].filter(Boolean).join(" · ");
-    node.append(...(none && e.scanned ? [title, usage] : [title, nums, usage]));
+    node.append(...(e.scanned ? [title, usage] : [title, nums, left, usage].filter(Boolean)));
     return node;
+  },
+
+  // sentences that the agent named by their numbers (第 51、59 句, sentences 51 and 59), which say nothing to the user, as
+  // citations, one after the other without commas, as those of one page are one chip then; one the paper does not have
+  // leaves the words as they are
+  sentenceRefs(text) {
+    const map = this.cites && this.cites.map;
+    const refs = (all, list) => {
+      const ids = list.match(/\d+/g).map(Number), range = ids.length === 2 && /[–~至到-]|\bto\b/i.test(list);
+      return map && ids.every(n => map.has(n)) ? ids.map(n => `[#${n}]`).join(range ? "–" : "") : all;
+    };
+    return String(text).replace(/第\s*(\d{1,6}(?:\s*[、,，和及与–~至到-]\s*\d{1,6})*)\s*句/g, refs)
+      .replace(/\bsentences?\s+(#?\d{1,6}(?:\s*(?:,\s*and|,|and|&|–|-|to)\s*#?\d{1,6})*)/gi, refs)
+      .replace(/(\[#\d{1,6}\])\s*(?:[、,，]|和|及|与|,?\s*and)\s*(?=\[#\d{1,6}\])/g, "$1");
   },
 
   // the card of a failed annotation: the reason, and on the view's last run while the paper does not annotate, Retry,
@@ -308,7 +361,7 @@ Object.assign(ScholiumRunner, {
     // every redraw of the line starts the sweep at the same phase
     span.style.animationDelay = -(Date.now() % 2000) + "ms";
     const run = this.runOfView(view);
-    span.textContent = this.text(key, this.durationWords(this.elapsed(run)), run && run.shown);
+    span.textContent = this.text(key, this.durationWords(this.elapsed(run)), run && run.shown, run && run.agent);
     view.liveTime = { node: span, key };
     return span;
   },
@@ -317,7 +370,7 @@ Object.assign(ScholiumRunner, {
   // the annotations shown so far (showParts)
   liveKey(run, view) {
     const going = this.runOfView(view);
-    return going && going.preRun ? "preRun" : this.compactingNow(run) ? "compactingFor" : going && going.shown ? "workingShown" : "workingFor";
+    return going && going.updating ? "updatingAgent" : going && going.preRun ? "preRun" : this.compactingNow(run) ? "compactingFor" : going && going.shown ? "workingShown" : "workingFor";
   },
 
   // whether the agent compacts its context now, in a run under way: its last compaction line is the start of one
@@ -392,7 +445,8 @@ Object.assign(ScholiumRunner, {
   // a view's whole transcript; the last run is live while the paper's run goes on
   renderTranscript(view, entries, live) {
     const runs = this.runsOf(entries);
-    const up = view.shownPath && view.drawn === view.shownPath && !this.atEnd(view.list) ? view.list.scrollTop : undefined;
+    const stays = !!view.shownPath && view.drawn === view.shownPath;
+    const up = stays && !this.atEnd(view.list) ? view.list.scrollTop : undefined;
     view.drawn = view.shownPath;
     view.entries = entries;
     view.runCount = runs.length;   // before the runs are drawn: the last one carries the retry
@@ -404,8 +458,9 @@ Object.assign(ScholiumRunner, {
     // the list goes to its end, unless a box being edited kept its place in it, or the reader is further up: drawn again it
     // stays there, and a conversation left there comes back there (places). The user's own message goes to the end
     if (!(view.editing && view.editing.drawn)) {
-      if (view.toEnd) this.places.delete(view.shownPath);
+      if (view.toEnd) this.places.delete(this.placeKey(view));
       if (up !== undefined && !view.toEnd) view.list.scrollTop = up;
+      else if (stays && view.list.clientHeight > 0) this.toListEnd(view);   // read at its end
       else this.toPlace(view);
     }
     view.toEnd = false;
@@ -416,21 +471,84 @@ Object.assign(ScholiumRunner, {
     try { return !(list.clientHeight > 0) || list.scrollHeight - list.scrollTop - list.clientHeight < 40; } catch (e) { return true; }
   },
 
+  // the places of a conversation in the library's section and in a reader's are two; which one a section is, is known while
+  // it is in the window (sideOf), not once Zotero took it out
+  placeKey(view) { return (this.sideOf(view) || "library") + ":" + view.shownPath; },
+
+  sideOf(view) {
+    try {
+      if (view.list.isConnected) view.side = view.list.closest("#zotero-context-pane") ? "reader" : "library";
+    } catch (e) {}
+    return view.side;
+  },
+
+  // where a list is read: the run at its top and how far into it, which holds when the runs get another height (a wider
+  // section, steps closed again); null at its end. undefined for a hidden list, which has no place
+  placeOf(list) {
+    if (!(list.clientHeight > 0)) return undefined;
+    if (this.atEnd(list)) return null;
+    const place = { top: list.scrollTop };
+    try {
+      const edge = list.getBoundingClientRect().top;
+      const run = [...list.children].findIndex(c => c.getBoundingClientRect().bottom > edge + 1), r = run < 0 ? null : list.children[run].getBoundingClientRect();
+      if (r && r.height > 0) Object.assign(place, { run, into: (edge - r.top) / r.height });
+    } catch (e) {}
+    return place;
+  },
+
+  // a list at its end, which it is to stay at while its size changes (followPlace)
+  toListEnd(view) {
+    view.list.scrollTop = view.list.scrollHeight;
+    view.place = { path: view.shownPath, place: null };
+  },
+
+  // a list's place as the user scrolls: a section Zotero takes out of the window has none to ask for any more (dropPane). A
+  // list at its end stays there when it gets another size: Zotero 7 draws a reader's first section before it has its height
+  followPlace(view) {
+    const win = view.doc && view.doc.defaultView;
+    if (win && win.ResizeObserver) {
+      try {
+        const o = new win.ResizeObserver(() => {
+          const at = view.place;
+          if (at && at.path === view.shownPath && at.place === null && view.list.clientHeight > 0 && !this.atEnd(view.list)) view.list.scrollTop = view.list.scrollHeight;
+        });
+        o.observe(view.list);
+        view.unfollow = () => o.disconnect();
+      } catch (e) { this.log("list not followed: " + e); }
+    }
+    view.list.addEventListener("scroll", () => {
+      const place = this.placeOf(view.list);
+      if (place === undefined) return;
+      this.sideOf(view);
+      view.place = { path: view.shownPath, place };
+    }, { passive: true });
+  },
+
   // where a view's conversation is read, kept as the view goes on to another one or out of sight; none at its end
   keepPlace(view) {
-    if (!view || !view.shownPath || !(view.list.clientHeight > 0)) return;
-    this.places.delete(view.shownPath);
-    if (!this.atEnd(view.list)) this.places.set(view.shownPath, view.list.scrollTop);
+    if (!view || !view.shownPath) return;
+    let place = this.placeOf(view.list);
+    if (place === undefined) place = view.place && view.place.path === view.shownPath && !view.scrollPending ? view.place.place : undefined;
+    if (place === undefined) return;
+    const key = this.placeKey(view);
+    this.places.delete(key);
+    if (place) this.places.set(key, place);
     if (this.places.size > 50) this.places.delete(this.places.keys().next().value);   // the oldest
   },
 
   // the list at the place kept, once, else at its end; when it is hidden, as it is shown again (setTab)
   toPlace(view) {
-    view.scrollPending = !view.list.clientHeight;
+    const list = view.list;
+    view.scrollPending = !list.clientHeight;
     if (view.scrollPending) return;
-    const top = this.places.get(view.shownPath);
-    this.places.delete(view.shownPath);
-    view.list.scrollTop = top === undefined ? view.list.scrollHeight : top;
+    const key = this.placeKey(view), place = this.places.get(key);
+    this.places.delete(key);
+    if (!place) { this.toListEnd(view); return; }
+    list.scrollTop = place.top;
+    const run = Number.isInteger(place.run) ? list.children[place.run] : null;
+    if (!run) return;
+    const r = run.getBoundingClientRect();
+    if (r.height > 0) list.scrollTop += r.top - list.getBoundingClientRect().top + place.into * r.height;
   },
 
   // what tells the first run drawn: the last line of the transcript's first run while another run follows it (until
@@ -478,7 +596,8 @@ Object.assign(ScholiumRunner, {
       if (!this.showingRun(view, run)) continue;
       try {
         const list = view.list;
-        const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+        const atBottom = view.toEnd || list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+        view.toEnd = false;
         const runs = this.runsOf(run.entries), live = this.alive(run);
         if (runs.length !== view.runCount || this.headOf(runs) !== view.head) this.renderTranscript(view, run.entries, live);
         else {
@@ -551,9 +670,12 @@ Object.assign(ScholiumRunner, {
   startPanes(run) {
     const shows = pane => (pane.shownKey ? pane.shownKey === run.key && (pane.shownConv || null) === (run.conv || null) : this.chosenNow(run.key, run));
     for (const pane of this.panes.values()) if (pane.keys.includes(run.key) && (run.kind === "annotate" || shows(pane))) {
-      this.viewOf(pane, run.kind).toEnd = !(run.source && run.source.qid);   // one that waited in the queue does not take the reader away
+      // the section its words were sent from goes to the end; a run that waited or starts by itself takes no reader away
+      const view = this.viewOf(pane, run.kind);
+      view.toEnd = !!run.source && run.source.from === view;
       this.showLive(pane, run);
     }
+    if (run.source) run.source.from = null;
   },
 
   // whether a chat's run is of the conversation the paper's messages go to, as the index says that was read; without one,
@@ -633,7 +755,7 @@ Object.assign(ScholiumRunner, {
         lines.push(this.text(pending.restore ? "undoNotRestored" : "logNotSaved"));
         kind = "error";
       } else if (queuedAt >= 0 && this.queue[queuedAt].retryAt > Date.now()) {
-        lines.push(this.text("retryWait"));
+        lines.push(this.text("retryWait", Math.max(1, Math.ceil((this.queue[queuedAt].retryAt - Date.now()) / 1000))));
         kind = "paused";
       } else if (queuedAt >= 0) {
         // ahead of it, what runs first: not a held message, nor a run that waits for another limit
@@ -672,7 +794,9 @@ Object.assign(ScholiumRunner, {
       this.show(pane.historyButton, tab === "chat");
       // an annotation waits behind the paper's chat; not behind another annotation
       pane.annotGo.disabled = this.busyKind(pane, "annotate") || readOnly;
-      this.show(pane.resume, !!hold);
+      const retrying = queuedAt >= 0 && this.queue[queuedAt].retryAt > Date.now();
+      this.show(pane.resume, !!hold || retrying);
+      pane.resume.textContent = this.text(hold ? "resumeNow" : "retryNow");
       const to = hold ? this.handOverTo(this.queue[queuedAt]) : null;
       this.show(pane.handOver, !!to);
       if (to) {
@@ -805,7 +929,7 @@ Object.assign(ScholiumRunner, {
         if (!pane.seen || !pane.keys.includes(key) || body.isConnected === false || !win || !win.document.hasFocus()) continue;
         if (pane.tab !== kind) continue;   // the other tab shows nothing of it
         if (kind === "chat" && conv !== undefined && (pane.shownConv || null) !== (conv || null)) continue;
-        if (typeof body.checkVisibility === "function" && !body.checkVisibility({ visibilityProperty: true })) continue;
+        if (typeof body.checkVisibility === "function" && !body.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })) continue;
         return true;
       } catch (e) {}
     }

@@ -7,16 +7,34 @@ Object.assign(ScholiumRunner, {
   // Fig. 3, Figure 3a, Figs. 3, FIG. 3, Table 2, Tab. 2, TABLE II, 图 3, 表 2 in an answer: the word (17, or 18 for 图 and
   // 表, which count after 如, 见 and the like or after no Chinese character, so that 示意图 1 and 代表 2 stay text), the
   // number (19) and a panel's letter (20). Groups of inlineMarkdown's pattern
-  FIGURE_REF: "(?:(?<![A-Za-z])(Figures?|Figs?\\.?|FIGURES?|FIGS?\\.?|Tables?|Tabs?\\.|TABLES?)"
-              + "|(?:(?<![\\u4e00-\\u9fff])|(?<=[如见在从由与和及的中据照比较即参看]))(图|表))"
-              + "\\s*([A-Z]?\\d+(?:\\.\\d+)?|[A-Z]\\.\\d+|[IVX]{1,6}(?![A-Za-z]))(?!\\.?\\d)([a-z](?![A-Za-z]))?",
+  // and 図 3, 圖 3, 그림 3, Abb. 3, Tabelle 2, Figura 3, Tableau 2, Рис. 3 in answers in other languages
+  FIGURE_REF: "(?:(?<![A-Za-zА-Яа-я])([Ff]ig(?:ure|ura)?s?\\.?|FIG(?:URE)?S?\\.?|[Tt]ab(?:le|elle|ellen|leau|leaux|la|ela)s?|[Tt]abs?\\.|TABLES?|Abb(?:ildung(?:en)?|\\.)|[Рр]ис(?:ун[а-я]+|\\.)|[Тт]абл(?:иц[а-я]*|\\.))"
+              + "|(?:(?<![\\u4e00-\\u9fff])|(?<=[如见在从由与和及的中据照比较即参看見從與據參过過对對到于於以]))(图|圖|図|表|(?<![가-힣])(?:표|그림)))"
+              + "\\s*([A-Z]?\\d+(?:[.\\-–]\\d+)?|[A-Z]\\.\\d+|[IVX]{1,6}(?![A-Za-z]))(?!\\.?\\d)([a-z](?![A-Za-z]))?",
 
   // a caption's label at the start of a sentence: "Figure 3: …", "FIG. 3. …", "Table II. …", "图 3 …"; "Figure 3 shows …"
-  // is none
-  CAPTION: /^\s*(?:([Ff][Ii][Gg](?:[Uu][Rr][Ee])?[Ss]?\.?|[Tt][Aa][Bb](?:[Ll][Ee])?\.?)|(图|表))\s*([A-Z]?\d+(?:\.\d+)?|[A-Z]\.\d+|[IVX]{1,6}(?![A-Za-z]))(?!\.?\d)\s*(?:[:.|：．]|\s+[A-Z一-鿿]|$)/,
+  // is none, nor is "图 3 所示 …" (CAPTION_RE of the script)
+  CAPTION: new RegExp("^\\s*((?:[Ee]xtended\\s+[Dd]ata|EXTENDED\\s+DATA|[Ss]uppl(?:ementary|emental|\\.)?|SUPPL(?:EMENTARY|EMENTAL|\\.)?)\\s+)?"
+                      + "(TABLEAU|TABELLE|TABELA|TABLA|ABB(?:ILDUNG)?\\.?|РИС(?:УНОК)?\\.?|ТАБЛ(?:ИЦА)?\\.?|[Ff][Ii][Gg](?:[Uu][Rr][EeAa])?[Ss]?\\.?|[Aa]bb(?:ildung)?\\.?|[Tt][Aa][Bb](?:[Ll][Ee]|elle|leau|la|ela)?\\.?|[Рр]ис(?:унок)?\\.?|[Тт]абл(?:ица)?\\.?|[图圖図表표]|그림)"
+                      + "\\s*([A-Z]?\\d+(?:[.\\-–]\\d+)?|[A-Z]\\.\\d+|[IVX]{1,6}(?![A-Za-z]))(?![.\\-–]?\\d)"
+                      + "(?!\\s*(?:所[示展]|给出|給出|列出|展示|显示|顯示|表明|说明了|說明了|描述了|比较了|比較了|对比了|對比了|汇总了|匯總了|总结了|總結了|反映[了出]|描绘了|描繪了|绘制了|繪製了|可以|可知|则|則|(?:分别|分別|进一步|進一步)(?:为|為|是|给出|給出|显示|顯示|展示|表示|对应|對應|列出|描述|说明|說明|比较|比較|表明)|(?:[左右上下][侧側图圖半边邊方]|中间|中間)(?:部分)?(?:为|為|是|给出|給出|显示|顯示|展示|表示|所示)|可见|可見|中(?![国國文心间間])|是|为|為|的|[和与與及]\\s*(?:[图圖表]|\\d)|は|に|の|を|が|と|から|에|은|는|을|의|과|와))"
+                      + "\\s*(?:[:.|：．]|[–—]\\s|\\((?:[Cc][Oo][Ll][Oo][Uu]?[Rr] [Oo][Nn][Ll][Ii][Nn][Ee]|[Oo][Nn][Ll][Ii][Nn][Ee] [Cc][Oo][Ll][Oo][Uu]?[Rr])|\\s+[A-ZÀ-ÞА-Я一-鿿぀-ヿ가-힣]|(?:(?<=[.\\-–]\\d)|(?<=[.\\-–]\\d\\d))(?=[一-鿿])|$)"),
+
+  // the key of the figure or table a caption names, or null
+  captionKey(text) {
+    const m = this.CAPTION.exec(text);
+    return m && this.figureKey(m[2], this.moreFigures(m[1] || "", m[3]));
+  },
 
   figureKey(word, number) {
-    return (/^(?:t|表)/i.test(String(word)) ? "table " : "figure ") + String(number).toUpperCase();
+    return (/^(?:t|табл|表|표)/i.test(String(word)) ? "table " : "figure ") + String(number).replace(/–/g, "-").toUpperCase();
+  },
+
+  // the number of a figure behind the words that make it another one than the paper's own of that number: S4 of Supplementary
+  // Fig. 4, E2 of Extended Data Fig. 2. before: the text up to its name
+  moreFigures(before, number) {
+    const m = /^\d/.test(number) && /(extended\s+data|扩展数据|擴展數據)?(\bsuppl(?:ementary|emental|\.)?|补充(?:材料)?|補充(?:材料)?)?\s*$/i.exec(before);
+    return m && (m[1] || m[2]) ? (m[1] ? "E" : "S") + number : number;
   },
 
   // the paper's figures and tables by label ("figure 3", "table II"): { page, rects, text (its caption) }. Where extract
@@ -29,9 +47,8 @@ Object.assign(ScholiumRunner, {
       if (!out.has(key)) out.set(key, { page: f.page, rects: this.positionRects(f.rect ? [f.rect] : null), text: "" });
     }
     for (const s of sentences.values()) {
-      const m = this.CAPTION.exec(s.text);
-      if (!m) continue;
-      const key = this.figureKey(m[1] || m[2], m[3]);
+      const key = this.captionKey(s.text);
+      if (!key) continue;
       const had = out.get(key);
       if (!had) out.set(key, { page: s.page, rects: s.rects, text: s.text });
       else if (!had.text && had.page === s.page) had.text = s.text;

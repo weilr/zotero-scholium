@@ -102,6 +102,7 @@
   align-items: center; }
 .scholium-card.failed > :not(.scholium-button) { flex-basis: 100%; }
 .scholium-card-title { font-weight: 600; }
+.scholium-card-left { color: var(--fill-secondary); }
 .scholium-card.none .scholium-card-title { color: var(--scholium-orange-text); }
 .scholium-card-nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; text-align: center; }
 .scholium-card-nums b { display: block; font-size: calc(16px * var(--scholium-scale, 1)); }
@@ -733,8 +734,12 @@
   line-height: 1.5;
 }
 
-.scholium-input::placeholder {
+/* the grey words of an empty box; Zotero 7 would make them half as strong again */
+.scholium-input::placeholder,
+.scholium-history-search::placeholder,
+.scholium-saved-editor ::placeholder {
   color: var(--fill-secondary);
+  opacity: 1;
 }
 
 /* the queued messages above the text: a line while the queue is held, a row per message */

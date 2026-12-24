@@ -243,11 +243,17 @@ history and the annotation sessions are those of that PDF.
   **Agent** is off while the conversation shown or the paper's annotation runs. ✎, 🗑, the quote strip's ✕ and **＋** are
   icon buttons.
 - The search box at the top of that list finds the conversations of all papers that have the words typed in their title,
-  the questions or the answers (not the agent's steps): those of this paper first, then those of other papers with the
-  paper's title and the words around the hit. A click opens the conversation, in its paper. Esc empties the box. Without
-  words, what runs or waits for other papers is listed first; a click goes to that paper.
-- A conversation left while it was scrolled up is shown there again, and a message that starts from the queue does not
-  move the list; your own message goes to the end.
+  the questions with their quoted passages or the answers (not the agent's steps), as they are written or as they are
+  shown, without the formatting and citations within a phrase: those of this paper first, then those of other papers,
+  group libraries too, with the paper's title and the words around the hit (the newest 40). A click opens the
+  conversation, in its paper; of an item with several PDFs the PDF is selected. Esc empties the box. Without words, what
+  runs or waits for other papers is listed first, up to five; a click goes to that paper.
+- A conversation left while it was scrolled up is shown there again, at the same question also when the section got
+  another width; the library's section and a reader's each keep their own place. A run that starts by itself or from the
+  queue does not move the list; your own message goes to the end in the section it was sent from.
+- With the focus in the Chat tab's box, or the pointer resting on the saved prompts, the plugin runs the skill's `extract`
+  for a paper whose text is not there yet, one paper at a time and each once a session; a question sent meanwhile waits
+  for it. No agent is started, and the pointer alone starts nothing before the script worked once on this computer.
 - Saved prompts sit above the Chat tab's box. A click sends one: queued or steered while the agent answers, with the
   quoted passage.
 - On hover, ✎ and 🗑 show beside each. ✎ and ＋ edit a label and a prompt in the row.
@@ -343,7 +349,8 @@ history and the annotation sessions are those of that PDF.
   conversation does not have yet go back to the box (a queued message to its queue). Esc while a run goes on asks
   once ("Press Esc again to stop") and stops on a second press within three seconds on the same run; with a layer
   open, Esc closes the layer first. The line under the box names the send shortcut. Words typed and not sent are
-  kept for each tab and conversation; the words of a message whose agent is not found go back to the box.
+  kept for each tab and conversation, for 60 days also when Zotero is closed (`scholium/drafts.json` in the data
+  directory); the words of a message whose agent is not found go back to the box.
 - A message sent while the agent answers is queued or steers the answer under way, as the follow-up behavior on
   the settings page says; the opposite shortcut does the other for one message: Ctrl+Enter when Enter sends,
   else Ctrl+Shift+Enter. A steered message joins the answer under way without stopping it (Codex's
@@ -358,7 +365,7 @@ history and the annotation sessions are those of that PDF.
   retried after a newer message went first, it is asked again as a new question at the end. During a compaction, and
   while a stopped answer ends, follow-ups queue. A follow-up joins the queue after the messages and runs waiting for
   its own conversation. The queue is kept in memory for each conversation and is handed over with the running paper
-  when the plugin is updated.
+  when the plugin is updated; when Zotero is closed, its messages go back to the box of their conversation.
 - Asking about a passage: in the reader, a right click on selected text offers **Ask Scholium** at the end of the
   context menu. It shows the Chat tab of the reader's section, opening the side pane and the section when they are
   closed, with the passage and its page quoted above the box, and clears the selection, with the cursor in the box; the
@@ -456,8 +463,9 @@ title, or the error. Neither appears while the paper's Scholium section is on sc
 Zotero window, whose state line says the same.
 
 When a run fails on the connection to the agent's service (a timeout, a lost connection, an
-overloaded or failing server) before the agent has used any tool, the paper is tried once more after
-30 seconds; it waits at the head of the queue meanwhile (its conversation's later messages behind it), and ■ ends the
+overloaded or failing server) before the agent has used any tool, the paper is tried again after 10, 30 and 60
+seconds, which the state line counts down (**Try now** ends the wait), and the failed try's line goes once the next one
+begins; it waits at the head of the queue meanwhile (its conversation's later messages behind it), and ■ ends the
 wait. The transcript
 and the log keep the failed try.
 
@@ -596,6 +604,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `compose.js` | the message box and the queued messages |
 | `conversations.js` | conversations, their files and logs, the history as text, showing a conversation, switching the agent, a new chat |
 | `saved.js` | saved prompts |
+| `drafts.js` | words typed and not sent, kept over the end of Zotero |
 | `history.js` | the history list |
 | `finder.js` | the search over all conversations, the runs of other papers, the way to a paper |
 | `entries.js` | log events as display entries, and their nodes |
@@ -608,6 +617,7 @@ this order, and those after `runner.js` add their methods to `ScholiumRunner`:
 | `figures.js` | the paper's figures and tables as images for a question |
 | `parts.js` | an annotation shown while it is written, part by part; one that ended early goes on |
 | `skill.js` | the skill a run uses: the plugin's own copy, or an installed one's words with the later script |
+| `prepare.js` | a paper's text got ready while the user writes |
 | `prerun.js` | the plugin's own first steps of a run (the paper's record, the skill's extract and samples) and what an annotation's prompt holds, what the skill's script held back and the user confirmed |
 | `report.js` | Report a problem: the last failures, a text without the user's folders, the bug report's form |
 | `codex.js` | Codex: its app-server, threads and their archiving, the skill, MCP servers, usage limits and a run |

@@ -991,7 +991,7 @@ SCENARIOS = r"""
     facts.queueAgain = {};
     for (const [name, second] of Object.entries({ retry: conn, limit: LIMIT_HIT, gone: CLAUDE_GONE, answered: boom })) {
       const h = harness({ scripts: [qHeld(1), second, qReply(3)] });
-      if (name === 'retry') h.runner.NET_RETRY_MS = 60000;
+      if (name === 'retry') h.runner.NET_WAITS_MS = [60000];
       const starts = [], run = h.runner.run;
       h.runner.run = async function (job) { starts.push(job.qid || null); return run.call(this, job); };
       h.runner.start('x');
@@ -1114,7 +1114,7 @@ SCENARIOS = r"""
   {
     const conn = [qInit, 'HOLD', ev({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: Connection error.', session_id: 'S1' })];
     const h = harness({ scripts: [conn, qReply(2)] });
-    h.runner.NET_RETRY_MS = 60000;
+    h.runner.NET_WAITS_MS = [60000];
     h.runner.start('x');
     const p = await h.pane(h.item1); await settle(40);
     const pane = p.pane();

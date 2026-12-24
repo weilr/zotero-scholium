@@ -720,7 +720,7 @@ SCENARIOS = r"""
       const ROUTING = [note('turn/started', { threadId: 'T1', turn: { id: 'TURN' } }),
                        turnDone({ status: 'failed', error: { message: 'workspace routing discovery timed out', codexErrorInfo: 'other' } })];
       const h = harness({ prefs: { 'extensions.scholium.agent': 'codex' }, codex: { scripts: [ROUTING] } });
-      h.runner.NET_RETRY_MS = 60000;
+      h.runner.NET_WAITS_MS = [60000];
       h.runner.start('x');
       const p = await h.pane(h.item1);
       await h.runner.annotate([h.item1]); await settle(400);
@@ -894,7 +894,7 @@ SCENARIOS = r"""
     const failed = [ev({ type: 'system', subtype: 'init', apiKeySource: 'none', model: 'claude-opus-5-5', session_id: 'F1' }),
                     ev({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'API Error: 500 internal', session_id: 'F1' }), 'EXIT:1'];
     const h = harness({ scripts: [failed, failed] });
-    h.runner.NET_RETRY_MS = 400;
+    h.runner.NET_WAITS_MS = [400];
     h.runner.start('x');
     const p = await h.pane(h.item1);
     await settle(40);
@@ -907,7 +907,7 @@ SCENARIOS = r"""
     facts.retryBusy = { pending, after: [!!h.runner.queue.length, !!h.runner.job, count()] };
     // busy: retryFromView leaves the conversation alone
     const g = harness({ scripts: [failed, failed] });
-    g.runner.NET_RETRY_MS = 60000;
+    g.runner.NET_WAITS_MS = [60000];
     g.runner.start('x');
     const q = await g.pane(g.item1);
     await settle(40);
@@ -922,7 +922,7 @@ SCENARIOS = r"""
     const untouched = (await g.runner.currentConv('ATT1')) === null && g.log.stdin.length;
     g.runner.dequeue(['ATT1']);
     const d = harness({ scripts: [failed, failed] });
-    d.runner.NET_RETRY_MS = 60000;
+    d.runner.NET_WAITS_MS = [60000];
     d.runner.start('x');
     const dq = await d.pane(d.item1);
     await settle(40);
@@ -1516,7 +1516,7 @@ def test_a_runs_lines_before_its_steps_come_above_them(facts):
     assert facts["leadLines"] == [
         ["scholium-entry prompt editable", "scholium-fold", "scholium-entry final error: 中途失败"],
         ["scholium-entry info: 额度已恢复，接着中断的地方继续", "scholium-fold", "scholium-entry text", "scholium-meta"],
-        ["scholium-entry prompt editable", "scholium-entry final error: 出错了", "scholium-entry info: 连接失败，30 秒后自动重试一次"],
+        ["scholium-entry prompt editable", "scholium-entry final error: 出错了"],   # its further try is not waited for any more
         ["scholium-entry prompt editable", "scholium-entry text", "scholium-entry final error: 后来失败", "scholium-meta"],
     ]
 
@@ -1525,7 +1525,7 @@ def test_a_run_that_ends_without_its_conversation_shown_again_is_drawn_finished(
     e = facts["ended"]
     assert e["paused"] == [None, True, ["scholium-fold-head", "已处理 ›"], True], "paused: finished, another paper's section left alone"
     assert e["lineWhilePaused"] == ["scholium-fold-head", "已处理 ›"], "a line while nothing runs"
-    assert e["retry"] == [None, "等待第二次尝试", ["scholium-entry prompt", "scholium-entry final error", "scholium-entry info"]]
+    assert e["retry"] == [None, "60 秒后重试", ["scholium-entry prompt", "scholium-entry final error", "scholium-entry info"]]
     assert e["noProgram"] == [["scholium-fold", "scholium-entry text", "scholium-meta"], ["scholium-entry final error"]], \
         "the run before keeps its line; the failure is a run of its own"
     assert e["starting"][0] == [["scholium-fold", "scholium-entry text", "scholium-meta"], ["scholium-fold"]] \

@@ -160,20 +160,53 @@ Object.assign(ScholiumRunner, {
                                                         items: this.configs(a) }]));
   },
 
+  // a folder as it was typed or pasted: without quotes, a separator at its end and . or .. in it, ~ for the home folder, and
+  // on Windows with its own separators
+  folderTyped(dir) {
+    dir = this.pathTyped(dir);
+    if (!dir) return "";
+    if (/^~(?=[\\/]|$)/.test(dir) && this.home()) dir = this.home() + dir.slice(1);
+    const win = Services.appinfo.OS === "WINNT", drive = win ? (/^[A-Za-z]:/.exec(dir) || [""])[0] : "";
+    if (win ? !drive || !/^[\\/]/.test(dir.slice(2)) : !dir.startsWith("/")) return dir.replace(/(.)[\\/]+$/, "$1");   // a share, or no whole path
+    const parts = [];
+    for (const part of dir.slice(drive.length).split(win ? /[\\/]+/ : /\/+/)) {
+      if (part === "..") parts.pop();
+      else if (part && part !== ".") parts.push(part);
+    }
+    const sep = win ? "\\" : "/";
+    return drive + sep + parts.join(sep);
+  },
+
+  // a path as it was typed or pasted, without the quotes of Windows' Copy as path
+  pathTyped(path) { return String(path || "").trim().replace(/^"(.*)"$/, "$1").trim(); },
+
   // a configuration added (no id) or changed; what is wrong with it, or "" once it is saved. Without a name it gets its
-  // folder's
-  async saveConfig(agent, { id, name, dir }) {
-    dir = String(dir || "").trim().replace(/^"(.*)"$/, "$1").replace(/(.)[\\/]+$/, "$1");
-    if (!dir || !(await this.isFolder(dir))) return this.text("configNoFolder");
+  // folder's. wanted: whether it is still to be saved once the folder was looked at
+  async saveConfig(agent, { id, name, dir, wanted = () => true }) {
+    dir = this.folderTyped(dir);
+    const there = !!dir && (await this.isFolder(dir));
+    if (!wanted()) return "";
+    if (!there) return this.text("configNoFolder");
     if (this.sameDir(dir, this.ownConfigDir(agent))) return this.text("configTaken", this.text("configOwn"));
-    const list = this.configs(agent), twin = list.find(c => c.id !== id && this.sameDir(c.dir, dir));
+    const list = this.configs(agent), twin = list.find(c => c.id !== id && this.sameDir(this.folderTyped(c.dir), dir));
     if (twin) return this.text("configTaken", twin.name);
     const entry = { id: id || String(Math.max(0, ...list.map(c => Number(c.id) || 0)) + 1), dir,
                     name: String(name || "").replace(/\s+/g, " ").trim().slice(0, 60) || dir.split(/[\\/]/).filter(Boolean).pop() || dir };
     const at = list.findIndex(c => c.id === id);
+    if (at >= 0 && this.sameDir(this.folderTyped(list[at].dir), dir)) entry.dir = dir = list[at].dir;   // as it was written: what is kept for it is found by that
+    // its folder renamed or moved: the model and the effort chosen for it go along
+    let moved = null;
+    if (at >= 0 && !this.sameDir(list[at].dir, dir)) {
+      const now = this.config(agent);
+      moved = Object.assign({}, this.configKept(agent, list[at].dir),
+                            now && now.id === id ? { model: this.modelPref(agent), effort: String(this.getPref(agent + "Effort") || "") } : {});
+    }
     if (at >= 0) list[at] = entry;
     else list.push(entry);
-    this.changeConfigs(agent, () => { this.setConfigs(agent, list); });
+    this.changeConfigs(agent, () => {
+      this.setConfigs(agent, list);
+      if (moved && !Object.keys(this.configKept(agent, dir)).length) this.keepConfig(agent, dir, moved);
+    });
     return "";
   },
 

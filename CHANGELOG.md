@@ -34,6 +34,8 @@
   report's form on GitHub.
 - Highlights without their translation are reported (`no_translation`) and hold back the write when most others have one or
   the notes are in another language than the paper; `comments: false` in the configuration says that none are wanted.
+- The settings page keeps what is typed in a configuration's form while another one is chosen or removed, and takes a folder or a
+  program as Windows copies it (in quotes); a configuration whose folder was renamed keeps its model.
 - A search box in the history finds words in the conversations of all papers and opens them; what runs or waits for other
   papers is listed there first. A click on the system's notification goes to its paper.
 
@@ -45,6 +47,12 @@
 - An annotation's prompt holds what the agent read first in several steps: the skill's description, the templates, the
   profile, the paper's record, earlier annotations' samples and the main text. It says whether the highlights need a
   translation.
+- The card of a finished annotation gives what is left on a line of its own, with the sentences as links to their page instead
+  of their internal numbers; reminders that the agent checked and found right are no longer given as warnings.
+- When the agent's service cannot be reached, a run that did nothing yet is tried again after 10, 30 and 60 seconds instead of
+  once after 30; the state line counts down, with **Try now**. A failure in the end says to check the network or the proxy.
+- The first question about a paper starts sooner: its text is read from the PDF in the background as soon as the message box
+  has the focus or the pointer rests on the saved prompts.
 - A message to Codex starts about 0.6 s sooner: the list of the Codex plugins to switch off is the last one, and is asked
   again meanwhile for the next message.
 - The paper's record in that prompt is read from Zotero directly instead of through the skill's `status`. A first step
@@ -63,6 +71,24 @@
 
 ### Fixed
 
+- After a write that Zotero refused half-way, a correction could be reported as done although the library still had the old
+  text. What a refused write had changed is now read from the library again.
+- In a group, Scholium annotations that another member wrote can be corrected: Zotero does not let them be changed, so they are
+  written anew. A group that was not opened since Zotero started is loaded when its paper is read.
+- What is typed and not sent, and the messages still queued, are in the box again after Zotero was closed or the plugin updated.
+  A question being edited keeps its new words when the section is drawn anew or another paper is looked at meanwhile.
+- After Zotero crashed or lost power during a run, the half answer or annotation was shown as finished. It says that it was
+  interrupted, with ↻ (**Retry**).
+- Editing a saved prompt while the list changed in another section overwrote a different prompt. Words typed in the profile
+  editor while it saves or reads the file stay, and count as unsaved; a prompt being written survives a redrawn section.
+- Ctrl/⌘+Z brings back a message that was deleted from the box as a whole. An edited question that could not be sent stays in
+  its box with the new words, and a line under the chat's box says when the conversation's record was the reason.
+- An answer that came whole is no failure when Claude Code ends with an error of its own after it (a hook that timed out).
+- **Ask Scholium (N papers)** counts a paper selected together with its PDF once. Two quick clicks on the eye button end as the
+  last one says, and what another plugin changed in Zotero's reader stays in place.
+- On Zotero 7 the first section opened in a reader tab showed the top of the conversation instead of its latest answer, and a
+  message box several lines too high. The box now also follows the width of the item pane, and its grey words are as
+  readable as on later versions.
 - No false translation warnings for seconds written out (136.9 seconds, 64K-second), a unit or percent sign that several
   numbers share (5.6 to 64 s; 82.7, 82.9 and 80.3 percent), a range with a minus sign (1 −8), the citations after a number
   at a sentence's end (30.15,16), a ± that the PDF's text has as a 6, and mixed subscripts and superscripts.

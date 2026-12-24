@@ -86,10 +86,11 @@ Object.assign(ScholiumRunner, {
   // `extract` of a paper (its key of keyOf) into its output folder by a preRunner: { lines (of sentences.txt), foreign
   // (foreignText, when the letters tell), main (its
   // index's main text lines [first, last], when the index gives them), parts (readParts of lines 1 to the main text's
-  // last, when one read does not take them) }; { scanned } for a PDF without a text layer (exit code 3); { cancelled }
+  // last, when one read does not take them) }; { scanned } for a PDF without a text layer (exit code 3) or one that cannot be opened (4; why: its text); { cancelled }
   // after ■; null when it failed or did not end in time
   // Another run of the paper that extracts it now: this one waits for that extract and takes what it wrote.
   async preExtract(run, ctx, k, ms) {
+    const began = Date.now();
     const out = this.outDir(k), txt = PathUtils.join(out, "sentences.txt");
     const lines = async () => {
       const text = await IOUtils.readUTF8(txt);
@@ -102,6 +103,7 @@ Object.assign(ScholiumRunner, {
     };
     const other = this.extracting.get(k);
     if (other) {
+      other.waited = true;
       // ■, which finds no process of this run to kill, or the time this run has ends the wait
       const running = ctx.running || {};
       let timer = null;
@@ -113,7 +115,15 @@ Object.assign(ScholiumRunner, {
       running.onStopAsked = null;
       if (waited === "stopped") return { cancelled: true };
       // An earlier text can survive a failed extract. Share the result, not whatever file was left behind.
-      if (waited && waited !== "late" && !waited.cancelled) return waited;
+      const pdf = ctx.job && this.keyOf(ctx.job.att) === k ? ctx.job.path : null;
+      if (waited && waited !== "late" && !waited.cancelled && !(other.ahead && pdf && other.ahead.pdf !== pdf)) return waited;
+      // one got ready ahead that gave nothing or was of another file (prepareText): the run extracts it itself in the time
+      // left, and says why when that fails too; not after one that ran out of time
+      const left = ms - (Date.now() - began);
+      if (other.ahead && !ctx.ahead && waited !== "late" && !other.late && left > 1000) {
+        if (this.extracting.get(k) === other) this.extracting.delete(k);
+        return this.preExtract(run, ctx, k, left);
+      }
       await this.preFailed(ctx, "extract", { late: waited === "late", out: "another run's extract of the paper gave nothing" });
       return null;
     }
@@ -122,13 +132,18 @@ Object.assign(ScholiumRunner, {
                                 ms, out, { stderr: "stdout" });   // what it says when it fails (preFailed)
       if (ctx.current && ctx.current.cancelled) return { cancelled: true };
       if (!extract) return null;   // ■ or a stop before the process was there
+      this.extractedNow.add(k);
       if (!extract.late && extract.exitCode === 3) return { scanned: true };
+      if (!extract.late && extract.exitCode === 4) return { scanned: true, why: /"unreadable":\s*"password"/.test(extract.out) ? "pdfPassword" : "pdfDamaged" };
       if (extract.late || extract.exitCode !== 0) {
+        mine.late = !!extract.late;
         await this.preFailed(ctx, "extract", extract);
         return null;
       }
+      if (!this.getPref("extracted")) this.setPref("extracted", true);   // the script works here (prepareText)
       return lines();
     })();
+    mine.ahead = ctx.ahead || null;
     this.extracting.set(k, mine);
     try { return await mine; }
     finally { if (this.extracting.get(k) === mine) this.extracting.delete(k); }
@@ -139,7 +154,8 @@ Object.assign(ScholiumRunner, {
   async preFailed(ctx, step, result) {
     const r = result || {};
     const mark = { type: "scholium", subtype: "prefailed", step, exit: typeof r.exitCode === "number" ? r.exitCode : null, late: !!r.late,
-                   said: this.redacted(r.out).trim().slice(-300) };
+                   said: step === "samples" && r.exitCode === 0 ? ""
+                     : this.redacted(String(r.out || "").slice(-4000), this.paperNames(ctx.job && ctx.job.att)).trim().slice(-300) };   // samples are the user's annotations
     this.log("pre-run failed: " + JSON.stringify(mark));
     try { if (ctx.logPath) await this.appendLog(ctx, [JSON.stringify(mark)]); } catch (e) { this.log("pre-run's failure not logged: " + e); }
   },
@@ -247,6 +263,16 @@ Object.assign(ScholiumRunner, {
     }
   },
 
+  TEXT_RULES: 1,               // of the script (its TEXT_RULES)
+  extractedNow: new Set(),     // the papers whose text was made this session, by whichever script there is, or could not be
+
+  // whether a paper's sentences.txt is of its PDF as it is now (index: loadCitations with the PDF): "current", "older" when an
+  // earlier version made it, whose sentences are told less well, or null
+  async textThere(key, index, txt) {
+    if (!index || !index.textHash || index.textHash !== await this.fileHash(txt).catch(() => null)) return null;
+    return index.rules >= this.TEXT_RULES || this.extractedNow.has(key) ? "current" : "older";
+  },
+
   // a question's first step, run by the plugin before the agent starts as preRun runs it, also with another agent's copy of
   // the skill's script (questionScript): `extract` of each of its papers
   // without a matching text and index, the paper shown first, one after the other, all within PRE_EXTRACT_MS.
@@ -258,20 +284,27 @@ Object.assign(ScholiumRunner, {
   async preRunQuestion(job, ctx) {
     const key = this.keyOf(job.att), running = ctx.running;
     const papers = [];
-    job.staleText = job.textReady = false;
+    job.staleText = job.textReady = job.sameText = false;
     for (const f of [null, ...(job.paperFiles || [])]) {
       const k = f ? f.key : key, txt = PathUtils.join(this.outDir(k), "sentences.txt");
       const exists = await this.exists(txt);
-      if (job.resume && !exists && !this.extracting.has(k)) continue;
-      if (exists && !this.extracting.has(k)) {
+      const under = this.extracting.get(k);
+      // a session that goes on without a text extracts none, unless the PDF that could not be read is another file now
+      const changed = !f && !!job.unread && job.unread !== (await this.pdfStamp(job.path));
+      if (job.resume && !exists && !changed && !(under && !under.ahead)) continue;
+      if (exists) {   // also while it is made anew: when that fails, the one that is there serves
         const index = await this.loadCitations(k, null, f ? f.pdf : job.path);
-        if (index && index.textHash && index.textHash === await this.fileHash(txt).catch(() => null)) {
+        const there = await this.textThere(k, index, txt);
+        if (there) {   // an older one serves when it cannot be made anew
           if (f) f.sentences = true;
           else job.textReady = true;
-          continue;
+          if (there === "current" && !this.extracting.has(k)) continue;
         }
+        // written by an earlier version, or for a part of the pages, from the same PDF: made anew, but a session that goes on
+        // has read it, and the numbers it knows stay good (keep_numbers)
+        if (!f && job.resume && index && index.pdfHash) job.sameText = true;
       }
-      (f || job).staleText = exists;
+      (f || job).staleText = exists && !(f ? f.sentences : job.textReady);
       papers.push(f);
     }
     const script = papers.length && job.scriptRun && job.scriptRun.command ? (job.skill ? job.skill.script : await this.questionScript(job)) : null;
@@ -288,8 +321,8 @@ Object.assign(ScholiumRunner, {
         if (left < 1000 || running.stopAsked || !this.alive(running)) break;   // the rest are the agent's
         const done = await this.preExtract(run, ctx, f ? f.key : key, left);
         if (done && done.cancelled) return done;
-        if (f) Object.assign(f, done && done.lines >= 0 ? { sentences: true } : done && done.scanned ? { scanned: true } : {});
-        else if (done && done.scanned) pre = { scanned: true };
+        if (f) Object.assign(f, done && done.lines >= 0 ? { sentences: true } : done && done.scanned ? { scanned: true, why: done.why } : {});
+        else if (done && done.scanned) pre = { scanned: true, why: done.why };
         else if (done) pre = { lines: done.lines, script };
       }
       return pre;
@@ -303,12 +336,17 @@ Object.assign(ScholiumRunner, {
     }
   },
 
+  // a PDF as it is now, to tell that the user replaced it
+  async pdfStamp(path) {
+    try { const s = await IOUtils.stat(path); return `${s.size}|${s.lastModified}`; } catch (e) { return ""; }
+  },
+
   // a scanned PDF found by the pre-run: the run ends as an agent's does that found it, with the card that says so
   scannedEnd(ctx) {
     ctx.current = { key: ctx.key, proc: null, cancelled: false };
     ctx.exitCode = 0;
-    ctx.missing = "noTextLayer";
-    ctx.result = { type: "result", subtype: "success", is_error: false, result: this.text("noTextLayer"), num_turns: 0 };
+    ctx.missing = (ctx.job.pre && ctx.job.pre.why) || "noTextLayer";
+    ctx.result = { type: "result", subtype: "success", is_error: false, result: this.text(ctx.missing), num_turns: 0 };
   },
 
   // the skill's script refuses --accept user_edit and cleanup_other unless the user clicked the current report's action
