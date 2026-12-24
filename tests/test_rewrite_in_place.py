@@ -90,6 +90,75 @@ def record(paper):
 FIRST = hl((S1, "该方法提升了每个基准上的结果。"), (S2, "另一句话。"))
 
 
+def test_a_configuration_beside_paper_json_need_not_name_the_paper(paper, monkeypatch, capsys):
+    tmp, pdf = paper
+    (tmp / "out").mkdir()
+    keys = {"pdf": pdf, "item_key": "ITEM", "attachment_key": "ATT", "out_dir": str(tmp / "out")}
+    (tmp / "out" / "paper.json").write_text(json.dumps(keys), encoding="utf8")
+    api = UpdatingApi()
+    monkeypatch.setattr(cli, "pick_backend", lambda *a: ("api", api, "test API"))
+    conf = tmp / "out" / "config-chat.json"
+
+    def write(data):
+        conf.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+        try:
+            cli.main(["--config", str(conf), "--apply"])
+        except SystemExit as e:
+            return e.code
+        return json.loads(capsys.readouterr().out)["applied"]
+    assert write({"highlights": FIRST}) is True and len(annotations(api)) == 2
+    assert write({"highlights": hl((S1, "改过的译文在这里。"), (S2, "另一句话。")), "cleanup": True, "pdf": None}) is True and len(annotations(api)) == 2
+    # another paper's keys are not mixed with this one's, and without a paper.json they are asked for
+    assert "missing required key: pdf" in write({"highlights": FIRST, "attachment_key": "OTHER"})
+    assert "missing required key: pdf" in write({"highlights": FIRST, "group_id": 5})
+    (tmp / "out" / "paper.json").unlink()
+    assert "missing required key: pdf" in write({"highlights": FIRST})
+
+
+def test_a_configuration_edited_and_run_again_changes_its_own_in_place(paper, monkeypatch, capsys):
+    """cleanup was not set: the entry changed is updated, the new one added, the one dropped stays until cleanup is set."""
+    api = UpdatingApi()
+    run(paper, monkeypatch, capsys, {"highlights": FIRST}, "--apply", api=api)
+    edited = {"highlights": hl((S1, "改过的译文在这里。"), (S3, "新加的一句译文。"))}
+    code, report = run(paper, monkeypatch, capsys, edited, "--apply", api=api)
+    assert code == 0 and report["rewrite"] == {"created": 1, "updated": 1, "kept": 0, "removed": 0} and "1 it no longer holds stays (NEW2): set cleanup: true to delete" in report["in_place"]
+    assert report["changes"] == {"added": [f"p.1 “{S3[:60]}”"], "changed": [f"p.1 “{S1[:60]}”: comment"]}
+    now = annotations(api)
+    assert [now[k]["annotationComment"] for k in ("NEW1", "NEW2", "NEW3")] == ["改过的译文在这里。", "另一句话。", "新加的一句译文。"] and api.deleted == []
+    code, report = run(paper, monkeypatch, capsys, dict(edited, cleanup=True), "--apply", api=api)
+    assert report["changes"] == {"deleted": [f"p.1 “{S2[:60]}”"]}
+    assert code == 0 and api.deleted == ["NEW2"] and "in_place" not in report, "still this configuration's: no question about another one's"
+
+
+def test_a_configuration_of_new_entries_only_adds(paper, monkeypatch, capsys):
+    api = UpdatingApi()
+    run(paper, monkeypatch, capsys, {"highlights": FIRST}, "--apply", api=api)
+    code, report = run(paper, monkeypatch, capsys, {"highlights": hl((S3, "新加的一句译文。"))}, "--apply", api=api)
+    assert code == 0 and len(annotations(api)) == 3 and "in_place" not in report and api.deleted == []
+
+
+def test_what_the_user_changed_and_deleted_stays_so_when_run_again(paper, monkeypatch, capsys):
+    api = UpdatingApi()
+    run(paper, monkeypatch, capsys, {"highlights": FIRST + hl((S3, "第三句的译文。"))}, "--apply", api=api)
+    api.rows["NEW1"]["data"].update(annotationComment="我自己的译文。", dateModified="2026-11-10T13:00:00Z", version=5)
+    del api.rows["NEW2"]
+    code, report = run(paper, monkeypatch, capsys, {"highlights": FIRST + hl((S3, "第三句改短。"))}, "--apply", api=api)
+    assert code == 0 and [k["keys"] for k in report["users_kept"]] == [["NEW1"]] and len(report["left_out"]) == 1
+    assert {k: a["annotationComment"] for k, a in annotations(api).items()} == {"NEW1": "我自己的译文。", "NEW3": "第三句改短。"}
+
+
+def test_what_another_configuration_wrote_is_still_a_duplicate(paper, monkeypatch, capsys):
+    api = UpdatingApi()
+    run(paper, monkeypatch, capsys, {"highlights": FIRST}, "--apply", api=api)
+    other = paper[0] / "chat.json"
+    other.write_text(json.dumps({"pdf": paper[1], "item_key": "ITEM", "attachment_key": "ATT", "out_dir": str(paper[0] / "out"), "preview_pages": [],
+                                 "highlights": hl((S1, "对话里的译文。"))}, ensure_ascii=False), encoding="utf8")
+    with pytest.raises(SystemExit):
+        cli.main(["--config", str(other), "--apply"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["applied"] is False and "duplicate_existing" in [w["kind"] for w in report["style_warnings"]]
+
+
 def test_a_cleanup_without_earlier_annotations_creates_them_all(paper, monkeypatch, capsys):
     api = UpdatingApi()
     code, report = run(paper, monkeypatch, capsys, {"highlights": FIRST, "cleanup": True}, "--apply", api=api)

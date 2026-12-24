@@ -87,7 +87,8 @@ def test_what_the_user_changed_in_a_preview_is_theirs(paper, monkeypatch, capsys
     preview(paper, monkeypatch, capsys, api, ONE)
     api.rows["NEW1"]["data"].update(annotationComment="我改过的译文。", dateModified="2026-11-10T13:00:00Z")
     code, report = run(paper, monkeypatch, capsys, {"highlights": ONE + TWO}, "--apply", api=api)
-    assert report["applied"] is False and "user_edit" in [w["kind"] for w in report["style_warnings"]]
+    assert report["applied"] is True and [k["keys"] for k in report["users_kept"]] == [["NEW1"]]
+    assert annotations(api)["NEW1"]["annotationComment"] == "我改过的译文。" and len(annotations(api)) == 2
 
 
 def test_a_preview_leaves_out_what_it_cannot_place(paper, monkeypatch, capsys):

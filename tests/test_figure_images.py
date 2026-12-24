@@ -129,3 +129,19 @@ def test_the_labels_round_a_figure_are_part_of_its_image():
         assert out.x0 <= 63 and out.y0 <= 190, "the axis's title beyond its numbers, and the title above"
         assert 304 < out.x1 < 345 and out.y0 > 140, "the last number, not the other column nor the paragraph above"
         assert cli.with_labels(page, pymupdf.Rect(100, 600, 200, 700)) == pymupdf.Rect(97, 597, 203, 703)
+
+
+def test_an_image_has_no_heading_and_no_text_beside_the_figure(tmp_path):
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((320, 100, 480, 200))
+        page.insert_text((330, 215), "epochs", fontsize=9)
+        page.insert_text((320, 230), "Figure 1: The error of every", fontsize=9)
+        page.insert_text((320, 248), "method on the three data sets.", fontsize=9)
+        page.insert_text((320, 270), "3 Method", fontsize=13)
+        page.insert_text((150, 110), "\n".join(["The gate decides at every step how", "much of the state of a passage is", "kept for the next one, and it is", "trained with the whole network on"]), fontsize=10)
+        doc.save(tmp_path / "p.pdf")
+    with pymupdf.open(tmp_path / "p.pdf") as doc:
+        clip = pymupdf.Rect(318, 98, 482, 251)
+        out = cli.with_labels(doc[0], clip)
+        assert out == clip + (-3, -3, 3, 3), "neither the heading below the caption nor the narrow lines beside the drawing"

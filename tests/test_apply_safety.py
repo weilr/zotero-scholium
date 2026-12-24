@@ -388,7 +388,7 @@ def test_main_reports_verified_annotation_and_note(tmp_path, monkeypatch, capsys
 def test_a_written_run_reports_briefly_without_verbose(tmp_path, monkeypatch, capsys):
     code, report = run_main(tmp_path, monkeypatch, capsys, MemoryApi(), with_note=True)
     assert code == 0 and report == {
-        "highlights": 1, "colors": {"#ffd400": 1}, "existing_annotations": "not consulted (--ignore-existing)", "backend": "api",
+        "highlights": 1, "colors": {"#ffd400": 1}, "existing_annotations": "not consulted (--ignore-existing)", "changes": {"added": ["p.1 “The method improves the result.”"]}, "backend": "api",
         "result": {"noteCreated": True, "created": {"highlight": 1}},
         "now_in_zotero": {"annotations": 1, "notes": ["Paper"]}, "applied": True}
 

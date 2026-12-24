@@ -28,7 +28,9 @@ Usage:   scholium --config config.json [--apply] [--list] [--backend auto|api|pl
           scholium profile [--from-library | --path]
 """
 import argparse
-import difflib, glob, hashlib, json, os, sys, re, time, datetime, collections, unicodedata
+import bisect
+import copy
+import difflib, glob, hashlib, itertools, json, os, sys, re, time, datetime, collections, unicodedata
 import html as htmllib
 import urllib.request, urllib.error, urllib.parse
 from decimal import Decimal
@@ -44,6 +46,9 @@ PYMUPDF_MISSING = "PyMuPDF is not installed; run the script with uv run, or run:
 # extract's error and exit code for a PDF without a text layer (scanned_pages)
 NO_TEXT_LAYER = "the PDF has no text layer (a scanned document); run OCR first (e.g. ocrmypdf, or Acrobat's Recognize Text), then annotate again"
 NO_TEXT_EXIT = 3
+UNREADABLE = {"password": "the PDF cannot be opened: it needs a password; save a copy without it and replace the attachment",
+              "damaged": "the PDF cannot be opened: the file is damaged or no PDF (a web page saved instead of it); download it again"}
+UNREADABLE_EXIT = 4
 
 __version__ = "0.2.4"
 
@@ -116,6 +121,8 @@ DEFAULTS = {
 # Text matching and layout (the PDF is only read)
 # ---------------------------------------------------------------------------
 LIG = {"ﬁ": "fi", "ﬂ": "fl", "ﬀ": "ff", "ﬃ": "ffi", "ﬄ": "ffl", "’": "'", "‘": "'", "“": '"', "”": '"'}
+LIGATURES = str.maketrans({c: s for c, s in LIG.items() if s.isalpha()})
+HYPHENS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u00ad": None})   # its other forms; a soft one shows only where a line breaks
 TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")     # the reader accepts <b> <i> <sub> <sup> in comments
 MATH_RE = re.compile(r"\$\$[^$]*\$\$|\$[^$\n]+\$|\\\([^()]*\\\)|\\[a-zA-Z]+")
 # text annotations on the page show tags literally: <sub>/<sup> become Unicode scripts where every character has one
@@ -147,24 +154,190 @@ def page_text(s):
 SPAN_SEP = re.compile(r"\s*(?:…|\.\.\.)\s*")  # separates the start and end anchors of a highlight span
 
 
+CONTROL_RE = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")   # large brackets of a formula, from fonts that do not say what they are
+
+
 def norm_str(s):
     """Normalise for matching: lower-case, expand ligatures, drop whitespace and hyphen/dash characters."""
     out = []
     for c in s.lower():
         for cc in LIG.get(c, c):
-            if cc.isspace() or cc in "-–—­":
+            if cc.isspace() or cc in "-–—\u00ad\u2010\u2011" or cc < " ":
                 continue
             out.append(cc)
     return "".join(out)
 
 
+def _hides_code(page):
+    """Whether the PDF gives the LaTeX code of its formulas instead of their signs, as the axessibility package of some
+    conference templates has it (/ActualText): "g_t = \\s i gma" where the page shows gₜ = σ. Zotero reads the signs. Told once
+    for a document, from ten of its pages."""
+    ignore, doc = getattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT", 0), getattr(page, "parent", None)
+    if not ignore or doc is None:   # an older PyMuPDF
+        return False
+    if not hasattr(doc, "_scholium_code"):
+        given = shown = 0
+        for n in range(0, len(doc), len(doc) // 10 + 1):
+            code = doc[n].get_text("text").count("\\")
+            if code:
+                given += code
+                shown += doc[n].get_text("text", flags=pymupdf.TEXTFLAGS_TEXT | ignore).count("\\")
+        doc._scholium_code = given >= 3 and 2 * shown < given
+    return doc._scholium_code
+
+
+def read_page(page, option, images=True):
+    """page.get_text(option), of the signs that the page shows (_hides_code)."""
+    flags = getattr(pymupdf, "TEXTFLAGS_" + option.upper(), None)
+    if flags is None:
+        return page.get_text(option)
+    if option == "dict" and not images:
+        flags &= ~pymupdf.TEXT_PRESERVE_IMAGES
+    return page.get_text(option, flags=flags | (pymupdf.TEXT_IGNORE_ACTUALTEXT if _hides_code(page) else 0))
+
+
 def text_lines(page):
     """The page's text blocks and lines as PyMuPDF's "dict" gives them, without the pixel data of its images
     (decoding every image took seconds on a page of figures; only the lines are read)."""
-    flags = getattr(pymupdf, "TEXTFLAGS_DICT", None)
-    if flags is None:
-        return page.get_text("dict").get("blocks", [])
-    return page.get_text("dict", flags=flags & ~pymupdf.TEXT_PRESERVE_IMAGES).get("blocks", [])
+    return read_page(page, "dict", images=False).get("blocks", [])
+
+
+# Chinese and Japanese are written without spaces: characters, and the punctuation set with them
+HAN = "\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"
+HAN_RE = re.compile(f"[{HAN}]")
+WIDE_RE = re.compile(f"[{HAN}\u3000-\u303f\uff01-\uff65“”‘’…—·]")
+WIDE_PIECE_RE = re.compile(f"[{HAN}\u3000-\u303f\uff01-\uff65“”‘’…—·]|[^{HAN}\u3000-\u303f\uff01-\uff65“”‘’…—·]+")
+
+
+def page_words(page, words):
+    """The page's words (PyMuPDF's: runs without spaces), those of Chinese or Japanese in their characters, since there a
+    run is a whole line: x0, y0, x1, y1, text, block, line, number in the line, and for each piece of a run but its first
+    a ninth value, True: nothing stands between it and the piece before it (spell)."""
+    if not any(len(w[4]) > 1 and HAN_RE.search(w[4]) for w in words):
+        return words
+    chars = {}
+    flags = getattr(pymupdf, "TEXTFLAGS_WORDS", None)
+    if flags is not None and _hides_code(page):
+        flags |= pymupdf.TEXT_IGNORE_ACTUALTEXT
+    for block in (page.get_text("rawdict") if flags is None else page.get_text("rawdict", flags=flags)).get("blocks", []):
+        for n, line in enumerate(block.get("lines", [])):
+            chars[(block.get("number"), n)] = [(c["c"], c["bbox"]) for s in line.get("spans", []) for c in s.get("chars", [])]
+    out, at, number = [], collections.Counter(), collections.Counter()
+    for w in words:
+        key = (w[5], w[6])
+        pieces = WIDE_PIECE_RE.findall(w[4]) if HAN_RE.search(w[4]) else [w[4]]
+        line, first = chars.get(key) or [], at[key]
+        while first < len(line) and line[first][0] != w[4][:1]:   # the spaces between two runs
+            first += 1
+        known = "".join(c for c, _ in line[first:first + len(w[4])]) == w[4]
+        if known:
+            at[key] = first + len(w[4])
+        # without the characters' own boxes: by their number, a wide one twice a narrow one
+        size = lambda s: sum(2 if WIDE_RE.match(c) else 1 for c in s)
+        done, whole = 0, size(w[4]) or 1
+        for i, piece in enumerate(pieces):
+            if len(pieces) == 1:
+                x0, x1 = w[0], w[2]
+            elif known:
+                boxes = [b for _, b in line[first + done:first + done + len(piece)]]
+                x0, x1 = min(b[0] for b in boxes), max(b[2] for b in boxes)
+            else:
+                x0 = w[0] + (w[2] - w[0]) * size(w[4][:done]) / whole
+                x1 = w[0] + (w[2] - w[0]) * size(w[4][:done + len(piece)]) / whole
+            done += len(piece)
+            out.append((x0, w[1], x1, w[3], piece, w[5], w[6], number[key], *((True,) if i else ())))
+            number[key] += 1
+    return out
+
+
+def joined(a, b, same_line=False):
+    """Two pieces of text one after the other, over a line break or with a space between them on one line: with a space, but
+    for none between two Chinese or Japanese characters, nor at a line break beside one."""
+    if not a or not b:
+        return a + b
+    wide = [bool(WIDE_RE.match(c)) for c in (a[-1], b[0])]
+    han = HAN_RE.match(a[-1]) or HAN_RE.match(b[0]) or re.match("[\u3000-\u303f\uff01-\uff65]", a[-1])
+    return a + ("" if han and (all(wide) or (any(wide) and not same_line)) else " ") + b
+
+
+# after a hyphen that stays: short- and long-term, pre- to post-test (but rendimien- to, end- to-end)
+SUSPENDED_RE = re.compile(r"(?:and|or|und|oder|bis|et|ou|y|o|e)(?![\w-])|(?:to|nor)(?=\s+(?:\w+\s+)?\w+-)")
+# after a hyphen that stays: data-driven, peut-être, text-to-image
+HYPHEN_TAIL_RE = re.compile(r"(?:based|driven|agnostic|dimensional|level|scale|être)\b|(?:to|of|the|in|and|by|on|up|off|out|à)-\w")
+COMPOUND_RE = re.compile(r"(?<![\w-])\w+(?:-\w+)+")
+CAMEL_RE = re.compile(r"\b[A-Z]?[a-z]+[A-Z]\w*")
+
+
+def compounds(texts):
+    """The words written with a hyphen inside a line, and those with a capital letter inside (UniField)."""
+    return {w.lower() for text in texts for w in COMPOUND_RE.findall(text) + CAMEL_RE.findall(text)}
+
+
+ADDRESS_RE = re.compile(r"(?:https?:|www\.|\bdoi\.org/|\b10\.\d{4,}/)\S*$", re.I)   # a web address that a text ends with
+AFTER_ADDRESS = frozenset("and or for with in on at to of the by as from a an under where last accessed retrieved visited see using while but which is are was were".split())
+
+
+def address_goes_on(a, b):
+    """Whether a web address at the end of a line goes on in the next one: behind a / and the like, before one, or at a full stop
+    with more of a path behind it. None is broken at another place by a sign that tells it."""
+    if not b or not ADDRESS_RE.search(a[-200:]):
+        return False
+    word = b.split()[0]
+    if word[0] in "/?=&#%_~" or (a[-1] == ":" and word.startswith("//")):
+        return True
+    if not re.match(r"[\w%~]", word) or word.lower().strip(".,;:)]") in AFTER_ADDRESS:
+        return False
+    if a[-1] in "/_=&?%#~-":
+        return True
+    return a[-1] == "." and bool(re.match(r"(?:com|org|net|edu|gov|io|ai|html?|pdf|git|py)\b|[a-z\d][\w.-]*/", word))
+
+
+def over_line(a, b, kept=(), ahead=None):
+    """Two pieces of a text, the second one the next line's or page's: a word broken at the end of the first is one word again.
+    A hyphen of its own stays: before a capital letter or a digit and after one (GMP-Net, 12-layer), after a single letter
+    (k-nearest), in a word of `kept` (compounds), in learning-based and end-to-end. ahead: more of the second text, where
+    `b` is its first word."""
+    if a.endswith("\u00ad"):
+        return a[:-1] + b
+    if address_goes_on(a, b):
+        return a + b
+    end = re.search(r"(?<![\w-])\w+(?:-\w+)*(?=-$)", a[-80:])
+    first, second = end or re.search(r"\w+(?=-$)", a[-80:]), re.match(r"\w+(?:-\w+)*", b)
+    if not first or not second:
+        return joined(a, b)
+    if f"{first[0]}-{second[0]}".lower() in kept:
+        return a + b
+    if not b[0].islower() and f"{first[0]}{second[0]}".lower() in kept:
+        return a[:-1] + b
+    if SUSPENDED_RE.match(ahead or b):
+        return joined(a, b)
+    if (not b[0].islower() or not first[0][-1].islower() or re.search(r"(?:^|-)\w$", first[0]) or HYPHEN_TAIL_RE.match(b)
+            or re.search(r"-(?:to|of|the|in|and|by|on|a|up|off|out)$", first[0])):
+        return a + b
+    return a[:-1] + b
+
+
+def dehyphenated(text, kept=()):
+    return re.sub(r"(?<![\w-])([\w-]*[A-Za-z]-)\s+([a-z][\w-]*)(?=(.{0,40}))", lambda m: over_line(m[1], m[2], kept, m[2] + m[3]), text)
+
+
+def spell(ws, kept=()):
+    """The text of words of a page (page_words), its ligatures as letters."""
+    out, last = "", None
+    for i, w in enumerate(ws):
+        line, word = (w[5], w[6]), CONTROL_RE.sub("", w[4]).rstrip("\u00ad").translate(HYPHENS) + "\u00ad" * w[4].endswith("\u00ad")
+        if len(w) > 8 and out:
+            out += word
+        elif last == line:
+            out = joined(out, word, True)
+        else:
+            out = over_line(out, word, kept, " ".join([word] + [x[4] for x in ws[i + 1:i + 3]]))
+        last = line
+    return out.translate(LIGATURES).rstrip("\u00ad")
+
+
+PAST, FEW = 6.0, 5   # a line this far over the column's edge is in the way of a note beside it, unless more lines are
+REACH = 18.0   # how far into a margin a line of the column has to reach to be in the way there (points)
 
 
 class PageIndex:
@@ -175,12 +348,21 @@ class PageIndex:
         self._blocks = None
         self._label = None
         self.W, self.H = page.rect.width, page.rect.height
-        self.words = page.get_text("words")  # x0, y0, x1, y1, word, block, line, wordno
+        runs = read_page(page, "words")  # x0, y0, x1, y1, word, block, line, wordno
+        if sum(w[4].isdigit() for w in runs) >= 5:   # without the numbers a manuscript has beside its lines
+            lines = {}
+            for w in runs:
+                text, box = lines.get((w[5], w[6]), ("", w[:4]))
+                lines[(w[5], w[6])] = (text + " " + w[4] if text else w[4], (min(box[0], w[0]), min(box[1], w[1]), max(box[2], w[2]), max(box[3], w[3])))
+            keys = list(lines)
+            beside = {keys[i] for i in line_numbers(list(lines.values()))}
+            runs = [w for w in runs if (w[5], w[6]) not in beside]
+        self.words = page_words(page, runs)
         text, wmap, starts = [], [], {}
         for i, w in enumerate(self.words):
             n = norm_str(w[4]); starts[tuple(w[5:8])] = len(wmap); text.append(n); wmap.extend([i] * len(n))
         self.text, self.wmap, self.starts = "".join(text), wmap, starts
-        body = [w for w in self.words if len(w[4]) > 1 and w[1] > 40 and w[3] < self.H - 30]  # header and footer excluded
+        body = [w for w in runs if len(w[4]) > 1 and w[1] > 40 and w[3] < self.H - 30]  # header and footer excluded
         xs0 = sorted(w[0] for w in body) or [50.0]
         xs1 = sorted(w[2] for w in body) or [self.W - 50.0]
         self.body_x0 = xs0[len(xs0) // 50]            # robust minimum (2nd percentile)
@@ -193,6 +375,21 @@ class PageIndex:
         mid = self.W / 2
         crossing = sum(1 for w in body if w[0] < mid - 6 and w[2] > mid + 6)
         self.two_col = crossing < max(3, len(body) * 0.02)
+        if self.two_col:   # few words happen to stand over the middle, but most are in lines that run across it: one column
+            lines = {}
+            for w in body:
+                x0, x1, n = lines.get((w[5], w[6]), (w[0], w[2], 0))
+                lines[(w[5], w[6])] = (min(x0, w[0]), max(x1, w[2]), n + 1)
+            across = sum(n for x0, x1, n in lines.values() if x0 < mid - 36 and x1 > mid + 36)
+            if across > len(body) / 2:   # unless lines stand side by side in two columns (under a listing of the full width)
+                tops = collections.defaultdict(list)
+                for w in body:
+                    x0, x1, _ = lines[(w[5], w[6])]
+                    side = "left" if x1 < mid + 6 else "right" if x0 > mid - 6 else None
+                    if side:
+                        tops[side].append(w[1])
+                beside = {round(a) for a in set(tops["left"]) if any(abs(a - b) <= 6 for b in set(tops["right"]))}
+                self.two_col = len(beside) >= 4
 
     def label(self):
         """The page's label in the PDF ("iv", "12"), which Zotero shows as an annotation's page; its 1-based number when
@@ -221,28 +418,42 @@ class PageIndex:
         best = min(self.words, key=dist, default=None)
         return self.offset(best) if best else 0
 
-    def match(self, phrase, occurrence=1):
-        """Words of the `occurrence`-th appearance (1-based) of the phrase on the page."""
-        key = norm_str(phrase)
-        pos, start = -1, 0
-        for _ in range(max(1, occurrence)):
+    def passage(self, pos, length):
+        """The words from the one with the character at `pos` of the page's text to the last one of `length` characters, with
+        those between that the text leaves out (a dash that stands alone)."""
+        return self.words[self.wmap[pos]:self.wmap[pos + length - 1] + 1]
+
+    def places(self, phrase, whole=True):
+        """Where the normalised phrase stands in the page's text: as whole words, or without such a place wherever it is
+        found (the text is read without spaces: "Adam" is in "AdamW", "the rest" in "other estimates")."""
+        key, found, start = norm_str(phrase), [], 0
+        while key:
             pos = self.text.find(key, start)
             if pos < 0:
-                return None
-            start = pos + max(1, len(key))
-        idxs = sorted(set(self.wmap[pos:pos + len(key)]))
-        return [self.words[i] for i in idxs]
+                break
+            found.append(pos); start = pos + len(key)
+        # between two words, or beside the punctuation of one ("Adam," and "(Adam" hold the word Adam)
+        edge = lambda i: i in (0, len(self.wmap)) or self.wmap[i - 1] != self.wmap[i] or not (self.text[i - 1].isalnum() and self.text[i].isalnum())
+        return (whole and [i for i in found if edge(i) and edge(i + len(key))]) or found
+
+    def match(self, phrase, occurrence=1):
+        """Words of the `occurrence`-th appearance (1-based) of the phrase on the page."""
+        key, places = norm_str(phrase), self.places(phrase)
+        if len(places) < occurrence:   # counted with those inside of words
+            places = self.places(phrase, whole=False)
+        if len(places) < max(1, occurrence):
+            return None
+        return self.passage(places[max(1, occurrence) - 1], len(key))
 
     def count(self, phrase):
         """Occurrences of the normalised phrase on the page; more than one means the match is ambiguous."""
-        key = norm_str(phrase)
-        return self.text.count(key) if key else 0
+        return len(self.places(phrase))
 
     def match_range(self, start, end, max_span=1200, occurrence=None):
         """Words from an occurrence of `start` to the following occurrence of `end`, both inclusive.
         Returns (words, reason); on failure words is None and reason says why."""
         a, b = norm_str(start), norm_str(end)
-        if len(a) < 8 or len(b) < 8:
+        if min(len(s) + len(HAN_RE.findall(s)) for s in (a, b)) < 8:   # a Chinese character counts two letters
             return None, "each side of the ellipsis needs a few words"
         spans, i = [], self.text.find(a)
         while i >= 0:
@@ -261,8 +472,19 @@ class PageIndex:
             return None, f'{len(distinct)} possible spans on the page; make the anchors more specific or set "occurrence"'
         else:
             s0, s1 = distinct[0]
-        idxs = sorted(set(self.wmap[s0:s1]))
-        return [self.words[i] for i in idxs], None
+        return self.without_insets(self.passage(s0, s1 - s0)), None
+
+    @staticmethod
+    def without_insets(ws):
+        """The words of a span without the blocks between its first and its last one that are set smaller: a footnote or a
+        caption at the foot of a column, which the page's text has between the two parts of a sentence."""
+        heights = collections.defaultdict(list)
+        for w in ws:
+            heights[w[5]].append(w[3] - w[1])
+        size = {b: sorted(h)[len(h) // 2] for b, h in heights.items()}
+        first, last = ws[0][5], ws[-1][5]
+        body = min(size[first], size[last])
+        return [w for w in ws if w[5] in (first, last) or size[w[5]] > body * 0.93]
 
     def closest(self, phrase):
         """Best fuzzy window on this page for a phrase that did not match exactly: (words, similarity)."""
@@ -274,8 +496,19 @@ class PageIndex:
         if not m.size:
             return None, 0.0
         start = max(0, m.a - m.b)
-        ratio = difflib.SequenceMatcher(None, self.text[start:start + len(key)], key, autojunk=False).ratio()
-        idxs = sorted(set(self.wmap[start:start + len(key)]))
+        like = lambda a, b: difflib.SequenceMatcher(None, self.text[a:b], key, autojunk=False)
+        end = start + len(key)
+        ratio = like(start, end).ratio()
+        # from the first to the last piece the two have in common: a window as long as the phrase ends a word too late where the
+        # page lacks a sign of it, and too early where it has one more
+        low = max(0, start - 12)
+        same = [b for b in like(low, end + 24).get_matching_blocks() if b.size >= 3]
+        if same:
+            a, b = low + same[0].a, low + same[-1].a + same[-1].size
+            better = like(a, b).ratio()
+            if better >= ratio:
+                start, end, ratio = a, b, better
+        idxs = sorted(set(self.wmap[start:end]))
         if not idxs:
             return None, 0.0
         return [self.words[i] for i in idxs], ratio
@@ -314,8 +547,9 @@ class PageIndex:
 
     def margin_text_rects(self):
         """Rectangles (PDF space, y upward) of the text lines in any direction that lie in a margin beside the
-        text column: a vertical preprint stamp, line numbers, marginal headings."""
-        rects = []
+        text column: a vertical preprint stamp, line numbers, marginal headings, and the part of a line that reaches there.
+        A few lines that pass the column's edge by less than REACH (an address, a formula) count too; many are a ragged column."""
+        rects, left, right = [], [], []
         for block in self.blocks():
             for line in block.get("lines", []):
                 x0, y0, x1, y1 = line["bbox"]
@@ -323,7 +557,21 @@ class PageIndex:
                     continue
                 if x1 <= self.body_x0 + 1 or x0 >= self.body_x1 - 1:
                     rects.append([x0, self.H - y1, x1, self.H - y0])
-        return rects
+                    continue
+                dx, dy = line.get("dir", (1, 0))
+                if abs(dx - 1) > 0.01 or abs(dy) > 0.01:   # a watermark across the page
+                    continue
+                if x0 < self.body_x0 - PAST or x1 > self.body_x1 + PAST:   # without the spaces at its ends
+                    ws = [w for w in self.words if x0 - 1 <= w[0] and w[2] <= x1 + 1 and y0 <= (w[1] + w[3]) / 2 <= y1]
+                    if ws:
+                        x0, x1 = min(w[0] for w in ws), max(w[2] for w in ws)
+                # a line of the column that reaches well into a margin (overfull, a hanging number): the part that does. The
+                # longest lines of a ragged column pass its edges, which leave out the outermost words, by a few points
+                if x0 < self.body_x0 - PAST:
+                    (rects if x0 < self.body_x0 - REACH else left).append([x0, self.H - y1, self.body_x0, self.H - y0])
+                if x1 > self.body_x1 + PAST:
+                    (rects if x1 > self.body_x1 + REACH else right).append([self.body_x1, self.H - y1, x1, self.H - y0])
+        return rects + (left if len(left) <= FEW else []) + (right if len(right) <= FEW else [])
 
     def margin_box(self, para_rect, side="auto"):
         """(x0, x1) of the margin box beside a paragraph. `auto`: its own side in two-column layouts, otherwise the
@@ -411,12 +659,17 @@ def page_figure_rects(page, min_size=8.0, drawings=None):
 
 
 # a figure's or table's caption: the label at the start of a text block, then a colon, a full stop or a capitalised word
-# ("Figure 3: …", "Fig. 3. …", "Table 2 | …", "图 3：…"); "Figure 3 shows …" in a sentence is none
-FIG_WORD = r"((?i:fig(?:ure)?s?\.?|tab(?:le)?\.?)|图|表)"
+# ("Figure 3: …", "Fig. 3. …", "Table 2 | …", "图 3：…", "Abb. 3: …", "Tableau 1 – …"); "Figure 3 shows …" or "图 3 所示 …" in a
+# sentence is none. "Supplementary Fig. 4" and "Extended Data Fig. 2" are S4 and E2: papers with them have a Figure 4 as well
+FIG_MORE = r"(?i:(?:extended\s+data|suppl(?:ementary|emental|\.)?)\s+)?"
+FIG_WORD = r"((?i:fig(?:ure|ura)?s?\.?|abb(?:ildung)?\.?|tab(?:le|elle|leau|la|ela)?\.?|рис(?:унок)?\.?|табл(?:ица)?\.?)|[图圖図表표]|그림)"
+FIG_TABLE_RE = re.compile(r"tab|табл|[表표]", re.I)
 # Do not backtrack from "Figure 2.4 shows ..." to the apparent caption "Figure 2.".
-FIG_NUM = r"([A-Z]?\d+(?:\.\d+)?|[A-Z]\.\d+|[IVX]{1,6}(?![A-Za-z]))(?!\.?\d)"
-CAPTION_RE = re.compile(r"^\s*" + FIG_WORD + r"\s*" + FIG_NUM + r"\s*(?:[:.|：．]|\s+[A-Z一-鿿]|$)")
-FIG_LABEL_RE = re.compile(r"^\s*" + FIG_WORD + r"\s*" + FIG_NUM + r"\s*$")
+FIG_NUM = r"([A-Z]?\d+(?:[.\-–]\d+)?|[A-Z]\.\d+|[IVX]{1,6}(?![A-Za-z]))(?![.\-–]?\d)"
+FIG_PROSE = r"(?!\s*(?:所[示展]|给出|給出|列出|展示|显示|顯示|表明|说明了|說明了|描述了|比较了|比較了|对比了|對比了|汇总了|匯總了|总结了|總結了|反映[了出]|描绘了|描繪了|绘制了|繪製了|可以|可知|则|則|(?:分别|分別|进一步|進一步)(?:为|為|是|给出|給出|显示|顯示|展示|表示|对应|對應|列出|描述|说明|說明|比较|比較|表明)|(?:[左右上下][侧側图圖半边邊方]|中间|中間)(?:部分)?(?:为|為|是|给出|給出|显示|顯示|展示|表示|所示)|可见|可見|中(?![国國文心间間])|是|为|為|的|[和与與及]\s*(?:[图圖表]|\d)|は|に|の|を|が|と|から|에|은|는|을|의|과|와))"
+CAPTION_RE = re.compile(r"^\s*" + FIG_MORE + FIG_WORD + r"\s*" + FIG_NUM + FIG_PROSE
+                        + r"\s*(?:[:.|：．]|[–—]\s|\((?i:colou?r online|online colou?r)|\s+[A-ZÀ-ÞА-Я一-鿿぀-ヿ가-힣]|(?:(?<=[.\-–]\d)|(?<=[.\-–]\d\d))(?=[一-鿿])|$)")
+FIG_LABEL_RE = re.compile(r"^\s*" + FIG_MORE + FIG_WORD + r"\s*" + FIG_NUM + r"\s*$")
 
 
 def figure_label(s):
@@ -425,8 +678,15 @@ def figure_label(s):
     m = FIG_LABEL_RE.match(str(s or ""))
     if not m:
         return None
-    word, num = m.group(1).lower(), m.group(2)
-    return ("table" if word.startswith("tab") or word == "表" else "figure"), (num.upper() if num[0].isalpha() else num)
+    return named_figure(m)
+
+
+def named_figure(m):
+    """("figure" or "table", number) of a match of CAPTION_RE or FIG_LABEL_RE."""
+    num, more = m.group(2).replace("–", "-").upper(), m.group(0).lstrip()[0].lower()
+    if num[0].isdigit() and not m.group(0).lstrip().startswith(m.group(1)):
+        num = ("E" if more == "e" else "S") + num
+    return ("table" if FIG_TABLE_RE.match(m.group(1)) else "figure"), num
 
 
 def _x_overlap(a, b):
@@ -535,6 +795,30 @@ def _caption_rect(c, lines):
     return [min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)]
 
 
+def _whole_caption(rect, cap, blocks, rules, captions):
+    """A caption's rectangle with the blocks below it that go on with its words: a long caption has one for every line where the
+    text is widely spaced, and several where it is centred. They follow at most a line's height on, before any rule."""
+    rect, text, last = list(rect), cap[4], cap
+    if cap[3] - rect[3] > 2:   # it ends inside its own block
+        return rect
+    high = min((cap[3] - cap[1]) / max(1, len(cap[4].strip().split("\n"))), 14)
+    for b in sorted((b for b in blocks if b[1] >= rect[3] - 1), key=lambda b: b[1]):
+        if b[1] - rect[3] > high or any(b is c for c in captions) or _x_overlap(b, rect) < 0.8 or any(rect[3] - 1 <= r[1] <= b[1] + 1 and _x_overlap(r, rect) > 0.3 for r in rules):
+            break
+        line = " ".join(b[4].split())
+        one = (b[3] - b[1]) / max(1, len(b[4].strip().split("\n")))
+        above = [" ".join(l.split()) for l in last[4].strip().split("\n")]
+        a_sign = (last[2] - last[0]) / max(1, max(map(len, above)))
+        if (line[:1].isupper() and not FIG_LABEL_RE.match(text)   # its first word had room above: a paragraph of its own
+                and (len(above[-1]) + len(line.split()[0]) + 3) * a_sign < max(b[2] - b[0], rect[2] - rect[0])):
+            break
+        if abs(one - high) > 0.15 * high or not (_is_prose(line, 2) or (line.isupper() and text.isupper()) or not LineFlow.unfinished(line)) or not (
+                LineFlow.unfinished(" ".join(text.split())) or b[2] - b[0] >= 0.9 * (rect[2] - rect[0])):
+            break
+        rect, text, last = _union(rect, b), b[4], b
+    return rect
+
+
 def _caption_frame(c, rules, figs):
     """The box drawn round a caption `c` and the rules on its edges: a drawing across the caption whose edges lie within
     4 pt above and below its text, with the rules across it in that band; else none (rules alone above and below a
@@ -584,13 +868,36 @@ def _table_body(c, rules, blocks, captions, up):
     if gap is None or gap > 40:
         return None
     group = [cand[0]]
+    high = (c[3] - c[1]) / max(1, len([l for l in c[4].split("\n") if l.strip()])) if len(c) > 4 else 12
+
+    def cells(b):   # several pieces on one line of print
+        return len([l for l in b[4].split("\n") if l.strip()]) > round((b[3] - b[1]) / max(8, min(high, 16)))
+
+    def across(r):   # from the first to the last rule at the height of one
+        line = [s for s in cand if abs(s[1] - r[1]) <= 3]
+        return min(s[0] for s in line), max(s[2] for s in line)
+    x0, x1 = across(cand[0])   # of the widest so far: below a header of two levels the first rule is a short one
     for r in cand[1:]:
         step = group[-1][1] - r[3] if up else r[1] - group[-1][3]
+        # a table's rules lie under each other or side by side; one that stands elsewhere is of the figure that follows
+        a0, a1 = across(r)
+        if step > 3 and not (a0 >= x0 - 6 and a1 <= x1 + 6) and not (step <= 25 and a0 <= x0 + 6 and a1 >= x1 - 6):
+            break
+        shorter = abs(a0 - x0) > 6 or abs(a1 - x1) > 6
+        if step > 120 and shorter:   # that far away it is a footnote's
+            break
         lo, hi = (r[3], group[-1][1]) if up else (group[-1][3], r[1])
         between = [b for b in blocks if lo - 1 <= b[1] and b[3] <= hi + 1 and _x_overlap(b, c) > 0.3]
-        if any(lo <= o[1] <= hi and _x_overlap(o, c) > 0.3 for o in captions) or (step > 120 and (step > 500 or any(_is_paragraph(b, width, left) for b in between))):
+        # widely spaced text has a block for every line: the rule after three of them is a footnote's
+        prose = [b for b in between if _is_prose(b[4], 5) and not cells(b)]
+        text = any(_is_paragraph(b, width, left) for b in between) or sum(b[2] - b[0] >= 0.8 * width for b in prose) >= 3
+        # a footnote's, below a line of text that starts where it does
+        if not up and step > 40 and a1 - a0 < 0.5 * (x1 - x0) and any(b[2] - b[0] >= 0.8 * (x1 - x0) and abs(a0 - b[0]) <= 6 for b in prose):
+            break
+        if any(lo <= o[1] <= hi and _x_overlap(o, c) > 0.3 for o in captions) or (step > 120 and (step > 500 or text)):
             break
         group.append(r)
+        x0, x1 = min(x0, a0), max(x1, a1)
     region = group[0]
     for r in group[1:]:
         region = _union(region, r)
@@ -641,10 +948,13 @@ def find_figures(doc):
             continue
         W, H = page.rect.width, page.rect.height
         try:
-            blocks = [list(b[:4]) + [b[4]] for b in page.get_text("blocks") if b[6] == 0 and b[4].strip()]
+            blocks = [list(b[:4]) + [b[4]] for b in read_page(page, "blocks") if b[6] == 0 and b[4].strip()]
         except Exception:
             continue
-        caps = [(b, m) for b in blocks for m in [CAPTION_RE.match(b[4].strip().split("\n")[0])] if m]
+        def label(b):   # in a narrow column wide spaces cut the first line: "Table", "4:", "The", …
+            lines = b[4].strip().split("\n")
+            return CAPTION_RE.match(lines[0]) or (re.fullmatch(FIG_WORD, lines[0].strip()) and CAPTION_RE.match(" ".join(x.strip() for x in lines[:3])))
+        caps = [(b, m) for b in blocks for m in [label(b)] if m]
         if not caps:
             continue
         try:   # read once for both: a page's drawings take most of the time extract spends
@@ -660,13 +970,13 @@ def find_figures(doc):
             texts = []
         rects = [_caption_rect(b[:4], next((d.get("lines") or [] for d in texts if all(abs(d["bbox"][i] - b[i]) < 0.6 for i in range(4))), []))
                  for b in captions]
+        rects = [_whole_caption(r, b, blocks, rules, captions) for r, b in zip(rects, captions)]
         # a box drawn round a caption is the caption's, not a figure's or a table's
         frames = [s for r in rects for s in _caption_frame(r, rules, figs)]
         c_rules = [r for r in rules if not any(r is s for s in frames)]
         c_figs = [f for f in figs if not any(f is s for s in frames)]
         for (b, m), c in zip(caps, rects):
-            word, num = m.group(1).lower(), m.group(2)
-            kind = "table" if word.startswith("tab") or word == "表" else "figure"
+            kind, num = named_figure(m)
             others = [r for r in rects if r is not c]
             sides = {}
             for up in (True, False):
@@ -678,7 +988,7 @@ def find_figures(doc):
             # for a figure with nothing on either side: drawings reaching into its caption's lines, else beside it
             near = (_figure_body(c, c_figs, True, 12, others) or _figure_body(c, c_figs, False, 12, others) or _figure_beside(c, c_figs)
                     if kind == "figure" and not any(sides.values()) else None)
-            found.append({"kind": kind, "number": num.upper() if num[0].isalpha() else num, "page": pno + 1,
+            found.append({"kind": kind, "number": num, "page": pno + 1,
                           "caption": c, "sides": sides, "size": (W, H), "near": near})
     # the side this document puts its content on, for each kind: where most captions have it nearer (else the usual side)
     prefer = {}
@@ -872,7 +1182,8 @@ def normalise_summary(item, cfg, page_sizes):
         text = page_text(text)
     return {"page": page, "text": text, "place": place, "side": side, "kind": kind, "color": color,
             "font_size": font_size, "min_font_size": min_font_size, "rect": rect, "anchor": anchor,
-            "occurrence": int(item.get("occurrence") or 0) or None, "tags": _item_tags(cfg, item)}
+            "occurrence": int(item.get("occurrence") or 0) or None, "tags": _item_tags(cfg, item),
+            "placed": any(item.get(k) is not None for k in ("rect", "font_size", "place", "side"))}
 
 
 OBSTACLE_TYPES = ("text", "note", "image", "ink")
@@ -991,6 +1302,10 @@ def _summary_annotation(pi, sp, rect, warning=None):
         ann["fitted"] = {"from": sp["fitted_from"], "to": sp["font_size"]}
     if sp.get("as_note"):
         ann["as_note"] = True
+    if sp.get("entry"):
+        ann["entry"] = sp["entry"]
+    if sp.get("placed"):   # where it stands is the entry's own word, not only the layout's (users_stay)
+        ann["placed"] = True
     return ann
 
 
@@ -1108,7 +1423,7 @@ def layout_page_summaries(pi, specs, page_obstacles, missed):
         anns.append(_summary_annotation(pi, sp, rect)); occupied.append(rect)
     # 3. margin boxes and sticky notes beside their anchors (a sticky note ignores `place`), and the bands turned
     # into sticky notes beside their lines; text in the margins is occupied space, and in a one-column layout a box
-    # takes the other margin when its own has text beside it. A margin box without room takes the other margin of a
+    # takes the other margin when the text in its own would move it much farther from its paragraph. A margin box without room takes the other margin of a
     # one-column page (side auto), and without room there either becomes a sticky note beside its paragraph.
     margin_text = pi.margin_text_rects()
     entries = []                                      # (summary, the first line of its anchor)
@@ -1124,12 +1439,18 @@ def layout_page_summaries(pi, specs, page_obstacles, missed):
                     if n:
                         entry["reason"] = f"occurrence {occ} requested but the anchor occurs {n} time(s) on the page"
                 missed.append(entry); continue
-            n = pi.count(" ".join(w[4] for w in ws))
+            n = max(pi.count(sp["anchor"]), pi.count(spell(ws)))
             if n > 1 and not occ:                     # the box sits beside the first occurrence
                 sp["occurrences"] = n
             sp["offset"] = pi.offset(ws[0])
             r = pi.line_rects(ws)[0]
         entries.append((sp, r))
+
+    def away(x0, x1, y_top, sp):
+        """How far from its paragraph the text in a margin moves a box; as good as endless without room for it."""
+        blk = {"y_top": y_top, "h": _box_height(sp, x1 - x0)}
+        place_blocks([blk], [(r[1], r[3]) for r in margin_text if r[0] < x1 and r[2] > x0], floor=28.0, ceiling=pi.H - 20.0)
+        return 1e6 if blk.get("layout_warning") else abs(blk["y_top"] - y_top)
 
     def lay(ways):
         """Each entry laid out as `ways` says ("own" margin, the "other" one, or a "note"): [(entry index, summary,
@@ -1142,8 +1463,7 @@ def layout_page_summaries(pi, specs, page_obstacles, missed):
             y_top = pi.H - r.y0 + 1
             if sp["side"] == "auto" and not pi.two_col and sp["kind"] != "note":
                 ox0, ox1 = pi.margin_box(r, "right" if mx0 < pi.W / 2 else "left")
-                if (_intersects([mx0, y_top - _box_height(sp, mx1 - mx0), mx1, y_top], margin_text)
-                        and not _intersects([ox0, y_top - _box_height(sp, ox1 - ox0), ox1, y_top], margin_text)):
+                if away(mx0, mx1, y_top, sp) > away(ox0, ox1, y_top, sp) + 40:
                     mx0, mx1, ox0, ox1 = ox0, ox1, mx0, mx1
                 if way == "other":
                     mx0, mx1 = ox0, ox1
@@ -1200,7 +1520,25 @@ def build(cfg, obstacles=None):
 
     fs = float(cfg["font_size"])
     out, missed = [], []
-    sentences = None
+    sentences = words = None
+
+    def text_of(pi, ws):
+        """The words of a highlight as the paper has them: one broken at the end of a line whole, with the hyphens the paper
+        writes elsewhere."""
+        nonlocal words
+        if words is None:
+            words = compounds(r["text"] for r in listed().values())
+        return spell(ws, words | compounds(w[4] for w in pi.words))
+
+    def listed():
+        """The sentences of the listing by id, or {} without one that is the PDF's."""
+        nonlocal sentences
+        if sentences is None:
+            try:
+                sentences = _load_sentences(cfg)
+            except (KeyError, ValueError, TypeError, OSError):
+                return {}
+        return sentences
 
     def resolve(item, kind):
         """Fill page, text/anchor and occurrence of an entry that names sentence ids; None (and a missed entry) on failure."""
@@ -1214,11 +1552,28 @@ def build(cfg, obstacles=None):
             recs = [sentences[i] for i in ids if i in sentences]
             if len(recs) != len(ids) or not ids:
                 raise KeyError("unknown sentence id " + ", ".join(str(i) for i in ids if i not in sentences))
-            if len({r["page"] for r in recs}) > 1:
+            first, broken = recs[0]["page"], [r for r in recs if r.get("parts")]
+            if len(broken) > 1:
+                raise ValueError(f"sentences {broken[0]['id']} and {broken[1]['id']} both run over a break; highlight the sentences one by one")
+            broken = broken[0] if broken else None
+            column = bool(broken and broken.get("column"))
+            if {r["page"] for r in recs} - {first, first + (broken is not None and not column)}:
                 raise KeyError("ids span more than one page")
+            if broken:   # over the page break. A highlight has the words of both pages, a note stands beside the first ones
+                at = recs.index(broken)
+                parts = [" ".join([r["text"] for r in recs[:at]] + broken["parts"][:1]), " ".join(broken["parts"][1:] + [r["text"] for r in recs[at + 1:]])]
+                here = page_index(first - 1)
+                if not over_break(here, here if column else page_index(first), parts, broken.get("lines")):
+                    raise ValueError(f"the words of {ids[0]}–{ids[-1]} do not stand together on page{f' {first}' if column else f's {first} and {first + 1}'}; "
+                                     "highlight the sentences one by one")
+                return dict(item, page=first, text=" ".join(r["text"] for r in recs), parts=parts, lines=broken.get("lines"), column=column) if kind == "highlight" else \
+                    dict(item, page=first, **before_break(here, parts, broken.get("lines")))
             text = " ".join(r["text"] for r in recs)
             matches = page_index(recs[0]["page"] - 1).count(text)
-            if not matches:
+            if not matches:   # spelled a little otherwise on the page (a sign that is missing there): where its citation leads
+                near, ratio = page_index(first - 1).closest(text) if len(recs) == 1 else (None, 0.0)
+                if near and ratio >= SENTENCE_SIMILARITY and page_index(first - 1).count(spell(near)) == 1:
+                    return dict(item, **{"page": first, "text" if kind == "highlight" else "anchor": spell(near)})
                 raise ValueError(_unmatched_ids(page_index(recs[0]["page"] - 1), ids, recs))
             if not item.get("occurrence") and matches > 1 and (len(recs) != 1 or matches != recs[0]["same_text_count"]):
                 raise ValueError(f"ambiguous sentence id: {matches} passages match; set occurrence explicitly after checking the page")
@@ -1241,6 +1596,25 @@ def build(cfg, obstacles=None):
             fields["occurrence"] = recs[0]["occurrence"]
         return dict(item, **fields)
 
+    def before_break(page, parts, lines):
+        """The anchor of a note to a sentence over the page break: its words on the first page."""
+        places, at = page.places(parts[0]), beside_break(page, parts[0], (lines or [None])[0])
+        return {"anchor": parts[0], "occurrence": places.index(at) + 1 if at in places else 1}
+
+    def listed_parts(page, text):
+        """The pieces (parts, lines, column) of the words an entry gives instead of an id, when they are of a sentence over a
+        break and stand on both sides of it: the sentence, a part of it, or its first and last words."""
+        ends = [norm_str(s) for s in SPAN_SEP.split(text) if norm_str(s)]
+        for r in listed().values() if len(ends) in (1, 2) else ():
+            if not r.get("parts") or r["page"] != page:
+                continue
+            half, whole = len(norm_str(r["parts"][0])), "".join(norm_str(s) for s in r["parts"])
+            start = whole.find(ends[0])
+            end = whole.find(ends[-1], start + (len(ends[0]) if len(ends) == 2 else 0)) + len(ends[-1])
+            if 0 <= start < half < end and end - start >= sum(map(len, ends)):
+                return [cut_after(r["parts"][0], start)[1].strip(), cut_after(r["parts"][1], end - half)[0].strip()], r.get("lines"), bool(r.get("column"))
+        return None, None, False
+
     for h in cfg.get("highlights", []):
         h = resolve(h, "highlight")
         if h is None:
@@ -1255,7 +1629,13 @@ def build(cfg, obstacles=None):
             continue
         pi = page_index(p)
         occ = int(h.get("occurrence") or 0) or None   # 1-based; None: the first occurrence, ambiguity is reported
-        ws, reason, snapped = pi.match(h["text"], occ or 1), None, None
+        ws, reason, snapped, both, next_ws = pi.match(h["text"], occ or 1), None, None, None, None
+        if not ws:
+            parts, lines, column = (h["parts"], h["lines"], h["column"]) if h.get("parts") else listed_parts(p + 1, h["text"])
+            if parts and (column or (p + 1 < len(doc) and not doc[p + 1].rotation % 360)):
+                both = over_break(pi, pi if column else page_index(p + 1), parts, lines)
+            if both:
+                ws, next_ws = (both[0] + both[1], None) if column else both
         if not ws:
             parts = [s for s in SPAN_SEP.split(h["text"]) if s]
             if len(parts) == 2:                      # "first words … last words" selects the span between the anchors
@@ -1278,7 +1658,7 @@ def build(cfg, obstacles=None):
                         best_ws, best_r, best_p = cand, r2, q
             if best_ws:
                 entry["similarity"] = round(best_r, 2)
-                entry["closest"] = " ".join(w[4] for w in best_ws)[:300]
+                entry["closest"] = spell(best_ws)[:300]
                 if best_p != p:
                     entry["hint"] = f"the closest passage is on page {best_p + 1}"
                 elif cfg.get("snap") and not occ and best_r >= 0.95:
@@ -1286,19 +1666,27 @@ def build(cfg, obstacles=None):
             if not ws:
                 missed.append(entry); continue
         rects = pi.position_rects(ws)
-        top = int(round(pi.H - rects[0][3]))
+        top = max(0, int(round(pi.H - rects[0][3])))
         # colour precedence: explicit "color", then named "level" (resolved through cfg["levels"]), then legacy core/other;
         # written in lower case, the only form Zotero takes
         color = zotero_color(h.get("color") or cfg.get("levels", {}).get(h.get("level", ""), None) or
                              (cfg["core_color"] if h.get("core") else cfg["other_color"]))
         ann = {"type": h.get("type", "highlight") if h.get("type") in ("highlight", "underline") else "highlight",
-               "color": color, "text": " ".join(w[4] for w in ws), "comment": h.get("comment", ""), "pageLabel": pi.label(),
+               "color": color, "text": text_of(pi, ws), "comment": h.get("comment", ""), "pageLabel": pi.label(),
                "sortIndex": f"{p:05d}|{pi.offset(ws[0]):06d}|{top:05d}", "position": {"pageIndex": p, "rects": rects}}
+        if next_ws:   # as Zotero keeps a passage selected over a page break
+            ann["position"]["nextPageRects"] = page_index(p + 1).position_rects(next_ws)
+            ann["text"] = over_line(ann["text"], text_of(page_index(p + 1), next_ws), words)
+        printed = " ".join(w[4] for w in ws)   # as versions before stored it
+        if not next_ws and printed != ann["text"]:
+            ann["printed"] = printed
         if _item_tags(cfg, h):
             ann["tags"] = _item_tags(cfg, h)
         if snapped:
             ann["snapped"] = snapped
-        n = pi.count(ann["text"])
+        n = 0 if both else max(pi.count(ann["text"]), pi.count(h["text"]))
+        if n > 1:
+            ann["repeated"] = True                # which of them it is, only its place says (is_repeated)
         if n > 1 and not occ:                     # the first occurrence was highlighted without being asked for
             ann["occurrences"] = n
         out.append(ann)
@@ -1348,13 +1736,21 @@ def build(cfg, obstacles=None):
         out.append(ann)
         region_rects.setdefault(p, []).append(rect)
     page_sizes = [(pg.rect.width, pg.rect.height, pg.transformation_matrix.a) for pg in doc] if cfg.get("summaries") else []
-    specs = []
+    specs, entries = [], collections.Counter()
     for s in cfg.get("summaries", []):
         s = resolve(s, "summary") if isinstance(s, dict) else s
         if s is None:
             continue
         try:
-            specs.append(normalise_summary(s, cfg, page_sizes))
+            sp = normalise_summary(s, cfg, page_sizes)
+            # which entry of the configuration it is, whatever its words and its place: the sentence it belongs to (written_as)
+            which = _fingerprint("summary", sp["page"], sp["place"], " ".join((sp["anchor"] or "").split())[:120], sp["occurrence"])
+            entries[which] += 1
+            sp["entry"] = which if entries[which] == 1 else f"{which}#{entries[which]}"
+            if sp["anchor"] and not doc[sp["page"]].rotation % 360 and not page_index(sp["page"]).places(sp["anchor"]):
+                parts, lines, _ = listed_parts(sp["page"] + 1, sp["anchor"])
+                sp.update(before_break(page_index(sp["page"]), parts, lines) if parts else {})
+            specs.append(sp)
         except ValueError as e:
             item = s if isinstance(s, dict) else {}
             missed.append({"kind": "summary", "page": item.get("page"), "anchor": item.get("anchor"), "reason": str(e)})
@@ -1382,22 +1778,23 @@ def build(cfg, obstacles=None):
         page = doc[p]; H = page.rect.height
         shape = page.new_shape()
         for a in out:
-            if a["position"]["pageIndex"] != p:
+            rects = page_rects(a["position"]).get(p)
+            if not rects:
                 continue
             rgb = tuple(int(a["color"][i:i + 2], 16) / 255 for i in (1, 3, 5))
             if a["type"] == "highlight":
-                for x0, y0, x1, y1 in a["position"]["rects"]:
+                for x0, y0, x1, y1 in rects:
                     shape.draw_rect(pymupdf.Rect(x0, H - y1, x1, H - y0))
                 shape.finish(color=None, fill=rgb, fill_opacity=0.45)
             elif a["type"] == "underline":
-                for x0, y0, x1, y1 in a["position"]["rects"]:
+                for x0, y0, x1, y1 in rects:
                     shape.draw_line(pymupdf.Point(x0, H - y0 + 1), pymupdf.Point(x1, H - y0 + 1))
                 shape.finish(color=rgb, width=1.2)
             elif a["type"] == "note":
-                x0, y0, x1, y1 = a["position"]["rects"][0]
+                x0, y0, x1, y1 = rects[0]
                 shape.draw_rect(pymupdf.Rect(x0, H - y1, x1, H - y0)); shape.finish(color=rgb, fill=rgb, fill_opacity=0.6)
             else:
-                x0, y0, x1, y1 = a["position"]["rects"][0]
+                x0, y0, x1, y1 = rects[0]
                 afs = float(a["position"].get("fontSize", fs)); aline_h = afs * 1.5
                 fr = pymupdf.Rect(x0, H - y1, x1, H - y0)
                 shape.draw_rect(fr); shape.finish(color=(0.8, 0.8, 0.9), width=0.3)
@@ -1414,6 +1811,8 @@ def build(cfg, obstacles=None):
             transforms[p] = user_space_matrix(doc[p])
         matrix = transforms[p]
         pos["rects"] = [transform_rect(r, matrix) for r in pos["rects"]]
+        if pos.get("nextPageRects"):
+            pos["nextPageRects"] = [transform_rect(r, user_space_matrix(doc[p + 1])) for r in pos["nextPageRects"]]
         if "fontSize" in pos and matrix.a != 1:
             pos["fontSize"] *= matrix.a
     doc.close()  # the document is never saved; the PDF file remains unchanged
@@ -1564,8 +1963,9 @@ def _covered(tok, text_tokens, text_words=(), acronyms=(), prefix=True):
     """Numbers and digit-bearing names require exact matches; words allow inflections, and an abbreviation (one of
     `acronyms`) is covered by the words it abbreviates (FNO: Fourier neural operator). `prefix`: a three-letter word may
     abbreviate a longer word of the text (dim: dimension; not a name in capitals, SAM for sampling)."""
-    if any(c.isdigit() for c in tok):
-        return tok in text_tokens
+    if any(c.isdigit() for c in tok):   # or a name the text has words joined to: ResNet-50 of ResNet-50-based, GPT-3.5 of GPT-3.5-turbo
+        return tok in text_tokens or (any(c.isalpha() for c in tok)
+                                      and any(u.startswith(tok + "-") and u[len(tok):].replace("-", "").isalpha() for u in text_tokens))
     if tok in text_tokens or tok + "s" in text_tokens or tok + "es" in text_tokens or tok.rstrip("s") in text_tokens:
         return True
     if any(_stem(tok) == _stem(u) for u in text_tokens):
@@ -1598,10 +1998,88 @@ NUMBER_WORDS = dict(zip("zero one two three four five six seven eight nine ten e
                         "seventeen eighteen nineteen twenty".split(), range(21)),
                     thirty=30, forty=40, fifty=50, sixty=60, seventy=70, eighty=80, ninety=90)
 NUMBER_WORD_RE = re.compile(r"\b(" + "|".join(NUMBER_WORDS) + r")(?:e?s)?\b", re.I)   # threes, sixes: the digit
+# numbers written out in several words: two hundred and fifty, a hundred, twenty-one (_spelled_numbers reads the others)
+_ONES = "one|two|three|four|five|six|seven|eight|nine"
+_SMALL = rf"(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:{_ONES}))?|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|{_ONES})"
+SPELLED_RE = re.compile(rf"\b(?:(?P<hundreds>an?|{_SMALL})[- ]hundred(?:(?:[- ]and)?[- ](?P<rest>{_SMALL}))?|(?P<small>(?:twen|thir|for|fif|six|seven|eigh|nine)ty[- ](?:{_ONES})))\b", re.I)
+ORDINALS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth "
+                    "seventeenth eighteenth nineteenth twentieth".split(), range(1, 21)), thirtieth=30, fortieth=40, fiftieth=50, hundredth=100, thousandth=1000)
+ORDINAL_RE = re.compile(rf"\b(?:(?P<tens>twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[- ])?(?P<ordinal>{'|'.join(ORDINALS)})\b", re.I)
+_COUNT = rf"(?P<count>an?|\d+|{_SMALL})"
+SHARE_RE = re.compile(rf"\b(?:(?P<whole>\d+|{_SMALL})[- ]and[- ])?(?:{_COUNT}[- ])?(?P<part>hal(?:f|ves|ved|ving)|quarters?|(?:{'|'.join(o for o in ORDINALS if o not in ('first', 'second'))})s?)\b", re.I)
+OUT_OF_RE = re.compile(rf"\b{_COUNT}\s+(?:in|out\s+of)\s+(?:every\s+)?(?P<of>\d+|{_SMALL})\b", re.I)
+TIMES_RE = re.compile(rf"\b(?:(?P<n>\d+|{_SMALL})[- ]?fold|(?P<word>twice|doubl(?:e[ds]?|ing)|two-?fold|thrice|tripl(?:e[ds]?|ing)|quadrupl(?:e[ds]?|ing)))\b", re.I)
+MANY_RE = re.compile(rf"\b{_COUNT}\s+(?P<what>dozen|orders?\s+of\s+magnitude)\b", re.I)
+
+
+def _word_value(word):
+    """The number a word or two stand for: a, seven, forty-two, 12."""
+    if word.isdigit():
+        return int(word)
+    return 1 if word.lower() in ("a", "an") else sum(NUMBER_WORDS[w] for w in re.split(r"[- ]", word.lower()))
+
+
+def _shares(count, of):
+    """A share as a translation may write it: 2/3, 0.67, 67%, 66.7%."""
+    if not of:
+        return []
+    value = Decimal(count) / Decimal(of)
+    digits = lambda v: format(v.normalize(), "f")
+    return ([f"{count} / {of}"] + [digits(round(value, n)) for n in (1, 2, 3, 4) if round(value, n)]
+            + [digits(round(value * 100, n)) + "%" for n in (0, 1, 2) if round(value * 100, n)])
+
+
+def _powers(text):
+    """The numbers of a sentence as powers and without them: 1e-4 as 10-4, 1.2 × 10^6 (whose text may be 1.2 × 106) as
+    1200000, 64 × 64 × 64 as 643 (64³)."""
+    out = []
+    for m in re.finditer(r"(?<![\w.])\d+(?:\.\d+)?[eE]([+−-]?)0*(\d{1,2})(?!\w)", text):
+        out += [f"10{'-' if m[1] in ('-', '−') else ''}{m[2]}", f"10 {m[2]}"]
+    for m in re.finditer(r"(?<![\w.])(\d+(?:\.\d+)?)\s*[×x·]\s*10\s?\^?\s?([−-]?)(\d{1,2})(?![\d.,]*\d)", text):
+        out.append(format(Decimal(m[1]).scaleb(-int(m[3]) if m[2] else int(m[3])), "f"))
+    for m in re.finditer(r"(?<![\w.])(\d+)((?:\s*[×x]\s*\1(?![\d.]))+)", text):
+        out.append(m[1] + str(1 + len(re.findall(r"[×x]", m[2]))))
+    return out
+
+
+def _spelled_numbers(text):
+    """What the numbers written out in a sentence may be as digits in its translation: shares (two thirds, a quarter, half, one
+    in five), ordinals (the fifth), factors (twice, tenfold, an order of magnitude) and dozens."""
+    out = []
+    for m in SHARE_RE.finditer(text):
+        part = m["part"].lower()
+        of = 2 if part.startswith("hal") else 4 if part.startswith("quarter") else ORDINALS[part[:-1] if part.endswith("s") else part]
+        if not m["count"] and part != "quarter" and not part.startswith("hal"):   # the tenth: an ordinal
+            continue
+        count = _word_value(m["count"]) if m["count"] else 1
+        out += _shares(count, of)
+        if m["whole"]:
+            out.append(format((_word_value(m["whole"]) + Decimal(count) / Decimal(of)).normalize(), "f")[:6])
+        scale = re.match(rf"\s+(?:of\s+)?an?\s+({SCALE_WORD})\b", text[m.end():], re.I)   # half a million
+        if scale:
+            out.append(f"{Decimal(count) / Decimal(of)} {scale[1]}")
+    for m in OUT_OF_RE.finditer(text):
+        count, of = _word_value(m["count"]), _word_value(m["of"])
+        if 0 < count < of:
+            out += _shares(count, of)
+    for m in ORDINAL_RE.finditer(text):
+        out.append(str((NUMBER_WORDS[m["tens"].lower()] if m["tens"] else 0) + ORDINALS[m["ordinal"].lower()]))
+    for m in TIMES_RE.finditer(text):
+        word = (m["word"] or "").lower()
+        out.append(str(_word_value(m["n"]) if m["n"] else 2 if word.startswith(("tw", "do")) else 3 if word.startswith("t") else 4))
+    for m in MANY_RE.finditer(text):
+        count = _word_value(m["count"])
+        out += [str(12 * count)] if m["what"].lower() == "dozen" else ["10", str(10 ** min(count, 12))]
+    if re.search(r"\ba\s+dozen\b", text, re.I):
+        out.append("12")
+    return list(dict.fromkeys(out))
+
+
 SECOND_UNITS = {"": "s", "milli": "ms", "micro": "us", "nano": "ns"}
 SECONDS_RE = re.compile(r"(\d[KMB]?)(?:\s*-\s*|\s+)(milli|micro|nano)?sec(?:ond)?s?\b(?![- ](?:order|stage|derivative))", re.I)
 SHARED_UNIT_RE = re.compile(r"(?<![A-Za-z0-9_.,])(\d+(?:\.\d+)?[KMB]?)\s*(?:to|and|or|[-–−])\s*(\d+(?:\.\d+)?[KMB]?)\s*([nmuμ]?s)(?![A-Za-z0-9])")
 SHARED_PERCENT_RE = re.compile(r"(?<![\w.,])((?:\d+(?:\.\d+)?,\s+)*\d+(?:\.\d+)?,?\s*(?:to|and|or|versus|vs\.?|[-–−])\s*)(\d+(?:\.\d+)?\s*%)", re.I)
+GLUED_NAME_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z]+\d+(?=(?:[a-z]{3}|[A-Z]{3}))|[A-Z]{2,}(?=(?:hour|day|year|second|minute|memor|node|core)|\d{3}))((?:[a-z]{3,}|[A-Z]{3,}s?|\d{3,}))(?![A-Za-z0-9])")
 FACTOR_RE = re.compile(r"\d\s?[x×](?![A-Za-z0-9])|\b(?:times|fold)\b", re.I)
 POINTS_RE = re.compile(r"(\d)\s*(?:个|個)?(?:百分点|百分點|ポイント|퍼센트\s?포인트)")   # percentage points
 FRACTION_RE = re.compile(r"(?<=\d)\s*(?=[千万萬亿億]+分之|[천만억]+분의)")                  # before 千分之一, 천분의 일
@@ -1624,6 +2102,7 @@ def _text_variants(text, comment=""):
     alt = re.sub(r"([A-Za-z0-9])[- ]?squared\b", r"\g<1>2", alt)
     alt = re.sub(r"([A-Za-z0-9])[- ]?cubed\b", r"\g<1>3", alt)
     alt = re.sub(r"([A-Za-z]{2,})\.(?=\d)", r"\1. ", alt)
+    alt = SPELLED_RE.sub(lambda m: str(_word_value(m["small"]) if m["small"] else 100 * _word_value(m["hundreds"]) + (_word_value(m["rest"]) if m["rest"] else 0)), alt)
     # a number word, its plural as well (the threes), but not "the ones" or "tens of": no number
     alt = NUMBER_WORD_RE.sub(lambda m: m[0] if m[0].lower() in ("ones", "tens") else str(NUMBER_WORDS[m[1].lower()]), alt)
     # the plural of a digit after a preposition or an article (errors on 3s), which a seconds reading would hide; 5s
@@ -1638,8 +2117,10 @@ def _text_variants(text, comment=""):
     # share, with each (from 5.6 to 64 s, 1K–8K s)
     # (more: these readings are added to the text, whose own numbers stay)
     seconds = SECONDS_RE.sub(lambda m: f"{m[1]} {SECOND_UNITS[(m[2] or '').lower()]}", alt)
-    more = [seconds] if seconds != alt else []
+    more = ([seconds] if seconds != alt else []) + _spelled_numbers(text) + _powers(text)
     more += [f"{m[1]} {m[3]}" for m in SHARED_UNIT_RE.finditer(seconds)]
+    # a name joined to the word or the number after it, whose space or hyphen the text lost: A100hours, GPUhours, V100GPU, RTX4090
+    more += [f"{a} {b}" for a, b in GLUED_NAME_RE.findall(text)]
     # the percent sign a list shares, with each of its numbers (82.7, 82.9 and 80.3 percent)
     more += [n + "%" for m in SHARED_PERCENT_RE.finditer(alt) for n in re.findall(r"\d+(?:\.\d+)?", m[1])]
     # a range whose dash the extraction set as a minus sign (k = 1 −8): two whole numbers, the second one larger
@@ -1813,14 +2294,14 @@ STYLE_SYMBOL_RE = re.compile(r"[→←↑↓⇒①-⑳【】]")            # arr
 LABEL_RE = re.compile(r"^[^：:，,。.]{1,12}(?:(?<!\d)(?<!\d\s)[：:]|[：:](?!\s?\d))\s*\S")   # "label: content" (not 3:1, 3：1, 3 : 1)
 # a tag as markup writes it: <em>, </span>, <br/>, <span class="x">; not the comparisons in "x<y，则 f(x)>f(y)"
 MARKUP_TAG_RE = re.compile(r"</?([a-zA-Z][a-zA-Z0-9]*)(?:\s+[a-zA-Z][\w:-]*\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'<>]+))*\s*/?>")
+LISTED_NUMBER_RE = re.compile(r"\[#\d+(?:\s*[-–—,，、]\s*#?\d+)*\]|第\s*\d+(?:\s*[-–—~、,，和与與至到及]\s*(?:第\s*)?\d+)*\s*(?:个\s*句子|句|文(?![献獻章脉脈本件字档檔]))"
+                              r"|句子\s*\d+(?!\d|\s*[个個条條%])|문장\s*\d+(?!\d)|\bSatz\s+\d+(?!\d)"
+                              r"|\b[Ss]entences?\s+(?:no\.\s*)?#?\d+(?!\d)(?:\s*(?:,|and|to|–|-)\s*\d+(?!\d))*(?!\s*(?:of|in|tokens|words|characters|samples|examples|pairs|or)\b)")
+COUNTED_IN = ("摘要", "引言", "结论", "結論", "正文", "附录", "附錄", "讨论", "討論", "图注", "圖注", "表注", "部分", "段", "段落", "节", "節", "页", "頁",
+              "章", "的", "の")   # 摘要第 2 句: one the reader finds by counting
 MATH_FORMAT_RE = re.compile(r"\^|_\{|(?:\b10|\de)−\d")        # ^, _{ or a bare minus exponent instead of <sup>/<sub>
 MATH_NODE_RE = re.compile(r'<(?:span|pre) class="math">(.*?)</(?:span|pre)>', re.S)
 READER_TAGS = {"b", "i", "sub", "sup"}                        # the only tags the reader renders in comments
-
-
-def _overlaps(rect, rects, tol=2.0):
-    """True when `rect` shares more than `tol` points in both directions with one of `rects`."""
-    return any(min(rect[2], o[2]) - max(rect[0], o[0]) > tol and min(rect[3], o[3]) - max(rect[1], o[1]) > tol for o in rects)
 
 
 def _label_colon(comment):
@@ -1847,11 +2328,8 @@ def _existing_rects(listing, keep_own=False):
     for a in (listing or {}).get("annotations", []):
         if not keep_own and set(a.get("tags") or []) & OWN_TAGS:
             continue
-        pos = parse_position(a.get("position"))
-        rs = position_rects(pos)
-        if pos.get("pageIndex") is None or not rs:
-            continue
-        rects.setdefault(int(pos["pageIndex"]), []).append((a.get("key"), rs))
+        for page, rs in page_rects(parse_position(a.get("position"))).items():
+            rects.setdefault(page, []).append((a.get("key"), rs))
     return rects
 
 
@@ -1906,7 +2384,8 @@ def _listed_as(text, listed):
     if full == listed:
         return True
     cut = max(len(listed), len(listed.encode("utf-16-le", "surrogatepass")) // 2) >= 76
-    return cut and full.startswith(listed[:-1])
+    full, listed = (s.translate(LIGATURES).translate(HYPHENS).replace("- ", "").replace("-", "") for s in (full, listed))   # versions before kept the words lines break and ligatures
+    return full == listed or (cut and full.startswith(listed[:-1]))
 
 
 def _text_defects(s, page=False):
@@ -1931,6 +2410,15 @@ def _text_defects(s, page=False):
     if "\n" in s:
         found.append(("line_break", "hard line break"))
     return found
+
+
+def _listed_number(text):
+    """How a note names a sentence by its number in the list, which its reader does not have, or None."""
+    for m in LISTED_NUMBER_RE.finditer(text):
+        few = max(map(int, re.findall(r"\d+", m[0]))) < 4   # "the first three sentences": hardly the list's, which starts with the title
+        if m[0][0] == "[" or not (few or (m[0][0] == "第" and text[:m.start()].rstrip().endswith(COUNTED_IN))):
+            return m[0]
+    return None
 
 
 def _letters(text):
@@ -1971,14 +2459,15 @@ def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
     """Mechanical style checks on the generated annotations and the note; each finding is a warning.
 
     Checked: display defects in comments and margin texts (raw LaTeX, ^/_ exponents, tags the reader does not
-    render, hard line breaks), label-colon margin notes and arrows or circled numbers in them, `banned_phrases`, highlights
+    render, hard line breaks), label-colon margin notes and arrows or circled numbers in them, notes that name a sentence by its
+    number in the list (`sentence_number`), `banned_phrases`, highlights
     that duplicate or intersect each other, highlights that overlap annotations already in Zotero (the tool's
     own earlier ones excepted unless `cleanup` is false), text the tool already wrote on the same page when `cleanup` is
     false (`duplicate_existing`), the tool's annotations that the user changed in Zotero and a rewrite with `cleanup` would
     delete, or change in what the user changed (`user_edit`; `plan`: the rewrite in place, else they are deleted and
     written again), highlights without the translation the others or the notes' language call for (`no_translation`,
     unless `comments` is false), the number of core-coloured highlights against `core_range` (advisory: it does not
-    block --apply), a reading note without its <h1> title (`note_title`), and mathematics in the note (a double
+    block --apply; reported above it and under half of its lower end, less in a paper of under eight pages), a reading note without its <h1> title (`note_title`) or that cites a sentence there is not (`note_citation`), and mathematics in the note (a double
     backslash inside a math node, LaTeX outside one).
     """
     warnings = []
@@ -1986,7 +2475,7 @@ def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
     banned = [b for b in (cfg.get("banned_phrases") or []) if b]
     marks = [a for a in annotations if a["type"] in ("highlight", "underline")]
     # what the tool wrote earlier and a run without cleanup keeps: the same text again on the same page is a duplicate
-    earlier = {} if cfg.get("cleanup", False) else _own_texts(listing)
+    earlier = _own_texts({"annotations": cfg["_others"]}) if cfg.get("_others") else {} if cfg.get("cleanup", False) else _own_texts(listing)
 
     def warn(kind, a, reason):
         label = a.get("text") if a["type"] in ("highlight", "underline") else a.get("comment", "")
@@ -2006,22 +2495,23 @@ def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
             warn("label", a, "label-colon form; write a sentence")
         if not is_mark and STYLE_SYMBOL_RE.search(comment):
             warn("symbol", a, "arrows, circled numbers or bracket tags; write a sentence")
+        named = None if is_mark else _listed_number(TAG_RE.sub("", comment))
+        if named:
+            warn("sentence_number", a, f"names a sentence by its number in the list ({named}), which the reader does not have; say what it states")
         hits = [b for b in banned if b in TAG_RE.sub("", comment)]
         if hits:
             warn("banned_phrase", a, "contains: " + ", ".join(hits))
         if is_mark and not same:
-            page, rects = a["position"]["pageIndex"], a["position"]["rects"]
-            for key, rs in existing.get(page, []):
-                if any(_covers(r, rs) for r in rects):
-                    warn("user_overlap", a, f"overlaps an existing annotation ({key})")
-                    break
+            key = next((key for page, rects in page_rects(a["position"]).items() for key, rs in existing.get(page, []) if any(_covers(r, rs) for r in rects)), None)
+            if key:
+                warn("user_overlap", a, f"overlaps an existing annotation ({key})")
     for i, a in enumerate(marks):
         for b in marks[i + 1:]:
-            if a["position"]["pageIndex"] != b["position"]["pageIndex"]:
+            if abs(a["position"]["pageIndex"] - b["position"]["pageIndex"]) > 1:
                 continue
-            if a["position"]["rects"] == b["position"]["rects"]:
+            if a["position"] == b["position"]:
                 warn("duplicate", b, "the same span is highlighted twice")
-            elif any(_covers(r, b["position"]["rects"]) for r in a["position"]["rects"]):
+            elif share_place(a["position"], b["position"]):
                 warn("overlap", b, "intersects another highlight: " + a["text"][:40])
     last = _last_write(cfg)
     if cfg.get("cleanup", False):   # a rewrite would undo what the user changed in the tool's annotations since they were written
@@ -2037,8 +2527,10 @@ def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
                 warnings.append(_user_edit(old, changes, "undo"))
             elif old.get("key") not in stays:
                 warnings.append(_user_edit(old, changes, "delete"))
+            elif old["key"] in plan["reworded"]:
+                warnings.append(_user_edit(old, changes, "reword"))
             else:   # changed in place in the configuration's fields: the user's tags and page label stay
-                fields = stays[old["key"]]
+                fields = {f: v for f, v in stays[old["key"]].items() if f != "text" or not _listed_as(v, " ".join((old.get("text") or "").split()))}
                 clash = {w: c for w, c in changes.items() if any(f in fields for f in CLASHES.get(w, ())) or (w == "other" and fields)}
                 if clash:
                     warnings.append(_user_edit(old, clash, "undo"))
@@ -2059,7 +2551,14 @@ def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
         lo, hi = cfg["core_range"]
         core = cfg["core_color"].lower()
         n = sum(1 for a in marks if a["color"].lower() == core)
-        if not lo <= n <= hi:
+        try:
+            with pymupdf.open(cfg["pdf"]) as doc:
+                pages = min(len(doc), 8)   # the range is of a whole paper: fewer in one of a few pages
+        except Exception:   # no PDF at hand
+            pages = 8
+        # which sentences are core is told by what they say, and none is made core for the count: only far too few are worth a word
+        least = -(-lo * pages // 16)
+        if not least <= n <= hi:
             warnings.append({"kind": "core_count", "page": None, "text": None,
                              "reason": f"{n} highlights in the core colour {core}; core_range is {lo}-{hi}"})
     # the note starts with its <h1>, after whitespace, comments and Zotero's <div data-schema-version> wrapper
@@ -2088,6 +2587,16 @@ def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
         rest = MATH_NODE_RE.sub(" ", note_html)
         if re.search(r"\$\$|\$[^$\n]+\$", rest):
             nwarn("LaTeX outside a math node is displayed as source")
+        rest = re.sub(r"<(code|pre)\b.*?</\1>", " ", rest, flags=re.S | re.I)
+        lost = NOTE_CITE_RE.search(rest)   # reading_note made links of the others
+        if lost:
+            warnings.append({"kind": "note_citation", "page": None, "text": "reading note",
+                             "reason": f"{lost[0]} names a sentence that sentences.txt does not have; give the number of the sentence it comes from, or none"})
+            rest = NOTE_CITE_RE.sub(" ", rest)
+        named = _listed_number(TAG_RE.sub(" ", rest))
+        if named:
+            warnings.append({"kind": "sentence_number", "page": None, "text": "reading note",
+                             "reason": f"names a sentence by its number in the list ({named}), which the reader does not have; say what it states"})
         hits = [b for b in banned if b in TAG_RE.sub(" ", rest)]
         if hits:
             warnings.append({"kind": "banned_phrase", "page": None, "text": "reading note", "reason": "contains: " + ", ".join(hits)})
@@ -2097,28 +2606,24 @@ def check_style(annotations, cfg, listing=None, note_html=None, plan=None):
 def check_cleanup(annotations, cfg, listing, config_path):
     """With cleanup: true, the tool's annotations the cleanup would delete that this configuration does not account for:
     neither created (or replaced) by the configuration file's last write, which out_dir/applied_keys.json records with
-    the file's path, nor held again by the new set (on the same page a highlight or underline with the same text, a
+    the file's path (own_record), nor held again by the new set (on the same page a highlight or underline with the same text, a
     margin or sticky note with the same comment, or one of the same kind over it). Written by another configuration, they
     would be lost: one `cleanup_other` finding names them, and --accept cleanup_other lets a complete redo the user asked
     for through."""
     if not cfg.get("cleanup", False) or not listing:
         return []
-    try:
-        record = json.loads(read_text(os.path.join(cfg["out_dir"], "applied_keys.json")))
-    except (OSError, ValueError):
-        record = None
-    same = lambda p: os.path.normcase(os.path.abspath(p))
-    mine = set()
-    if isinstance(record, dict) and isinstance(record.get("config"), str) and same(record["config"]) == same(config_path):
-        mine = set().union(*(record.get(k) or [] for k in ("createdKeys", "updatedKeys", "keptKeys", "replacedKeys")))
+    record = own_record(_last_write(cfg), config_path)
+    mine = recorded_keys(record) | set(record.get("replacedKeys") or []) | set(record.get("deleted") or {})   # restored since
+    strangers = others_wrote(_last_write(cfg), config_path)
 
     def held(old):
         pos = parse_position(old.get("position"))
         mark = old.get("type") in ("highlight", "underline")
         body = _brief(old.get("text") if mark else old.get("comment"))
-        return any(a["position"]["pageIndex"] == pos.get("pageIndex") and (a["type"] in ("highlight", "underline")) == mark
-                   and ((body and _listed_as(a.get("text") if mark else a.get("comment"), body))
-                        or any(_overlaps(r, pos.get("rects") or []) for r in a["position"].get("rects") or []))
+        return any((a["type"] in ("highlight", "underline")) == mark
+                   and ((a["position"]["pageIndex"] == pos.get("pageIndex") and body and not (mark and is_repeated(a))
+                         and _listed_as(a.get("text") if mark else a.get("comment"), body))
+                        or ((mark or old.get("key") not in strangers) and share_place(a["position"], pos)))
                    for a in annotations)
     other = [a for a in listing.get("annotations", []) if set(a.get("tags") or []) & OWN_TAGS and a.get("key") not in mine and not held(a)]
     if not other:
@@ -2133,12 +2638,136 @@ def check_cleanup(annotations, cfg, listing, config_path):
 
 
 def _last_write(cfg):
-    """What the output folder's last write left (applied_keys.json); {} without one."""
+    """What the output folder's last write left (applied_keys.json); {} without one. A run that has read what is in Zotero
+    holds it as settled() leaves it (cfg["_record"])."""
+    if cfg.get("_record") is not None:
+        return cfg["_record"]
     try:
         record = json.loads(read_text(os.path.join(cfg["out_dir"], "applied_keys.json")))
     except (OSError, ValueError, KeyError):
         return {}
     return record if isinstance(record, dict) else {}
+
+
+def _same_file(a, b):
+    return isinstance(a, str) and isinstance(b, str) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+# what a record keeps of one configuration: the keys its last write left and replaced, those it was to change or delete and
+# could not (pendingKeys), whether it was a first part (preview), and the fields of those the user deleted since
+ACCOUNT_KEYS = ("createdKeys", "updatedKeys", "keptKeys", "pendingKeys")
+OTHER_RECORDS = 40   # the other configurations a record keeps, the latest ones
+
+
+def own_record(last, config_path):
+    """What the output folder's record (_last_write) keeps of this configuration's last write: the record itself, or its entry
+    under `others` when another configuration (a chat's) wrote after it; {} when it wrote nothing."""
+    if _same_file(last.get("config"), config_path):
+        return last
+    others = last.get("others")
+    for path, kept in (others.items() if isinstance(others, dict) else ()):
+        if isinstance(kept, dict) and _same_file(path, config_path):
+            return dict({k: last[k] for k in ("printVersion", "written", "notes") if k in last}, config=path, **kept)
+    return {}
+
+
+def other_records(last, config_path, own, removed=()):
+    """The record's `others` once this configuration writes: what each other configuration's last write left, without the keys
+    this write deletes, and with the fields of those the user deleted meanwhile, which the record's own list drops. `own`:
+    the keys of the tool's annotations there are (None: not read)."""
+    kept = last.get("others") if isinstance(last.get("others"), dict) else {}
+    kept = {p: r for p, r in kept.items() if isinstance(r, dict) and not _same_file(p, config_path)}
+    if isinstance(last.get("config"), str) and not _same_file(last["config"], config_path):
+        kept.pop(last["config"], None)
+        kept[last["config"]] = {k: last[k] for k in (*ACCOUNT_KEYS, "replacedKeys", "preview", "deleted") if last.get(k)}
+    out, gone = {}, set(removed)
+    for path, r in list(kept.items())[-OTHER_RECORDS:]:
+        r = dict(r, **{k: [x for x in r[k] if x not in gone] for k in ACCOUNT_KEYS if r.get(k)})
+        deleted = user_deleted(r, own, _written(last)) if own is not None else {}
+        out[path] = dict(r, deleted=deleted) if deleted else r
+    return out
+
+
+def user_deleted(record, own, prints):
+    """The fields of the annotations a configuration's write left that are no longer among the tool's (`own`): the user
+    deleted them. `prints`: the fields the record keeps of its keys (_written)."""
+    deleted = {k: g for k, g in (record.get("deleted") or {}).items() if k not in own}   # but for one that is there again
+    deleted.update({k: prints[k] for k in recorded_keys(record) - own if k in prints})
+    return deleted
+
+
+def intended(out, plan, listing, last, channel):
+    """What a write is about to do, kept in the record before it starts (`intent`): the fields of the annotations it creates,
+    those of the ones it changes as the changes leave them, each with its position, and the keys it deletes. A write that is
+    killed (■) leaves it there for settled()."""
+    old = {o["key"]: o for o in (listing or {}).get("annotations", [])}
+    tags = lambda a: [t for t in a.get("tags") or [] if t not in OWN_TAGS]
+    update = {}
+    for u in (plan or {}).get("update", []):
+        if u["key"] in old:
+            after = _expected(old[u["key"]], u["fields"], channel)
+            update[u["key"]] = dict(_tools_own(_with_tags(written_fields(after, _label_of(u["key"], u["fields"], last)), _tags_after(_tool_tags(u["key"], last), u["fields"])), u["key"], plan, last),
+                                    position={} if "place" in plan["theirs"].get(u["key"], []) else parse_position(after.get("position")),   # {}: the user's place is not the tool's
+                                    **({"entry": out[u["index"]]["entry"]} if out[u["index"]].get("entry") else {}))
+    entry = lambda a: {"entry": a["entry"]} if a.get("entry") else {}
+    return {"create": [dict(_with_tags(written_fields(out[i]), tags(out[i])), position=out[i]["position"], **entry(out[i])) for i in (plan["create"] if plan else range(len(out)))],
+            "update": update, "remove": list(plan["remove"]) if plan else [], "channel": channel}
+
+
+def settled(last, listing):
+    """The record of a write that never finished (`intent`), completed by what is in Zotero: the annotations it created and
+    changed are the tool's own work, and those it deleted were not deleted by the user. The fields are those the write gave
+    them: what the user changed in them since is the user's."""
+    intent = last.get("intent")
+    if not isinstance(intent, dict) or not listing:
+        return last
+    before, made, changed = _written(last), [], []
+    planned = list(intent.get("create") or [])
+    wanted = list(planned)
+    prints, there = dict(before), {a["key"] for a in listing.get("annotations", [])}
+
+    def as_written(f, a):   # its place as Zotero keeps it, whose numbers are rounded, while it is where it was put
+        pos, now = f.get("position") or {}, parse_position(a.get("position"))
+        put = _same_position(pos, now) or _same_position(_stored_position({"type": f.get("type"), "position": pos}), now)
+        return dict({k: v for k, v in f.items() if k != "position"}, **({"place": written_fields(a)["place"]} if put else {}))
+    for a in listing.get("annotations", []):
+        if not set(a.get("tags") or []) & OWN_TAGS:
+            continue
+        k, now = a["key"], written_fields(a)
+        then = (intent.get("update") or {}).get(k)
+        if then:
+            then, was = as_written(then, a), before.get(k) or {}
+            new = [f for f in ("comment", "color", "text", "place") if then.get(f) != was.get(f)]
+            if any(now.get(f) == then.get(f) for f in new):   # it was carried out
+                prints[k] = then
+                changed.append(k)
+        elif k not in prints:
+            same = [w for w in wanted if all(now.get(f) == w.get(f) for f in ("type", "text"))]
+            w = next((w for w in same if as_written(w, a)["place"] == now["place"] and w.get("comment") == now["comment"]),
+                     next((w for w in same if w.get("comment") == now["comment"]),
+                          next((w for w in same if as_written(w, a)["place"] == now["place"]), None)))   # its comment is the user's since
+            if w is not None:
+                wanted.remove(w)
+                prints[k] = as_written(w, a)
+                made.append(k)
+    removed = {k for k in intent.get("remove") or [] if k not in there}
+    record = {k: v for k, v in last.items() if k != "intent"}
+    # those of a batch that Zotero took and that are not there: the user deleted them since (the plugin writes all in one,
+    # the local API fifty at a time)
+    size = 50 if intent.get("channel") == "api" else len(planned) or 1
+    left = {id(w) for w in wanted}
+    took = {i // size for i, w in enumerate(planned) if id(w) not in left}
+    lost = {f"stopped-{i}": {k: v for k, v in w.items() if k != "position"} for i, w in enumerate(planned) if id(w) in left and i // size in took}
+    if lost:
+        record["deleted"] = dict(record.get("deleted") or {}, **lost)
+    if made or changed or removed:
+        for name in ACCOUNT_KEYS:
+            if record.get(name):
+                record[name] = [k for k in record[name] if k not in removed]
+        record.update(printVersion=PRINT_VERSION, written={k: v for k, v in prints.items() if k not in removed},
+                      createdKeys=(record.get("createdKeys") or []) + made,
+                      updatedKeys=(record.get("updatedKeys") or []) + [k for k in changed if k not in recorded_keys(record)])
+    return record
 
 
 def _fingerprint(*parts):
@@ -2163,7 +2792,9 @@ def written_fields(a, label=None):
     and page label, and fingerprints of its comment, its text and its place (page, rectangles, font size and rotation), as
     a listing gives them. `label`: the page label the tool wrote, where the listing's may be one the user set."""
     pos = parse_position(a.get("position"))
-    rest = {k: (round(v, 2) if isinstance(v, (int, float)) else v) for k, v in pos.items() if k not in ("rects", "pageIndex")}
+    rest = {k: (round(v, 2) if isinstance(v, (int, float)) else v) for k, v in pos.items() if k not in ("rects", "nextPageRects", "pageIndex")}
+    if position_rects(pos, "nextPageRects"):
+        rest["nextPageRects"] = [[round(v, 1) for v in r] for r in position_rects(pos, "nextPageRects")]
     return {"type": a.get("type"), "color": (a.get("color") or "").lower(), "pageLabel": a.get("pageLabel") if label is None else label,
             "comment": _annotation_print(a.get("comment") or ""), "text": _annotation_print(a.get("text") or ""),
             "place": _fingerprint(pos.get("pageIndex"), [[round(v, 1) for v in r] for r in position_rects(pos)], sorted(rest.items()))}
@@ -2257,10 +2888,12 @@ def _changes_text(changes):
 
 def _user_edit(old, changes, effect):
     """The user_edit finding of one of the tool's annotations: what the user changed, and what the rewrite would do to it
-    ("delete", or "undo" the changes given)."""
+    ("delete", "reword" the note they marked, or "undo" the changes given)."""
     comment = " ".join((old.get("comment") or "").split())
     if effect == "delete":
         outcome = f"the rewrite would delete it: keep it in the configuration, or {USER_EDIT_ASK}"
+    elif effect == "reword":
+        outcome = f"the rewrite would give it other words: keep “{comment[:300]}” in the configuration, or {USER_EDIT_ASK}"
     else:
         keep = [{"comment": f"its comment “{comment[:300]}”", "color": f"its colour {old.get('color')}", "text": "its text",
                  "place": "its place"}[w] for w in ("comment", "color", "text", "place") if w in changes]
@@ -2268,6 +2901,29 @@ def _user_edit(old, changes, effect):
         outcome = f"the rewrite would undo that: keep {keep} in the configuration, or {USER_EDIT_ASK}"
     return {"kind": "user_edit", "page": page_number(old), "text": _brief(old.get("text") or comment)[:60], "keys": [old.get("key")],
             "reason": f"since the tool wrote this annotation ({old.get('key')}), the user {_changes_text(changes)} in Zotero, and {outcome}"}
+
+
+USERS_STAYS = "it stays as they left it, nothing to correct; only when they ask for the tool's version back, pass --restore with its key"
+
+
+def users_kept(plan, listing, last):
+    """The report's line on each annotation a rewrite leaves as the user changed it (plan["theirs"])."""
+    theirs = (plan or {}).get("theirs") or {}
+    return [{"page": page_number(o), "text": _brief(o.get("text") or o.get("comment"))[:60], "keys": [o["key"]],
+             "reason": f"the user {_changes_text({w: c for w, c in _user_changes(o, last).items() if w in theirs[o['key']]})} in Zotero, and the "
+                       f"configuration did not: {USERS_STAYS}"} for o in (listing or {}).get("annotations", []) if o["key"] in theirs]
+
+
+def note_stays(html, listing, last):
+    """The reading note under the item that this folder wrote with the very words of `html`; None when there is none."""
+    words = _fingerprint(note_body(html))
+    return next((n for n in (listing or {}).get("notes", []) if (_noted(last, n.get("key")) or {}).get("text") == words), None)
+
+
+def changed_note(n, last):
+    """Whether the user changed a listed note since this folder wrote it: its words, its markup, a picture, its title."""
+    noted, html = _noted(last, n.get("key")) or {}, n.get("html")
+    return isinstance(html, str) and (_fingerprint(html) != noted["html"] if noted.get("html") else _fingerprint(note_body(html)) != noted.get("text"))
 
 
 def note_prints(html):
@@ -2304,49 +2960,137 @@ def _stored_position(a):
 
 def _same_position(new, old, tol=0.5):
     """The same page, rectangles within `tol` points, and the same other values (font size, rotation)."""
-    a, b = position_rects(new), position_rects(old)
-    rest = lambda pos: {k: (round(v, 2) if isinstance(v, (int, float)) else v) for k, v in pos.items() if k not in ("rects", "pageIndex")}
-    return (new.get("pageIndex") == old.get("pageIndex") and len(a) == len(b) and rest(new) == rest(old)
-            and all(abs(x - y) <= tol for ra, rb in zip(a, b) for x, y in zip(ra, rb)))
+    rest = lambda pos: {k: (round(v, 2) if isinstance(v, (int, float)) else v) for k, v in pos.items() if k not in ("rects", "nextPageRects", "pageIndex")}
+    near = lambda a, b: len(a) == len(b) and all(abs(x - y) <= tol for ra, rb in zip(a, b) for x, y in zip(ra, rb))
+    return (new.get("pageIndex") == old.get("pageIndex") and rest(new) == rest(old)
+            and all(near(position_rects(new, k), position_rects(old, k)) for k in ("rects", "nextPageRects")))
 
 
-def recorded_keys(last):
-    return set().union(*(last.get(k) or [] for k in ("createdKeys", "updatedKeys", "keptKeys")))
+def recorded_keys(record):
+    return set().union(*(record.get(k) or [] for k in ACCOUNT_KEYS))
 
 
-def shown_scope(listing, last, config_path):
+def own_keys(listing):
+    return {a["key"] for a in (listing or {}).get("annotations", []) if set(a.get("tags") or []) & OWN_TAGS}
+
+
+def shown_scope(listing, record):
     """What a set shown part by part has to do with the annotations there are: the keys its earlier showings wrote (`mine`)
     and still are there, the tool's other ones (`others`: a chat's, another configuration's), which it neither changes nor
-    deletes, and the fields of those of its own that the user deleted meanwhile (`gone`), which do not come back."""
-    going = last.get("config") == config_path and bool(last.get("preview"))
-    own = {a["key"] for a in listing.get("annotations", []) if set(a.get("tags") or []) & OWN_TAGS}
-    recorded = recorded_keys(last) if going else set()
-    prints = _written(last) if going else {}
-    gone = dict(last.get("deleted") or {}) if going else {}
-    gone.update({k: prints[k] for k in recorded - own if k in prints})
-    return {"mine": recorded & own, "others": own - recorded, "gone": gone}
+    deletes, and the fields of those of its own that the user deleted meanwhile (`gone`), which do not come back. `record`:
+    the configuration's (own_record), once a first part of it was shown."""
+    record = record if record.get("preview") else {}
+    own, recorded = own_keys(listing), recorded_keys(record) | set(record.get("deleted") or {})
+    return {"mine": recorded & own, "others": own - recorded, "gone": user_deleted(record, own, _written(record))}
+
+
+def written_again(cfg, listing, last, before):
+    """What a configuration without cleanup holds again of the annotations it wrote itself: it was edited and run once more, so
+    that these are changed in place, and what others wrote (`others`) is left alone as the user's is. None when it holds none of
+    them (new entries only) or they cannot be changed in place."""
+    own = own_keys(listing)
+    mine = own & recorded_keys(before)
+    if not mine or (listing.get("backend") == "plugin" and not listing.get("canUpdate")):
+        return None
+    trial = dict(copy.deepcopy({k: v for k, v in cfg.items() if not k.startswith("_")}), cleanup=True, preview_pages=[], note_html=None)
+    seen = as_theirs(listing, own - mine)
+    plan = rewrite_plan(build(trial, existing_obstacles(seen))[0], trial, seen, last)
+    held = {x["key"] for x in plan["update"] + plan["keep"]}
+    return {"mine": held, "others": own - mine, "gone": (rewrite_scope(listing, before) or {}).get("gone", {})} if held else None
+
+
+def others_wrote(last, config_path):
+    """The keys that the record gives to other configurations than this one."""
+    others = last.get("others") if isinstance(last.get("others"), dict) else {}
+    mine = recorded_keys(own_record(last, config_path))
+    return set().union(*(recorded_keys(r) for r in [last, *others.values()] if isinstance(r, dict))) - mine
+
+
+def was_cleared(record, own):
+    """Whether none of the annotations a configuration's last write left is there any more: the set was deleted as a whole."""
+    return bool(recorded_keys(record)) and not recorded_keys(record) & own
+
+
+def rewrite_scope(listing, record):
+    """What a rewrite with cleanup leaves out: the annotations of the configuration's last write that the user deleted since.
+    None when none of them is left: they were cleared for the set to be written anew."""
+    own = own_keys(listing)
+    gone = {} if was_cleared(record, own) else user_deleted(record, own, _written(record))
+    return {"mine": set(), "others": set(), "gone": gone} if gone else None
+
+
+def is_repeated(a):
+    """Whether only its place tells an entry from others of the page: a framed area, which has no text, and a mark on words
+    that the page has more than once."""
+    return a["type"] == "image" or (a["type"] in MARK_TYPES and bool(a.get("repeated") or not a.get("text")))
+
+
+def deleted_entries(out, gone, listing):
+    """The entries that are annotations the user deleted, as {index: key}: of the same type, text (a note's comment) and page.
+    Each deleted one stands for one entry, the one at its place when there are several (is_repeated: only that one), and an
+    entry that one of the tool's annotations there holds is not deleted."""
+    def said(f):
+        return f.get("type"), f.get("text" if f.get("type") in MARK_TYPES else "comment"), str(f.get("pageLabel") or "")
+    there, lost = collections.defaultdict(list), collections.defaultdict(list)
+    for a in (listing or {}).get("annotations", []):
+        if set(a.get("tags") or []) & OWN_TAGS or a.get("theirs"):
+            f = written_fields(a)
+            there[said(f)].append(f["place"])
+    for k, g in gone.items():
+        lost[said(g)].append((k, g.get("place")))
+    new = collections.defaultdict(list)
+    for i, a in enumerate(out):
+        f = written_fields(dict(a, position=_stored_position(a)))
+        if said(f) not in lost and a.get("printed"):
+            f["text"] = _annotation_print(a["printed"])
+        if said(f) in lost:
+            new[said(f)].append((i, f["place"]))
+    left = {}
+    for what, entries in new.items():
+        held = list(there[what])
+        for e in list(entries):   # those that are there, at their place first
+            if e[1] in held:
+                held.remove(e[1])
+                entries.remove(e)
+        keys = lost[what]
+        for e in list(entries):
+            k = next((k for k in keys if k[1] == e[1]), None)
+            if k:
+                left[e[0]] = k[0]
+                keys.remove(k)
+                entries.remove(e)
+        entries = [e for e in entries if not is_repeated(out[e[0]])][len(held):]   # as many as are there at another place
+        for (i, _), (k, _) in zip(entries, keys):
+            left[i] = k
+    return left
 
 
 def as_theirs(listing, keys):
     """The listing with the tool's annotations of these keys as if they were the user's: to be left alone."""
-    return dict(listing, annotations=[dict(a, tags=[t for t in a.get("tags") or [] if t not in OWN_TAGS]) if a["key"] in keys else a
+    return dict(listing, annotations=[dict(a, theirs=True, tags=[t for t in a.get("tags") or [] if t not in OWN_TAGS]) if a["key"] in keys else a
                                       for a in listing.get("annotations", [])])
 
 
-def leave_out(out, scope, view, preview):
+USER_DELETED = "the user deleted it after it was shown: left out as they want, nothing to correct or to report"
+USER_DELETED_SINCE = ("the user deleted it in Zotero since it was written: left out as they want, nothing to correct; when they ask for it "
+                      "back, take the others left out so out of the configuration and pass --accept user_deleted")
+USER_KEPT = "the user took the tool's tag off it: it is theirs now, and stays as it is"
+
+
+def leave_out(out, scope, view, preview, why_deleted=USER_DELETED):
     """The entries without those whose annotation the user deleted while the set was being written, and for a preview also
     without those over an annotation that is not its own, or with a note's words another one has: (entries, left out)."""
     there = _existing_rects(view) if preview else {}
     words = {(parse_position(a.get("position")).get("pageIndex"), _brief(a.get("comment"))) for a in view.get("annotations", [])
              if a["key"] in scope["others"]} if preview else set()
     keep, left = [], []
-    for a in out:
+    gone, present = deleted_entries(out, scope["gone"], view), {a["key"] for a in view.get("annotations", [])}
+    for i, a in enumerate(out):
         mark, page = a["type"] in MARK_TYPES, a["position"]["pageIndex"]
-        body = _annotation_print((a.get("text") if mark else a.get("comment")) or "")
         why = None
-        if any(g.get("type") == a["type"] and g.get("text" if mark else "comment") == body for g in scope["gone"].values()):
-            why = "the user deleted it after it was shown: left out as they want, nothing to correct or to report"
-        elif mark and any(_covers(r, rs) for _, rs in there.get(page, []) for r in a["position"].get("rects") or []):
+        if i in gone:
+            why = USER_KEPT if gone[i] in present else why_deleted
+        elif mark and any(_covers(r, theirs) for q, rs in page_rects(a["position"]).items() for _, theirs in there.get(q, []) for r in rs):
             why = "over an annotation that is there"
         elif not mark and (page, _brief(a.get("comment"))) in words:
             why = "written there already"
@@ -2357,18 +3101,50 @@ def leave_out(out, scope, view, preview):
     return keep, left
 
 
-def rewrite_plan(out, cfg, listing, last=None, note_html=None):
+def users_stay(a, o, fields, last):
+    """What a rewrite leaves as the user changed it in one of the tool's annotations (`o`, as listed): the changes of theirs
+    where the entry `a` says what the tool wrote last, so that only they have changed it. Their fields are taken out of
+    `fields`, those the rewrite sets. [what they changed, as _user_changes names it]"""
+    base, stay = _written_entry(last, o.get("key")), []
+    if base is None:
+        return stay
+    changes, new = _user_changes(o, last), written_fields(dict(a, position=_stored_position(a)))
+    # the same sentence, or a margin note whose words fit where they put it, laid out and not placed by the entry: its place is
+    # not what the entry changes
+    same = (new["text"] == base.get("text") if a["type"] in MARK_TYPES
+            else a["type"] != "image" and not a.get("placed") and len(a.get("comment") or "") <= len(o.get("comment") or ""))
+    for what in ("comment", "color", "text", "place"):
+        if what in changes and CLASHES[what][0] in fields and (new[what] == base.get(what) or (what == "place" and same)):
+            for f in CLASHES[what]:
+                fields.pop(f, None)
+            stay.append(what)
+    if "tags_removed" in changes and "tags" in fields:
+        add = [x for x in fields["tags"]["add"] if x not in changes["tags_removed"][0]]
+        if add != fields["tags"]["add"]:
+            fields["tags"] = dict(fields["tags"], add=add)
+            stay.append("tags_removed")
+        if not add and not fields["tags"]["remove"]:
+            fields.pop("tags")
+    return stay
+
+
+def rewrite_plan(out, cfg, listing, last=None, note_html=None, restore=(), keep_all=False, strangers=()):
     """How a cleanup run rewrites the tool's annotations in place. Each new annotation is paired with at most one of the
     tool's annotations of the listing that it holds again: the same type and page, and (in this order of preference) the
     same text (a highlight or underline) or comment (a margin or sticky note) at the same place, the same place, the same
-    text or comment, or rectangles over the old ones. A pair with nothing changed is kept as it is; one with changes is
+    text or comment, or rectangles over the old ones (_covers). A pair with nothing changed is kept as it is; one with changes is
     updated in the changed fields only (comment, colour, text, position with its sort index, and the page label unless
     the user set one; never the tags, whose other ones are the user's). The new
     annotations without a pair are created, the tool's annotations without one deleted, and with cleanup_external the
     external ones too. With note_replace, the tool's reading note this folder wrote and the user has not changed since is
-    updated in place (note.update). {"create": [indices of out], "update": [{key, index, fields}], "keep": [{key, index}],
-    "remove": [keys], "note": {update: key} or None}."""
-    plan = {"create": list(range(len(out))), "update": [], "keep": [], "remove": [], "note": None}
+    updated in place (note.update). What the user changed and the configuration did not stays theirs (users_stay), but
+    for the keys of `restore`. `keep_all`: nothing is deleted (a configuration run again without cleanup), and a margin note whose
+    entry is as it was is not moved because others came. One that another configuration wrote (`strangers`) is held again by its
+    words only, not by its place. {"create": [indices of out], "update": [{key, index, fields}], "keep": [{key, index}],
+    "remove": [keys], "note": {update: key} or None, "theirs": {key: [what the user changed and stays]}, "still": [keys of notes not moved], "reworded": [keys of
+    notes that get other words under a tag or a colour of the user's], "left_in": [keys
+    the configuration does not hold and `keep_all` keeps]}."""
+    plan = {"create": list(range(len(out))), "update": [], "keep": [], "remove": [], "note": None, "theirs": {}, "still": [], "reworded": [], "left_in": []}
     anns = (listing or {}).get("annotations", [])
     if cfg.get("cleanup", False):
         free = [o for o in anns if set(o.get("tags") or []) & OWN_TAGS]
@@ -2377,10 +3153,29 @@ def rewrite_plan(out, cfg, listing, last=None, note_html=None):
         body = lambda x: norm(x.get("text") if x.get("type") in MARK_TYPES else x.get("comment"))
         place = lambda a, o: (_same_position(a["position"], parse_position(o.get("position")))
                               or _same_position(_stored_position(a), parse_position(o.get("position"))))
-        over = lambda a, o: any(_overlaps(r, position_rects(parse_position(o.get("position"))))
+        # one on the next line is another one, though the boxes of the two lines overlap by a few points
+        over = lambda a, o: any(_covers(r, position_rects(parse_position(o.get("position"))))
                                 for pos in (a["position"], _stored_position(a)) for r in position_rects(pos))
-        tests = [lambda a, o: bool(body(a)) and body(a) == body(o) and place(a, o), place,
-                 lambda a, o: bool(body(a)) and body(a) == body(o), over]
+        # one the user changed (a tag, a colour) is the same only while its words are much the same: their change is about them
+        alike = lambda a, o: (not _user_changes(o, last) or not body(o)
+                              or difflib.SequenceMatcher(None, body(a), body(o), autojunk=False).ratio() >= 0.5)
+        prints = [written_fields(dict(a, position=_stored_position(a))) for a in out]
+
+        def written_as(what):   # the entry is the one the tool wrote as this annotation, whatever the user made of it since
+            def test(a, o):
+                base = _written_entry(last, o["key"])
+                if base is None or base.get("type") != a["type"] or o["key"] in strangers:
+                    return False
+                if what == "entry":
+                    return bool(a.get("entry")) and a["entry"] == base.get("entry")
+                new, words = prints[next(i for i, x in enumerate(out) if x is a)], "text" if a["type"] in MARK_TYPES else "comment"
+                if what == "place":
+                    return new["place"] == base.get("place")
+                return new[words] == base.get(words) and bool(body(a)) and not is_repeated(a)
+            return test
+        tests = [lambda a, o: bool(body(a)) and body(a) == body(o) and place(a, o), written_as("entry"), written_as("place"), written_as("words"),
+                 lambda a, o: o["key"] not in strangers and place(a, o),
+                 lambda a, o: bool(body(a)) and body(a) == body(o) and (not is_repeated(a) or over(a, o)), lambda a, o: o["key"] not in strangers and over(a, o) and alike(a, o)]
         paired = {}
         for test in tests:
             for i, a in enumerate(out):
@@ -2409,10 +3204,22 @@ def rewrite_plan(out, cfg, listing, last=None, note_html=None):
             add, remove = sorted(want - now), sorted((had - want) & now)
             if add or remove:
                 fields["tags"] = {"add": add, "remove": remove}
+            theirs = [] if o["key"] in restore else users_stay(a, o, fields, last)
+            if theirs:
+                plan["theirs"][o["key"]] = theirs
+            base = _written_entry(last, o["key"])
+            if "comment" in fields and a["type"] not in MARK_TYPES and {"tags", "color"} & set(_user_changes(o, last)) and not alike(a, o):
+                plan["reworded"].append(o["key"])   # their tag or colour is about the words it had
+            if (keep_all and "position" in fields and a["type"] in ("text", "note") and not a.get("placed") and base
+                    and prints[i]["comment"] == base.get("comment") and written_fields(o)["place"] == base.get("place")):
+                fields = {k: v for k, v in fields.items() if k not in ("position", "sortIndex")}
+                plan["still"].append(o["key"])
             (plan["update"].append({"key": o["key"], "index": i, "fields": fields}) if fields
              else plan["keep"].append({"key": o["key"], "index": i}))
         plan["remove"] = [o["key"] for o in free]
-        if cfg.get("cleanup_external"):
+        if keep_all:
+            plan["left_in"], plan["remove"] = plan["remove"], []
+        elif cfg.get("cleanup_external"):
             plan["remove"] += [o["key"] for o in anns if o.get("isExternal") and not set(o.get("tags") or []) & OWN_TAGS]
         # what the listing said of each one it changes or removes: a write refuses the plan when one changed since
         named = {u["key"] for u in plan["update"]} | set(plan["remove"])
@@ -2430,8 +3237,41 @@ def rewrite_plan(out, cfg, listing, last=None, note_html=None):
     return plan
 
 
+def over_moved(out, plan, listing):
+    """A layout warning on each margin note a rewrite writes anew or moves over one that stays where it is: where the user put it, or
+    of the configuration run again without cleanup."""
+    stay = {k for k, w in plan["theirs"].items() if "place" in w} | set(plan["still"]) | set(plan["left_in"])
+    put = [o for o in (listing or {}).get("annotations", []) if o["key"] in stay and o["type"] in OBSTACLE_TYPES]
+    moves = set(plan["create"]) | {u["index"] for u in plan["update"] if "position" in u["fields"]}
+    for i in moves:
+        a = out[i]
+        if a["type"] not in ("text", "note") or a.get("layout_warning"):
+            continue
+        for o in put:
+            pos = parse_position(o.get("position"))
+            if pos.get("pageIndex") == a["position"]["pageIndex"] and any(
+                    min(r[2], q[2]) - max(r[0], q[0]) > 2 and min(r[3], q[3]) - max(r[1], q[1]) > 2 for r in position_rects(a["position"]) for q in position_rects(pos)):
+                a["layout_warning"] = f"over the margin note {o['key']}, which stays where it is: give this one a rect or another sentence, or shorten it"
+
+
 def rewrite_counts(plan):
     return {"created": len(plan["create"]), "updated": len(plan["update"]), "kept": len(plan["keep"]), "removed": len(plan["remove"])}
+
+
+def named_changes(plan, out, listing, most=12):
+    """What a small rewrite adds, changes and deletes, each by its page and first words, so that who asked for it can compare it
+    with what they meant; {} for a large one, whose counts say enough."""
+    if not 0 < len(plan["create"]) + len(plan["update"]) + len(plan["remove"]) <= most:
+        return {}
+    there = {o["key"]: o for o in (listing or {}).get("annotations", [])}
+
+    def name(a):
+        note = "" if a["type"] in MARK_TYPES else "margin note " if a["type"] in ("text", "note") else "frame "
+        return f"p.{page_number(a)} {note}“{_brief((a.get('text') if a['type'] in MARK_TYPES else '') or a.get('comment'))[:60]}”"
+    fields = lambda u: ", ".join(sorted({"sortIndex": "position"}.get(f, f) for f in u["fields"]) if len(u["fields"]) == 1 else sorted(set(u["fields"]) - {"sortIndex"}))
+    named = {"added": [name(out[i]) for i in plan["create"]], "changed": [f"{name(out[u['index']])}: {fields(u)}" for u in plan["update"]],
+             "deleted": [name(there[k]) for k in plan["remove"] if k in there]}
+    return {k: v for k, v in named.items() if v}
 
 
 def changed_by_user(listing, last=None):
@@ -2558,43 +3398,437 @@ def read_text(path):
         return f.read()
 
 
+PATH_NAMES = ('"pdf"', '"out_dir"', '"sentences"', '"note_html"', '"data_dir"')
+
+
+def mended_json(text):
+    """A JSON text an agent edited by hand without the slips that leave no doubt of what is meant: a comma behind the last
+    entry of a list, two for one or none between two entries, and a backslash that is no escape (\\midrule)."""
+    parts = re.split(r'("(?:[^"\\]|\\.)*(?:"|$))', text, flags=re.S)   # what is no string, a string, what is none ...
+    for i, s in enumerate(parts):
+        if i % 2 and i > 2 and parts[i - 1].strip() == ":" and parts[i - 2] in PATH_NAMES and re.match(r'"(?:[A-Za-z]:\\[^\\"]|\\\\[^\\"])', s):   # single backslashes
+            parts[i] = re.sub(r"\\+", lambda m: "\\" * (4 if m.start() == 1 else 2), s)
+            continue
+        if i % 2:
+            parts[i] = re.sub(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})|\\', lambda m: m[0] if len(m[0]) > 1 else "\\\\", s)
+            continue
+        s = re.sub(r",(\s*,)+", ",", s)
+        s = re.sub(r",(\s*[}\]])", r"\1", s)
+        s = re.sub(r"([}\]])(\s*)(?=[{\[])", r"\1,\2", s)
+        if 0 < i < len(parts) - 1 and re.fullmatch(r"\s+|.*[}\]]\s*", s, flags=re.S):   # the next entry's name, or a string of a list
+            s = re.sub(r"\s*$", lambda m: "," + m[0], s, count=1)
+        parts[i] = s
+    return "".join(parts)
+
+
+def _once_each(pairs):
+    """An object of a text; a name it has twice is of two entries that ran together, of which one would be lost."""
+    twice = [k for k, n in collections.Counter(k for k, _ in pairs).items() if n > 1]
+    if twice:
+        raise ValueError(f"{twice[0]!r} is there twice in one entry, perhaps two that ran together (the one with {dict(pairs)!r:.120})")
+    return dict(pairs)
+
+
+def agents_json(path):
+    """A JSON file the agent wrote (a configuration, a part of one), read through its slips (mended_json). ValueError with
+    the line where it cannot be read."""
+    text = read_text(path)
+    try:
+        return json.loads(text, object_pairs_hook=_once_each)
+    except ValueError as e:
+        try:
+            return json.loads(mended_json(text), strict=False, object_pairs_hook=_once_each)
+        except ValueError:
+            line = getattr(e, "lineno", 0)
+            near = [f"{n}: {s.strip()[:160]}" for n, s in enumerate(text.splitlines(), 1) if line - 1 <= n <= line]
+            raise ValueError(f"{os.path.basename(path)} is no valid JSON: {e}; " + " / ".join(near)) from None
+
+
 # ---------------------------------------------------------------------------
 # HTTP helper
 # ---------------------------------------------------------------------------
 PAGE_NUM_RE = re.compile(r"^(?:\d{1,4}|[ivxlcdm]{1,7})$", re.I)
 # headings as norm_str gives them: "7 References", "VII. REFERENCES", "Literature Cited" -> "7references", "vii.references", …
-REFERENCES_RE = re.compile(r"(?:\d+|[ivxl]+)?\.?(?:references(?:andnotes)?|bibliography|literaturecited|workscited|参考文献)[.:：]?")
+REFERENCES_RE = re.compile(r"(?:\d+(?:\.\d+)*|[ivxl]+)?\.?(?:supplementary|supporting|additional|methods|online|main)?(?:references(?:andnotes)?|bibliography|literature(?:cited)?|workscited|referencesandrecommendedreading"
+                           r"|literatur(?:verzeichnis|hinweise|undquellen)?|quellen(?:undliteratur|verzeichnis)|bibliographie|références(?:bibliographiques)?|referencias(?:bibliográficas)?|bibliografía"
+                           r"|riferimenti(?:bibliografici)?|bibliografia|referências(?:bibliográficas)?|список(?:использованной)?литературы|литература|(?:主要)?参考文献|引用文献|文献|參考文獻|참고문헌|인용문헌)[.:：]?"
+                           r"(?:\(?(?:[ivx]{1,4}|\d{1,2}|cont(?:inued|\.|['’]d)?)\)?|[（(]?[续續][）)]?)?")   # on slides: References II, References (cont.)
 CHECKLIST_RE = re.compile(r"(?:[a-z]|\d+)?\.?(?:neurips|icml|iclr|aaai|ijcai|acl|emnlp|naacl|cvpr|iccv|eccv|ml)?"
                           r"(?:paper|reproducibility|responsiblenlp(?:research)?)?checklist:?")
 APPENDIX_RE = re.compile(r"(?:[a-z]|\d+)?\.?(?:technical)?(?:appendix|appendices|supplementa(?:ry|l))")
 ROTATED_MARK = " (rotated: not annotatable)"   # in the page marker of a rotated page
 
 
+# a line of text; place: its place among the page's lines; font and main: the font and the size most of it is set in
+Row = collections.namedtuple("Row", "block text size bold box place font main")
+UNFINISHED_RE = re.compile(r"[^.!?:;。！？：；．…][\"'”’)\]」』）】]*$")
+SENTENCE_ENDED_RE = re.compile(r"[.!?:。！？：．][\"'”’)\]」』）】]*$")
+CITED_RE = re.compile(r"[\[(]\d{1,3}(?:\s?[,–-]\s?\d{1,3})*[\])]")
+# a numbered heading in (small) capitals, as IEEE, APS and ICLR set them at the size of the text: III. METHOD, 4.1 RESULTS ON
+# BENCHMARK PDES. One word alone has to be a usual one or a long one: 2 CIFAR is the row of a table
+CAPITAL_HEADING_RE = re.compile(r"(?:[IVX]{1,5}\.|(?:\d{1,2}|[A-Z])(?:\.\d{1,2})*\.?)\s+(?:[A-Z]{2,}[^a-z\d=]*[\s-][^a-z\d=]*[A-Z]{3,}[^a-z\d=]*|[A-Z][A-Z ]{7,}"
+                                r"|METHODS?|MODELS?|THEORY|RESULTS|DATA|SETUP|SUMMARY|TRAINING|ANALYSIS)"
+                                r"|APPENDIX(?:\s+[A-Z])?(?:\s*[:.]\s[^a-z]*)?|ACKNOWLEDGE?MENTS?|ABSTRACT|REFERENCES")
+FLOAT_RE = re.compile(r"(?:Algorithm|Listing|Algorithmus|Algorithme|算法|アルゴリズム)\s*\d")   # set at the size of the text, and its lines too
+FOOTNOTE_RE = re.compile(r"(?:\d{1,2}|[*†‡§¶])\s?[\"“(]?[A-Z]")   # one set at the size of the text, as in a small appendix
+REFERENCE_RE = re.compile(r"(?<![\d.])(?:1[6-9]|20)\d\d(?![\d])|《|出版社|(?-i:\[\d{1,3}\]\s*[A-ZÀ-Þ\"“])|^\s*\[?1[\].]|\barXiv\b|\bdoi\b|\bpp?\.\s?\d|\bvol\.|\bet al\b|\bIn Proc|https?:", re.I)
+MATH_FONT_RE = re.compile(r"CMEX|CMSY|CMMI|MSBM|MSAM|EUFM|Math|Symbol|Extension", re.I)
+NUMBERED_RE = re.compile(r"(?:\d{1,2}(?:\.\d{1,2})*|[A-Z](?:\.\d{1,2})*|[IVX]{1,5})\.?")   # the number of a heading
+FORMULA_RE = re.compile(r"[=≤≥≈∑∏∫∂√∈∝]|\(\d{1,3}[a-z]?\)\s*$")
+# how an entry of the references starts ("[3] A", "[ABC+20]", "Smith, J.", "12. Smith JK,", "J. K. Smith,"), and what only an entry has
+ENTRY_RE = re.compile(r"(?!(?:However|Later|Moreover|Furthermore|Finally|Thus|Hence|Recently|Here|First|Second|Third|Then|Also|Since|While|Although|In|For|From|With|By|As|On|At|To)\b)(?:\[(?:\d{1,3}|@?[A-Z][\w+@-]{1,14})\]\s*(?:[\"“A-ZÀ-Þ一-鿿]|$)|(?:\d{1,3}\.\s+)?(?:[A-ZÀ-Þ][\w'’-]+(?:\s[A-ZÀ-Þ][\w'’-]+)?(?:,\s+(?:[A-ZÀ-Þ]\.|[A-ZÀ-Þ][a-zß-ÿ]+[,.]?\s)|\s[A-Z]{1,3}[,.])"
+                      r"|(?:[A-ZÀ-Þ]\.[\s-]?)+[A-ZÀ-Þ][^\s,]+(?:,| and\b| &|\.$)))")
+ENTRY_SIGN_RE = re.compile(r"\bpp?\.\s?\d|\bdoi\b|\bIn: |https?:|\bvol\.\s?\d", re.I)
+# works named as only running text names them: Kromp (1999) and, (Batary et al. 2015, (Kleijn and Sutherland 2003, 2015; Collins 2002);
+# an entry has Kromp, B. (1999). or European Commission (2019). and a title behind it
+NAMED_WORK_RE = re.compile(r"(?:\b[A-ZÀ-Þ][\w'’-]*[a-zß-ÿ]|et al\.) \((?:1[6-9]|20)\d\d[a-z]?(?:, (?:1[6-9]|20)\d\d[a-z]?)*\),? (?=[a-zß-ÿ])"
+                           r"|\([^()]{0,60}(?:et al\.|\b(?:and|und|et|y|&) [A-ZÀ-Þ][\w'’-]+),? (?:1[6-9]|20)\d\d|\b(?:1[6-9]|20)\d\d[a-z]?; [A-ZÀ-Þ][^();]{2,50} (?:1[6-9]|20)\d\d[a-z]?[;)]")
+# what stands behind the references by its name, on a line of its own or before its text
+STATEMENT_RE = re.compile(r"(?-i:(?![a-z]))(?:(?:data|code|materials?)(?:,? (?:and|&) (?:code|data|materials?))* availability(?: statement)?|availability of (?:data|code|materials)[\w ,]*|acknowledge?ments?|funding(?: statement| information)?"
+                          r"|(?:author|authors['’]|author['’]s) contributions?|credit author\w*[\w ]*|(?:competing|conflicting) (?:financial )?interests?|declaration of (?:competing |conflicting |financial )*interests?|conflicts? of interests?|ethic(?:s|al) (?:statement|approval)[\w ]*"
+                          r"|publisher['’]s note|additional information|supplementary (?:information|materials?|data)|supporting information)(?:\s*(?:[.:：—–]|$)|\s+(?-i:[A-Z]))"
+                          r"|(?:附\s?录|致\s?谢|作者简介|作者贡献|利益冲突|基金项目|付録|謝辞|부록|감사의 글)\s*[A-Z一二三四五]?(?:\s|[：:]|$)", re.I)
+INITIAL_RE = re.compile(r"(?:[A-Z]\.[\s-]?)+[A-Z][\w'’-]+(?:,| and\b| &)")   # F. Rutherford and: no heading's letter
+RAISED_CITATION_RE = re.compile(r"(?:[^\W\d_]|[)\]])[\"'”’)\]]*[.!?][\"'”’]?\s?\d{1,3}(?:\s?[,–-]\s?\d{1,3})*$")   # "as shown there.12,13": the sentence ended
+EQUATION_NUMBER_RE = re.compile(r"\((?:[A-Z]{1,2}\.?)?\d{1,3}(?:\.\d{1,3})*[a-z]?[′']?\)")
+FUNCTIONS = {"exp", "log", "sin", "cos", "tan", "tanh", "max", "min", "lim", "sup", "inf", "arg", "argmax", "argmin", "det", "diag", "softmax", "var", "cov", "rank", "span", "sign", "mod"}
+LIST_ITEM_RE = re.compile(r"[•◦▪●○■□‣∙\uf020-\uf0ff]|[·*–—-]\s|[(（]?(?:\d{1,2}|[ivx]{1,4}|[a-z])(?:[.)]\s|[）、])")
+NAMES_NEXT_RE = re.compile(r"(?:\b(?:in|see|and|of|from|by|to|with|the|or|on|as|per|than|also|both|cf\.|e\.g\.,?)|[(,;])$", re.I)   # a figure's name goes on
+SECTION_NUMBER_RE = re.compile(r"(?:\d{1,2}|[A-Z])(?:\.\d{1,2})*\.?\s+[A-Z]")
+
+
+# words that sentences are made with and entries of a list of references hardly have, and articles, which titles have too: of
+# 6,400 stretches of 60 words of such lists 1 % had more than 10 % of them (an article counts half), of running text 85 %
+TELLING = frozenset("""is are was were we our us this these those has have had be been can could may might will would it they their them not but
+    which that also then there when where because however thus each such he she his her him who if does do did so its all must should i you your
+    ist sind war waren wird werden wurde wurden nicht wir sich auch hat haben kann können dass diese dieser dieses
+    est sont nous cette ces qui que été pas ont peut elle es son se fue esta este estos han puede nos são não foi isso pode
+    è sono che questo questa non più può это что не мы был была были является может его их""".split())
+
+
+ARTICLES = frozenset("the der die das den dem le la les el los las il gli".split())
+
+
+def _reads_as_text(text, share=0.1):
+    """Whether some lines read as running text, by the words that only sentences have; in Chinese and Japanese by their full
+    stops, which entries of a list of references do not have."""
+    han = len(HAN_RE.findall(text))
+    words = re.findall(r"[^\W\d_]+", HAN_RE.sub(" ", text).lower())
+    if han > 2 * len(words):
+        return text.count("。") * 90 >= han
+    hangul = len(re.findall("[가-힣]", text))
+    if hangul * 2 > len(re.findall(r"[^\W\d_]", text)):   # a statement in Korean ends in 다
+        return text.count("다.") * 50 >= hangul
+    return len(words) >= 6 and sum(w in TELLING for w in words) + sum(w in ARTICLES for w in words) / 2 >= share * len(words)
+
+
+def _is_prose(text, n=3):
+    """Whether a piece of a line is running text: at least half of its words are written out, `n` of them, or it is
+    Chinese or Japanese."""
+    words = [w.strip("()[]\"'“”‘’«»„,.;:").replace("-", "").replace("–", "") for w in text.split()]
+    full = sum(len(w) > 1 and w.isalpha() and w[1:].islower() for w in words)
+    return (full >= n and full * 2 >= len(words)) or len(HAN_RE.findall(text)) >= 2 * n
+
+
+def _starts_lower(text):
+    """Whether a line starts with a word in lower case, of two letters or more, or with an article of one."""
+    word = re.match(r"[(\[\"'“‘«„]*([^\W\d_]{2,}|[aeoyàè](?=\s+[^\W\d_]{2,}))", text)
+    return bool(word) and word[1].islower()
+
+
+def line_numbers(lines):
+    """Which of a page's lines, as (text, box), are the numbers a manuscript has beside its lines: five or more under each
+    other close to the text's edge, each one or five more than the one above, and beside lines of running text that fill
+    their column. The number columns of a table, the years of a chronology and the pages of a contents list stand beside
+    lines of any length, or beside other cells, and those of a list beside some lines only."""
+    text = [(t, b) for t, b in lines if len(t) > 25]
+    if len(text) < 8:
+        return set()
+    left, right = sorted(b[0] for _, b in text)[len(text) // 10], sorted(b[2] for _, b in text)[-1 - len(text) // 10]
+    level = lambda a, b: min(a[3], b[3]) - max(a[1], b[1]) > 0.4 * min(a[3] - a[1], b[3] - b[1])
+    found = set()
+    for edge in (0, 2):
+        columns = collections.defaultdict(list)
+        for i, (t, b) in enumerate(lines):
+            if t.isdigit() and len(t) <= 4 and (left - 90 < b[2] <= left + 1 or right - 1 <= b[0] < right + 90):
+                columns[round(b[edge] / 3)].append((b[1], int(t), i))
+        for at in list(columns):
+            column = sorted(columns[at] + columns.get(at + 1, []))
+            steps = [b[1] - a[1] for a, b in zip(column, column[1:])]
+            step = 1 if steps.count(1) >= steps.count(5) else 5
+            if len(column) < 5 or steps.count(step) < 0.8 * len(steps):
+                continue
+            heights = sorted({round(b[1]) for _, b in text if column[0][0] - 3 <= b[1] <= column[-1][0] + 3})
+            printed = sum(1 for a, b in zip([-9.0] + heights, heights) if b - a > 3)
+            if len(column) * step < 0.6 * printed:   # the numbers of a list, not of every line
+                continue
+            if all(1800 <= n <= 2100 for _, n, _ in column):   # years
+                continue
+            beside = [[(t, b) for k, (t, b) in enumerate(lines) if k != i and level(b, lines[i][1])] for _, _, i in column]
+            rows = [r for r in beside if any(len(t) > 25 for t, _ in r)]
+            full = [r for r in rows if max(b[2] for _, b in r) >= right - 0.15 * (right - left)]
+            cells = [r for r in rows if sum(len(t) <= 12 for t, _ in r) >= 2]
+            if len(rows) >= 0.6 * len(column) and len(full) >= 0.6 * len(rows) and len(cells) <= 0.2 * len(rows):
+                found.update(i for _, _, i in column)
+    return found
+
+
+class LineFlow:
+    """Which lines of a page go on with the sentence of the line before them though PyMuPDF puts them into another block: the
+    rest of a line behind a formula's indices, the next line of text set with wide spacing (a manuscript, a thesis; more
+    than one and a half times the font size starts a block), and the top of the next column."""
+
+    def __init__(self, rows, sizes, height, spread=0.04):
+        self.sizes = sizes     # those the page's running text is set in: a long abstract beside the main text
+        self.spread = spread   # how far the sizes of one text may lie apart
+        self.height, self.first = height, rows[0].place if rows else 0
+        long = [r for r in rows if any(abs(r.size - s) <= 1 for s in sizes) and r.box[2] - r.box[0] >= 18 * r.size]
+        self.ends, self.starts = sorted(r.box[2] for r in long), sorted(r.box[0] for r in long)
+        # the pitch of widely spaced text, and whether its lines go on with each other: most that follow an unfinished one
+        # start with a small letter, as the lines of slides, lists and tables do not
+        pairs = [(a, b, b.box[3] - a.box[3]) for a, b in zip(rows, rows[1:]) if b.place == a.place + 1 and self.alike(a, b, ()) and self.under(a, b)]
+        wide = [(a, b, d) for a, b, d in pairs if 1.4 * a.size < d <= 3.3 * a.size]
+        pitches = collections.Counter(round(d) for _, _, d in wide)
+        best = max(pitches, key=lambda d: sum(pitches[d + k] for k in (-1, 0, 1)), default=None)
+        self.pitch = best if best is not None and sum(pitches[best + k] for k in (-1, 0, 1)) >= 3 else None
+        after = [b for a, b, d in wide if self.pitch and abs(d - self.pitch) <= 1.5 and self.unfinished(a.text)]
+        small = sum(not re.match(r"[(\[\"'“‘]*[A-ZÀ-ÞА-Я]", b.text) for b in after)
+        self.prose = bool(after) and small * 5 >= len(after) * 3
+
+    def alike(self, a, b, fonts):
+        """Whether two lines are set alike: the same size, and the font of the line before or another one of its paragraph."""
+        return (abs(a.main - b.main) <= self.spread * max(a.main, b.main)
+                and (a.font == b.font or b.font in fonts or bool(HAN_RE.search(a.text) and HAN_RE.search(b.text))))   # its digits and Latin words have another font
+
+    @staticmethod
+    def under(a, b):
+        """The upper one may start farther right: behind the head of its paragraph, which is a line of its own."""
+        return b.box[3] > a.box[3] and -4 * a.size <= a.box[0] - b.box[0] <= 20 * a.size
+
+    @staticmethod
+    def unfinished(text):
+        end = text[-160:]
+        return bool((UNFINISHED_RE.search(end) and not RAISED_CITATION_RE.search(end)) or ABBREV_RE.search(end.rstrip("\"'”’)]")))
+
+    def full(self, row):
+        """Whether the line runs up to the right edge of a column (within a long word of where three lines of text end)."""
+        x, size = row.box[2], row.size
+        at = lambda v: bisect.bisect_left(self.ends, v)
+        near = lambda e: at(e + 1.5 * size + 0.01) - at(e - 1.5 * size) >= 3
+        return any(near(e) for e in dict.fromkeys(self.ends[at(x - 2 * size):at(x + 6 * size + 0.01)]))
+
+    def is_text(self, para):
+        """Whether a paragraph (of paged_paragraphs) is of the page's running text, not a footnote or a caption."""
+        return para[2] == "para" and any(abs(para[4].main - s) <= self.spread * s for s in self.sizes) and not CAPTION_RE.match(para[1])
+
+    def flush(self, row):
+        """How many long lines start where the line does: at the left edge of a column. A label or a cell stands elsewhere."""
+        return bisect.bisect_right(self.starts, row.box[0] + 1) - bisect.bisect_left(self.starts, row.box[0] - 1)
+
+    def goes_on(self, before, row, text, lines, fonts):
+        """before: the line above, the last one of a paragraph of `lines` lines whose text is `text`, set in `fonts`."""
+        if row.place != before.place + 1:   # something stands between them, as it does in the text a phrase is looked for in
+            return False
+        a, b = before.box, row.box
+        high = min(a[3] - a[1], b[3] - b[1])
+        if min(a[3], b[3]) - max(a[1], b[1]) > 0.3 * high:   # the same line of print
+            return -1.6 * before.size <= b[0] - a[2] < 0.8 * before.size
+        named = bool(CAPTION_RE.match(row.text))   # "shown in" / "Fig. 2.": no caption
+        if named and not (NAMES_NEXT_RE.search(text) and self.under(before, row) and not CAPTION_RE.match(text)):
+            return False
+        if not self.alike(before, row, fonts) or LIST_ITEM_RE.match(row.text) or not self.unfinished(text):
+            return False
+        lower, chinese = named or _starts_lower(row.text) or bool(CITED_RE.match(row.text)), bool(HAN_RE.search(text[-8:]))
+        caption = bool(CAPTION_RE.match(text))   # its lines are close; the text goes on elsewhere, below it or in the next column
+        if caption and not re.search("[a-z]{2}", text + row.text):   # TABLE I IN CAPITALS, its lines centred
+            return self.full(before) and 0 < b[3] - a[3] <= 1.6 * max(before.size, row.size) and abs(a[0] + a[2] - b[0] - b[2]) <= 6
+        if caption and chinese and HAN_RE.search(row.text):
+            lower = True
+        if not lower and (CAPTION_RE.match(text) or (lines == 1 and SECTION_NUMBER_RE.match(text))):
+            return False
+        if not self.full(before) or not _is_prose(" ".join(before.text.split()[-8:])):
+            return False
+        words = row.text.split()[:8]
+        if caption and not (self.under(before, row) and b[3] - a[3] <= max(1.5 * before.size, (self.pitch or 0) + 1.5)):
+            return False
+        if self.under(before, row):
+            wide = self.pitch is not None and abs(b[3] - a[3] - self.pitch) <= 1.5
+            close = _starts_lower(row.text) and b[3] - a[3] <= 1.5 * before.size
+            if lines == 1 and before.place == self.first and not wide and not caption and not close:   # a running head
+                return False
+            if wide and (chinese or ((lower or self.prose) and _is_prose(" ".join(words), 1))):
+                return True
+            return ((lower or (chinese and bool(HAN_RE.match(row.text)))) and b[3] - a[3] <= 2.4 * before.size
+                    and (_is_prose(" ".join(words), 1 if SENTENCE_ENDED_RE.search(row.text) else min(3, len(words))) or bool(CITED_RE.match(row.text))))
+        return self.next_column(before, row) and self.resumes(self, before, row, chinese)
+
+    @staticmethod
+    def next_column(a, b):
+        return b.box[1] < a.box[1] and b.box[0] > a.box[0] + 8 * a.size
+
+    def resumes(self, flow, before, row, chinese):
+        """Whether a line at the top of a column or page goes on with the text broken off in the line before (of `flow`), as
+        far as the line itself tells: words in lower case, or Chinese, from the left edge of the text up to the right one or to
+        the end of the sentence. The labels of a figure, the cells of a table and a running head stand elsewhere or are shorter."""
+        words, ended = row.text.split()[:8], bool(SENTENCE_ENDED_RE.search(row.text) or RAISED_CITATION_RE.search(row.text))
+        if LIST_ITEM_RE.match(row.text) or not (_starts_lower(row.text) or (chinese and (ended or HAN_RE.search(row.text))) or (ended and CITED_RE.match(row.text))):
+            return False
+        return ended or (_is_prose(" ".join(words), min(3, len(words))) and (self.full(row) or flow.full(row)) and bool(self.flush(row) or flow.flush(row)))
+
+
 def extract_paragraphs(pdf_path, pages=None, keep_references=False):
-    """[(page number, [(kind, text), ...], rotated), ...] with kind "heading", "para" or "marker".
+    """The paragraphs of paged_paragraphs."""
+    return paged_paragraphs(pdf_path, pages, keep_references)[0]
+
+
+def cut_after(text, n):
+    """A text's shortest beginning with `n` of its characters as norm_str counts them, and the rest."""
+    for i, c in enumerate(text):
+        if n <= 0:
+            return text[:i], text[i:]
+        n -= len(norm_str(c))
+    return text, ""
+
+
+def split_at_break(a, b, kept=()):
+    """The text of a page's last paragraph and of the one it goes on with on the next page: (its sentences before the one the
+    break cuts, that one's two pieces, the rest of the second paragraph); None when no sentence runs over the break."""
+    length, start = len(norm_str(a)), 0
+    before = []
+    for sentence in split_sentences(over_line(a, b, kept)):
+        end = start + len(norm_str(sentence))
+        if start < length < end:
+            first, (second, rest) = cut_after(a, start)[1], cut_after(b, end - length)
+            return before, (first.strip(), second.strip()), rest.strip()
+        if end > length:
+            break
+        before.append(sentence)
+        start = end
+    return None
+
+
+PASSED_OVER = 14   # how many paragraphs may stand between the two pieces of a sentence: footnotes, floats and their labels
+
+
+def runs_over(flow, paras, i, after, others, start):
+    """Where the text of a page's paragraph `i` goes on, in the middle of a sentence, beyond what stands between: footnotes,
+    captions and other words set smaller or in another font, a head, the labels of a figure, the cells of a table. (The place
+    among the paragraphs `others` from `start` on, the boxes of the line before the break and of the one after it), or None.
+    flow, after: the LineFlow of either page; the same one for the next column of the page."""
+    if not flow.is_text(paras[i]):
+        return None
+    _, text, _, _, end, fonts = paras[i]
+    body = lambda q: (q[2] == "para" and abs(q[4].main - end.main) <= flow.spread * end.main and not CAPTION_RE.match(q[1])
+                      and not FLOAT_RE.match(q[1]))
+    if not flow.unfinished(text) or not flow.full(end) or not _is_prose(" ".join(end.text.split()[-8:])):
+        return None
+    chinese = bool(HAN_RE.search(text[-8:]))
+    for j, q in enumerate(others[start:start + PASSED_OVER], start):
+        first = q[3]
+        if q[2] == "marker":
+            return None
+        if not body(q) or (after is flow and FOOTNOTE_RE.match(q[1])):
+            continue
+        same = first.font == end.font or first.font in fonts or (chinese and (HAN_RE.search(first.text) or SENTENCE_ENDED_RE.search(first.text)))
+        if same and (after is not flow or flow.next_column(end, first)) and after.resumes(flow, end, first, chinese):
+            return j, end.box, first.box
+        if FORMULA_RE.search(q[1]) and not _is_prose(q[1]):   # the text stops at a formula
+            return None
+        # another line at the left edge in the font of the text: the text that stands here. Not a running head: one line at the
+        # top of the page, with a gap below
+        head = (after is not flow and j <= 1 and first is q[4] and not _starts_lower(q[1]) and not SENTENCE_ENDED_RE.search(q[1])
+                and j + 1 < len(others) and others[j + 1][3] and others[j + 1][3].box[1] - first.box[3] > 0.9 * first.size)
+        algorithm = any(FLOAT_RE.match(x[1]) for x in others[max(start, j - 12):j])
+        if same and not head and not algorithm and max(after.flush(first), flow.flush(first)) > 2:
+            return None
+    return None
+
+
+def _is_piece(q):
+    """Whether a paragraph (of paged_paragraphs) is a piece of a formula or a cell of a table: hardly a word in it."""
+    if q[2] != "para" or len(q[1]) >= 60:
+        return False
+    if re.fullmatch(EQUATION_NUMBER_RE.pattern + r"|\([a-z]{1,3}\)|[^\w\[]{1,3}", q[1]):   # its number, a large bracket or a full stop
+        return True
+    words = [w for w in re.findall(r"[^\W\d_]{3,}", q[1]) if w not in FUNCTIONS]
+    return (len(words) < 2 and len(HAN_RE.findall(q[1])) < 4 and not CAPTION_RE.match(q[1]) and not CITED_RE.match(q[1])
+            and not SENTENCE_ENDED_RE.search(q[1]) and not LIST_ITEM_RE.match(q[1]) and not re.match(r"\d{1,3}:\s", q[1]))   # nor a step of an algorithm
+
+
+def whole_formulas(paras):
+    """The paragraphs with the pieces of a formula that stand together as one (its fractions, the bounds of its sums and its
+    number have a block each), and so the cells of a table that stand on one line. Formulas below each other stay apart."""
+    out, run = [], None   # run: the box of the pieces that the last paragraph is made of, and their largest size
+    related = lambda s: bool(re.search(r"[=≤≥≈<>←→∈∼≡]", s))
+    worded = lambda s: any(w not in FUNCTIONS for w in re.findall(r"[^\W\d_]{3,}", s))
+    for q in paras:
+        if not _is_piece(q):
+            out.append(q)
+            run = None
+            continue
+        b, size = q[3].box if q[3] is q[4] else tuple(f(x, y) for f, x, y in zip((min, min, max, max), q[3].box, q[4].box)), q[4].size
+        if run and len(out[-1][1]) + len(q[1]) < 200:
+            a, large = run
+            text = out[-1][1]
+            high = min(a[3], b[3]) - max(a[1], b[1])
+            beside = high > 0.5 * min(a[3] - a[1], b[3] - b[1])
+            if beside:
+                fits = True
+            elif not re.search(r"[^\W\d_]|[=+∑∫∏√]", text + q[1]) or re.search(r"(?:^|\s)" + EQUATION_NUMBER_RE.pattern + "$", text):
+                fits = False   # rows of numbers; the formula above has its number
+            else:   # over or under it, close by: no second formula, nor a second word
+                small = size < 0.85 * large
+                fits = high > -0.5 * size and not (related(text) and related(q[1]) and not small) and not (worded(text) and worded(q[1]))
+            # its number stands at the edge of the column
+            if fits and max(a[0], b[0]) - min(a[2], b[2]) < (30 if beside and EQUATION_NUMBER_RE.fullmatch(q[1]) else 6) * size:
+                last = out[-1]
+                run = tuple(f(x, y) for f, x, y in zip((min, min, max, max), a, b)), max(large, size)
+                out[-1] = [last[0], text + " " + q[1], "para", last[3]._replace(box=run[0]), q[4]._replace(box=run[0]), last[5] | q[5]]
+                continue
+        out.append(q)
+        run = b, size
+    return out
+
+
+def paged_paragraphs(pdf_path, pages=None, keep_references=False):
+    """([(page number, [(kind, text), ...], rotated), ...] with kind "heading", "para" or "marker".
 
     Lines are de-hyphenated and ligatures expanded with the same rules the matcher uses, so a phrase
     copied from this output matches. Running headers and footers (lines recurring on most pages) and
     standalone page numbers are dropped; the bibliography between the References heading and the next
     heading (judged by font size and weight) is replaced by a marker line unless keep_references is set,
-    and so is a paper checklist after the bibliography, from its heading to the next appendix heading or the end."""
+    and so is a paper checklist after the bibliography, from its heading to the next appendix heading or the end.
+
+    Second, the paragraphs that go on beyond a page break or, over a footnote or a float, in the next column: {(page number,
+    place): (page number, place, box of the line before, box of the line after)}; third, the paper's words with a hyphen
+    (compounds)."""
     doc = pymupdf.open(pdf_path)
     sel = list(range(len(doc))) if not pages else [p - 1 for p in pages if 1 <= p <= len(doc)]
-    page_rows, weighted = [], []
+    page_rows, weighted, mean = [], [], {}
     for p in sel:
-        rows = []
+        rows, place, found = [], 0, []
         for bi, block in enumerate(text_lines(doc[p])):
             for line in block.get("lines", []):
+                spans = line.get("spans", [])
+                txt = re.sub(r"\s+", " ", CONTROL_RE.sub("", "".join(s.get("text", "") for s in spans))).strip()
+                if txt:
+                    found.append((bi, line, spans, txt))
+        beside = line_numbers([(txt, line.get("bbox") or (0.0, 0.0, 0.0, 0.0)) for _, line, _, txt in found])
+        for n, (bi, line, spans, txt) in enumerate(found):
+            if n not in beside:   # as PageIndex reads the page
+                place += 1
                 dx, dy = line.get("dir", (1, 0))
                 if abs(dx - 1) > 0.01 or abs(dy) > 0.01:
                     continue                      # vertical text, e.g. an arXiv stamp in the margin
-                spans = line.get("spans", [])
-                txt = re.sub(r"\s+", " ", "".join(s.get("text", "") for s in spans)).strip()
-                if not txt:
-                    continue
-                size = max((s.get("size", 0.0) for s in spans), default=0.0)
-                bold = bool(spans) and all(s.get("flags", 0) & 16 for s in spans)
-                rows.append((bi, txt, size, bold))
+                # without the large signs of a formula in the line
+                written = [s for s in spans if re.search(r"[^\W\d_]", s.get("text", "")) and not MATH_FONT_RE.search(s.get("font", ""))] or spans
+                size = max((s.get("size", 0.0) for s in written), default=0.0)
+                bold = bool(written) and all(s.get("flags", 0) & 16 for s in written)
+                font = collections.Counter()
+                for s in spans:
+                    font[(s.get("font", ""), s.get("size", 0.0))] += len(s.get("text", "").strip())
+                mean[(p, place)] = sum(size * n for (_, size), n in font.items()) / max(1, sum(font.values()))
+                rows.append(Row(bi, txt, size, bold, line.get("bbox") or (0.0, 0.0, 0.0, 0.0), place, *font.most_common(1)[0][0]))
                 weighted.append((size, len(txt)))
         page_rows.append(rows)
     weighted.sort()
@@ -2604,57 +3838,315 @@ def extract_paragraphs(pdf_path, pages=None, keep_references=False):
         if acc >= total / 2:
             body_size = size; break
 
-    def heading(t, size, bold):
-        return len(t) < 70 and (size >= body_size + 0.8 or (bold and size >= body_size - 0.1))
+    def one_line(a, b):
+        return bool(a) and min(a.box[3], b.box[3]) - max(a.box[1], b.box[1]) > 0.7 * min(a.box[3] - a.box[1], b.box[3] - b.box[1])
+
+    # the sizes running text is set in: of the paper (the main text, a long appendix), and of a page (an abstract)
+    def text_sizes(rows):
+        sizes, count = collections.Counter(), collections.Counter()
+        for r in rows:
+            if _is_prose(r.text, 4):
+                sizes[round(r.main, 1)] += len(r.text)
+                count[round(r.main, 1)] += 1
+        one, lines = collections.Counter(), collections.Counter()
+        for s, n in sizes.most_common():   # microtype varies a size by a hundredth: they count as the commonest of them
+            near = next((q for q in one if abs(q - s) <= 0.02 * q), s)
+            one[near] += n
+            lines[near] += count[s]
+        return one, lines, sizes
+    of_paper, _, exact = text_sizes([r for rows in page_rows for r in rows])
+    # the text layer of a scan gives every line, or word, a size of its own, a little off: many sizes round the commonest one
+    common = max(of_paper, key=of_paper.get, default=body_size)
+    round_it = {s: n for s, n in exact.items() if abs(s - common) <= 0.07 * common}
+    scan = sum(n >= 0.03 * sum(round_it.values()) for n in round_it.values()) >= 6
+    spread, larger = (0.08, 0.13 * body_size) if scan else (0.04, 0.8)
+    if scan:
+        page_rows = [[r._replace(size=mean[(p, r.place)], main=mean[(p, r.place)]) for r in rows] for p, rows in zip(sel, page_rows)]
+    of_paper = {s for s, n in of_paper.items() if n >= 0.15 * sum(of_paper.values())} or {body_size}
+
+    def heading(rows, i, top, text):
+        """Whether a line of a page is (a part of) a heading: set larger than all running text (`top`) or in bold, as its whole
+        run of lines set alike is; not a paragraph, a formula, a number of a table or the label of a figure."""
+        row = rows[i]
+        big = row.size >= top + larger
+        if re.match(r"\(?(?:https?://|www\.)\S+$", row.text):   # an address on a line of its own
+            return False
+        if not big and not (row.bold and row.size >= (1 - spread) * text):
+            return False
+        def goes_on(r, s):   # in one block, or (widely spaced text) in the next one with the sentence
+            return (r.bold == s.bold and abs(r.size - s.size) < 0.2
+                    and (r.block == s.block or (_starts_lower(s.text) and LineFlow.unfinished(r.text) and 0 < s.box[3] - r.box[3] < 3 * r.size)))
+        a = b = i
+        while a and goes_on(rows[a - 1], rows[a]):
+            a -= 1
+        while b + 1 < len(rows) and goes_on(rows[b], rows[b + 1]):
+            b += 1
+        run = rows[a:b + 1]
+        words, n = " ".join(r.text for r in run), len({round(r.box[3]) for r in run})
+        if NUMBERED_RE.fullmatch(row.text) and i + 1 < len(rows) and one_line(row, rows[i + 1]) and not NUMBERED_RE.fullmatch(rows[i + 1].text):
+            return b > i or heading(rows, i + 1, top, text)   # its number, with a space behind it
+        if len(row.text) >= 90 or n > 4 or not (re.search(r"[^\W\d_]{3,}|[가-힣]{2}", words) or len(HAN_RE.findall(words)) >= 2):
+            return False
+        numbered = bool(re.match(NUMBERED_RE.pattern + r"\s", words))
+        if _starts_lower(words) or (FORMULA_RE.search(words) and not numbered):
+            return False
+        if not SENTENCE_ENDED_RE.search(words):
+            return True
+        return n <= 2 and (big or words.endswith("?") or numbered or not _is_prose(words, 5))
+
+    by_page = dict(zip(sel, page_rows))
+
+    def numbered(text):
+        return bool(re.match(NUMBERED_RE.pattern + r"(?:\s+(?![a-z])|$)", text)) and not INITIAL_RE.match(text) and not re.fullmatch(r"[A-Z]\.|\d{1,3}\.", text)
+
+    def after(p, rows, i, n=16):
+        """The next lines from one on, here and on the next page, up to a heading: a line larger than most, or a numbered one in bold."""
+        lines = (rows[i:] + by_page.get(p + 1, []))[:n]
+        common = collections.Counter()   # the size most of their letters have, not the numbers beside a program
+        for r in lines:
+            common[round(r.size, 1)] += len(r.text)
+        end = next((k for k, r in enumerate(lines) if k and (r.size >= common.most_common(1)[0][0] + larger or (r.bold and numbered(r.text) and not ENTRY_RE.match(r.text)))), len(lines))
+        return lines[:end]
+
+    def signs(lines):
+        return sum(bool(REFERENCE_RE.search(r.text)) for r in lines)
+
+    def prose(lines, share=0.1):
+        """Whether lines are running text and no references, which have a year and the like in most of theirs. A few words may be
+        a title: "Attention is all you need"."""
+        text, many = " ".join(r.text for r in lines), signs(lines) / max(1, len(lines))
+        if len(HAN_RE.findall(text)) >= 60:
+            return many < 0.3 and _reads_as_text(text)
+        return len(text.split()) >= 25 and _reads_as_text(text, 0.2 if many >= 0.6 else share)
+
+    def contents(lines):
+        """Whether lines are a table of contents: with dots, or page numbers, which do not count 1, 2, 3 as the entries of a list."""
+        alone = [int(r.text) for r in lines if re.fullmatch(r"\d{1,3}", r.text)]
+        dots = sum(bool(re.search(r"(?:[.·]\s?){5,}", r.text)) for r in lines)
+        run = {}
+        for n in alone:
+            run[n] = max(run.get(n, 0), run.get(n - 1, 0) + 1)
+        listed = max(run.values(), default=0) >= max(2, 0.7 * len(alone)) and (min(alone) < 3 or signs(lines) * 6 >= len(lines))   # not the lines of a program
+        return dots + (0 if listed else len(alone)) >= max(3, len(lines) / 5)
+
+    def cites(p, rows, i):
+        """Whether references follow a line: a year, a number in brackets and the like in the next lines, here or on the next
+        page, and not the words of running text, which may cite as often."""
+        lines = after(p, rows, i)
+        return not lines or (signs(lines) * 6 >= len(lines) and not contents(lines) and not prose(lines) and not names_works(lines))
+
+    def names_works(lines):
+        """Whether lines are text that names a work in every few lines, as a section on the literature does."""
+        return len(NAMED_WORK_RE.findall(" ".join(r.text for r in lines))) >= max(2 if len(lines) > 5 else 1, len(lines) / 5) and not re.match(r"\[|\(?1\b", lines[0].text)
+
+    def lists(p, rows, i, top, text):
+        """Whether a line with the word is the heading of the references. One set as a heading is, unless a table of contents or
+        running text follows; another one when references follow. Not the head of a table's column."""
+        beside = [rows[k] for k in (i - 1, i + 1) if 0 <= k < len(rows) and one_line(rows[i], rows[k])]
+        if any(not NUMBERED_RE.fullmatch(r.text) for r in beside):
+            return False
+        for r in beside:   # nor an entry of a table of contents: its page stands behind it, with those of the others above or below
+            if r.box[0] >= rows[i].box[2] and any(q is not r and NUMBERED_RE.fullmatch(q.text) and abs(q.box[2] - r.box[2]) < r.size for q in rows[max(0, i - 8):i + 9]):
+                return False
+        def cell(r):   # a table read column by column: something short stands beside it, not the next word of the line
+            return len(r.text) <= 40 and any(len(q.text) <= 25 and q is not r and one_line(r, q) and max(q.box[0] - r.box[2], r.box[0] - q.box[2]) > 1.5 * r.size for q in rows)
+        if rows[i].size < top + larger and cell(rows[i]) and sum(map(cell, rows[i + 1:i + 4])) >= 2:
+            return False
+        lines = after(p, rows, i, 17)[1:]
+        # the entry of a table of contents above the introduction, or a section on the literature, has the real one after it
+        later = any(REFERENCES_RE.fullmatch(norm_str(r.text)) and cites(q, page, k + 1) for q, page in by_page.items() if q >= p for k, r in enumerate(page) if (q, k) > (p, i))
+        if lines and cites(p, rows, i + 1):
+            return True
+        if not heading(rows, i, top, text) or contents(lines) or re.match(r"\d+\.\d", rows[i].text):   # 4.4 Bibliography may tell how to make one
+            return False
+        if not lines:   # the heading of its first part below it
+            below = after(p, rows, i + 1, 17)[1:]
+            return ((not later or i + 1 == len(rows)) and signs(below) * 6 >= len(below) and not contents(below) and not _reads_as_text(" ".join(r.text for r in below)))
+        if re.search("notes|reading", norm_str(rows[i].text)) and signs(after(p, rows, i, 40)):   # References and Notes
+            return True
+        if names_works(lines):
+            return False
+        return not (later and not signs(lines)) and not prose(lines, 0.1 if later else 0.2 if signs(lines) * 6 >= len(lines) else 0.14)
+
+    def entry(p, rows, i, top):
+        """Whether a line among the references that looks like a heading is of them: an entry's number, names or title in bold, or
+        the heading of a part of them. Not when running text follows, or neither text nor references (a table, a list): what
+        follows the references is kept in doubt."""
+        row = rows[i]
+        if re.match(r"\[\d", row.text) or ENTRY_SIGN_RE.search(row.text):
+            return True
+        lines = after(p, rows, i, 17)[1:]
+        large = numbered(row.text) or row.size >= top + larger
+        least = 2 if numbered(row.text) else 1   # a table may have years too, and text may cite in every line
+        if not large and (not lines or ENTRY_RE.match(row.text) or re.fullmatch(r"\d{1,3}\.", row.text)):   # the title of the last one, names, a number
+            return not prose(lines)
+        if not signs(lines) or signs(lines) * 6 < len(lines) or prose(lines) or names_works(lines):
+            return False
+        if len(lines) >= 6 and _reads_as_text(" ".join(r.text for r in lines)):   # text that cites in every sentence
+            least = 3
+        return sum(bool(ENTRY_RE.match(r.text)) for r in lines) >= least
+
+    def resumes(p, rows, i):
+        """Whether the references go on behind a figure or a table that stands among them, here or behind a page or two of them."""
+        rest = []
+        for q in (p, p + 1, p + 2, p + 3):
+            page = by_page.get(q, [])
+            start = i + 1 if q == p else 0
+            other = next((k for k in range(start, len(page)) if REFERENCES_RE.fullmatch(norm_str(page[k].text)) and not any(
+                0 <= n < len(page) and one_line(page[k], page[n]) and not NUMBERED_RE.fullmatch(page[n].text) for n in (k - 1, k + 1))), None)
+            rest += page[start:other]
+            if other is not None:   # another list; the head of a table's column is none
+                break
+        rest = [r for r in rest if not refs_size or abs(r.main - refs_size) < larger]
+        return any(sum(bool(ENTRY_RE.match(r.text)) for r in rest[k:k + 12]) >= 2 and signs(rest[k:k + 12]) >= 3 and not prose(rest[k:k + 12]) for k in range(0, len(rest), 6))
+
+    def unheaded(p, rows, i):
+        """Whether a list of references without a heading starts here, as in the journals of the APS: [1], [2] and [3] one after
+        the other."""
+        if not re.match(r"\[1\]\s*[^\W\d_a-z]", rows[i].text) or not cites(p, rows, i):
+            return False
+        starts = [int(m[1]) for r in rows[i:] + by_page.get(p + 1, []) for m in [re.match(r"\[(\d{1,3})\]", r.text)] if m]
+        count = next((k for k, n in enumerate(starts) if n != k + 1), len(starts))
+        return count >= (3 if p + i / len(rows) >= 0.25 * len(doc) else 10)   # the introduction may list a few works
+
+    def prose_follows(p, rows, i):
+        """Whether running text starts here, behind the references: an appendix or a biography whose heading is not told. It is
+        in the size of the text where the references are smaller, or a dozen lines, or fewer below a line in capitals."""
+        row, lines = rows[i], after(p, rows, i, 12)
+        said = STATEMENT_RE.match(row.text)   # by its look or its words: a title may break its line there, "Conflicts of Interest. N Engl J Med"
+        if said and (row.bold or said[0].rstrip()[-1] in ":：—–" or (said.end() == len(row.text) and row.text[-1] != ".") or re.match("[一-鿿가-힣]", row.text) or _reads_as_text(" ".join([row.text[said.end() - 1:]] + [r.text for r in lines[1:4]]))):
+            return True
+        above = rows[i - 1].text if i else ""
+        if REFERENCE_RE.search(row.text) or ENTRY_RE.match(row.text) or (above and not re.search(r"[.)\]\d/。]\s*$", above) and (REFERENCE_RE.search(above) or not _is_prose(above, 4))):
+            return False   # an entry, or the rest of one
+        size = refs_size and refs_size + larger
+        if (size and row.main >= size and sum(r.main >= size for r in rows[i:i + 5]) >= min(4, len(rows) - i)) or CAPTION_RE.match(row.text):   # back at the size of the text
+            return sum(bool(ENTRY_RE.match(r.text)) for r in rows[i:i + 5]) < 2 and not resumes(p, rows, i)
+        if row.text.isupper() and len(row.text.split()) <= 6 and re.search(r"[^\W\d_]{5}", row.text) and not re.search(r"[\d,.]", row.text):   # ACKNOWLEDGMENT
+            return _reads_as_text(" ".join(r.text for r in after(p, rows, i + 1, 6)))
+        written = [r for r in lines if _is_prose(r.text, 4) and (len(re.findall(r"(?<![^\s(])[a-zß-ÿа-я]{2,}", r.text)) >= 3 or HAN_RE.search(r.text))]   # no names
+        if resumes(p, rows, i):
+            return False
+        if not signs(lines) and len(lines) >= 3 and len(written) * 2 >= len(lines) and (len(lines) >= 8 or p == sel[-1]):   # a few statements, the last lines of the paper
+            return prose(lines) or len(written) >= 9
+        return len(lines) == 12 and len(written) >= 9 and (not signs(lines) or prose(lines))
 
     counts = collections.Counter()
     for rows in page_rows:
-        for t in {norm_str(t) for _, t, _, _ in rows[:3] + rows[-3:]}:
+        for t in {norm_str(r.text) for r in rows[:3] + rows[-3:]}:
             counts[t] += 1
-    recurring = {t for t, n in counts.items() if t and len(page_rows) >= 3 and n > len(page_rows) / 2}
+    # a head may stand on every second page only
+    recurring = {t for t, n in counts.items() if t and len(page_rows) >= 3 and (n > len(page_rows) / 2 or (n >= 3 and n >= 0.4 * len(page_rows)))}
+    kept = compounds(r.text for rows in page_rows for r in rows)
     out, in_refs, in_checklist, after_refs = [], False, False, False
+    refs_size = None   # the size most of the references are set in
+    over, page_before = {}, None
     for p, rows in zip(sel, page_rows):
-        paras = []
+        sizes, count, _ = text_sizes(rows)
+        text = max(sizes, key=sizes.get, default=body_size)   # most of the page's text
+        top = of_paper | {s for s, n in sizes.items() if n >= 0.25 * sum(sizes.values()) and count[s] >= 5}
+        texts = {s for s in sizes if count[s] >= 3 and any(abs(s - q) <= spread * q for q in of_paper)} | (top - of_paper) | {text}
+        top = max(top)
+        size = doc[p].rect
+        slide = size.width > size.height
+        paras, flow, last, lines, fonts = [], LineFlow(rows, texts, size.height, spread), None, 0, set()
         # blocks of nothing but lone numbers or numerals: line numbers beside the text, axis ticks, a page number
-        numeric = {r[0] for r in rows} - {blk for blk, t, _, _ in rows if not PAGE_NUM_RE.match(t)}
-        for i, (blk, t, size, bold) in enumerate(rows):
+        numeric = {r.block for r in rows} - {r.block for r in rows if not PAGE_NUM_RE.match(r.text)}
+        for i, row in enumerate(rows):
+            blk, t = row[:2]
             n = norm_str(t)
             edge = i < 3 or i >= len(rows) - 3
             # page numbers and running lines are among a page's first or last rows; inside a block of text a lone
             # number or letter is part of the text (a variable of a formula set on its own line)
-            if (PAGE_NUM_RE.match(t) and (edge or blk in numeric)) or (edge and n in recurring):
+            if PAGE_NUM_RE.match(t) and (edge or blk in numeric):
+                continue
+            # not the heading below a running head with its words, nor the title that several slides have, nor that of a list behind every chapter
+            if edge and n in recurring and not (row.size >= top + larger and heading(rows, i, top, text)
+                                                and (slide or REFERENCES_RE.fullmatch(n) or any(norm_str(r.text) == n for r in rows[:i]))):
                 continue
             if in_checklist:
-                if not (heading(t, size, bold) and APPENDIX_RE.match(n)):
+                if not (heading(rows, i, top, text) and APPENDIX_RE.match(n)):
                     continue
                 in_checklist = False              # the checklist ends at the appendix
-            is_refs = bool(REFERENCES_RE.fullmatch(n))
+            # not in a table of contents, nor as the running head above their real heading
+            named = bool(REFERENCES_RE.fullmatch(n))
+            above_it = named and not in_refs and not heading(rows, i, top, text) and any(REFERENCES_RE.fullmatch(norm_str(r.text)) for r in rows[i + 1:])
+            if above_it:
+                continue
+            is_refs = named and (in_refs or lists(p, rows, i, top, text))
+            bare = not after_refs and not is_refs and not keep_references and unheaded(p, rows, i)
+            is_refs = is_refs or bare
             after_refs = after_refs or is_refs
             if not keep_references:
                 if not in_refs and is_refs:
                     in_refs = True
-                    paras.append([None, "[references removed]", "marker"])
+                    refs_size = collections.Counter(round(r.main, 1) for r in after(p, rows, i + 1)[:4]).most_common(1)   # a table may follow
+                    refs_size = refs_size[0][0] if refs_size else None
+                    paras.append([None, "[references removed]", "marker", None, None, None])
                     continue
                 if in_refs:
-                    if n.startswith(("appendix", "supplementary")) or heading(t, size, bold):
-                        in_refs = False           # the bibliography ends at the next heading
+                    if not is_refs and (n.startswith(("appendix", "supplementary")) or CHECKLIST_RE.fullmatch(n) or (heading(rows, i, top, text) and not entry(p, rows, i, top))
+                                        or prose_follows(p, rows, i)):
+                        in_refs = False           # the bibliography ends at the next heading, or where running text begins
                     else:
                         continue
             # a paper checklist follows the bibliography; before it, a section may be called "Checklist"
-            if after_refs and heading(t, size, bold) and CHECKLIST_RE.fullmatch(n):
+            if after_refs and heading(rows, i, top, text) and CHECKLIST_RE.fullmatch(n):
                 in_checklist = True
-                paras.append([None, "[checklist removed]", "marker"])
+                paras.append([None, "[checklist removed]", "marker", None, None, None])
                 continue
-            t = "".join(LIG.get(c, c) for c in t)
-            kind = "heading" if heading(t, size, bold) else "para"
-            if paras and paras[-1][0] == blk and kind == "para" and paras[-1][2] == "para":
+            t = "".join(LIG.get(c, c) for c in t.rstrip("\u00ad").translate(HYPHENS)) + "\u00ad" * t.endswith("\u00ad")
+            # some journals set captions in bold, and the abstract larger than the text: its last line is no heading
+            goes_on = paras and paras[-1][0] == blk and paras[-1][2] == "para" and (CAPTION_RE.match(paras[-1][1]) or flow.alike(paras[-1][4], row, fonts))
+            kind = "heading" if heading(rows, i, top, text) and not CAPTION_RE.match(t) and not goes_on else "para"
+            above = paras[-1] if paras and paras[-1][0] == blk else None
+            capitals = False
+            if kind == "para" and len(t) < 90 and not (above and above[2] == "para" and flow.unfinished(above[1])):
+                if CAPITAL_HEADING_RE.fullmatch(t) or (above and above[2] == "heading" and CAPITAL_HEADING_RE.fullmatch("1 " + t)):   # its second line
+                    kind, capitals = "heading", True
+            if paras and kind == "para" and paras[-1][2] == "para" and (paras[-1][0] == blk or (last and flow.goes_on(last, row, paras[-1][1], lines, fonts))):
                 prev = paras[-1][1]
-                paras[-1][1] = prev[:-1] + t if prev.endswith("-") and t[:1].islower() else prev + " " + t
+                paras[-1][:2] = [blk, over_line(prev, t, kept)]
+                if one_line(last, row):   # the rest of a line that a wide space cuts
+                    a, b = last.box, row.box
+                    row = row._replace(text=joined(last.text, t, True), box=(min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])))
+                    if lines == 1:
+                        paras[-1][3] = row
+                        if CAPITAL_HEADING_RE.fullmatch(paras[-1][1]):
+                            paras[-1][2] = "heading"
+                else:
+                    lines += 1
+                paras[-1][4] = row
+                fonts.add(row.font)
+            elif above and above[2] == kind == "heading" and one_line(last, row):   # its number and its words
+                above[1] = joined(above[1], t, True)
+            elif (above and above[2] == kind == "heading" and last and (capitals or abs(last.size - row.size) < 0.2) and last.bold == row.bold
+                  and not re.match(NUMBERED_RE.pattern + r"(?:\s+[^\W\d_]|$)", t)):   # its next line
+                above[1] = over_line(above[1], t, kept)
             else:
-                paras.append([blk, t, kind])
-        out.append((p + 1, [(kind, re.sub(r"([A-Za-z])-\s+([a-z])", r"\1\2", t)) for _, t, kind in paras],
-                    bool(doc[p].rotation % 360)))
-    return out
+                lines, fonts = 1, {row.font}
+                paras.append([blk, t, kind, row, row, fonts])   # with its first and its last line
+            last = row
+        rotated = bool(doc[p].rotation % 360)
+        paras = whole_formulas(paras)
+        out.append((p + 1, [(q[2], dehyphenated(q[1], kept)) for q in paras], rotated))
+        if not rotated:
+            for i in range(len(paras) - 1):
+                at = runs_over(flow, paras, i, flow, paras, i + 1)
+                if at:
+                    over[(p + 1, i)] = (p + 1, *at)
+            if page_before and page_before[0] == p - 1:   # the last paragraph of the text there is
+                flow_before, paras_before = page_before[1:]
+                for i in range(len(paras_before) - 1, max(-1, len(paras_before) - PASSED_OVER), -1):
+                    if paras_before[i][2] == "marker" or (p, i) in over or (FORMULA_RE.search(paras_before[i][1]) and not _is_prose(paras_before[i][1])):
+                        break
+                    at = runs_over(flow_before, paras_before, i, flow, paras, 0)
+                    if at:
+                        over[(p, i)] = (p + 1, *at)
+                    if at or (flow_before.is_text(paras_before[i]) and not FOOTNOTE_RE.match(paras_before[i][1]) and flow_before.flush(paras_before[i][3]) and _is_prose(paras_before[i][1])):
+                        break
+        page_before = None if rotated else (p, flow, paras)
+    return out, over, kept
 
 
 def extract_text(pdf_path, pages=None, keep_references=False):
@@ -2663,8 +4155,21 @@ def extract_text(pdf_path, pages=None, keep_references=False):
                        for p, paras, rotated in extract_paragraphs(pdf_path, pages, keep_references)) + "\n"
 
 
-ABBREV_RE = re.compile(r"(?:\b(?:e\.g|i\.e|et al|cf|vs|viz|resp|approx|ca|Fig|Figs|Eq|Eqs|Sec|Secs|Tab|Ref|Refs|No|Nos|Dr|Prof|Mr|Ms|Mrs|St|Vol|pp|Ch|Def|Thm|Lem|Prop|Cor|Alg|App)|\b[A-Z])\.$")
-SENT_END_RE = re.compile(r"[.!?][\"'”’)\]]*(?=\s+[A-Z0-9(\[\"“‘])")
+ABBREV_RE = re.compile(r"(?:\b(?:e\.g|i\.e|et al|cf|vs|viz|resp|approx|ca|Fig|Figs|Eq|Eqs|Eqn|Eqns|Sec|Secs|Sect|Sects|Tab|Ref|Refs|No|Nos|Dr|Prof|Mr|Ms|Mrs|St|Vol|pp|Ch|Def|Thm"
+                       r"|Lem|Prop|Cor|Alg|App|Abb|Gl|Kap|Bd|Nr|vgl|bzw|sog|z)|\b[A-Z])\.$")
+# others are one only before a number or a bracket (fig. 3, eq. (2), etc. (see), or not before a word that starts a sentence (i.i.d. Gaussian)
+ABBREV_NUMBER_RE = re.compile(r"\b(?:figs?|eqs?|eqns?|secs?|sects?|refs?|tabs?|thm|ch|etc|éq)\.$")
+ABBREV_DOTTED_RE = re.compile(r"\b(?:[a-z]\.)+[a-z]\.$")
+STARTER_RE = re.compile(r"(?:The|This|These|That|Those|There|We|Our|It|Its|In|On|For|From|To|As|At|By|If|When|While|Since|Here|Then|Thus|Hence|However|Moreover|Note|Let|A|An|All|Each|Both|Such)\b")
+ITEM_RE = re.compile(r"\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)]")   # the number of a list's point
+# the capital letters of any script that has them: Latin with accents, Greek, Cyrillic
+CAPITALS = "".join(chr(c) for a, b in ((0x41, 0x5B), (0xC0, 0x250), (0x370, 0x530), (0x1E00, 0x1F00)) for c in range(a, b) if chr(c).isupper())
+BULLETS = "•◦▪●○■□‣∙▶►▸–"
+RAISED = r"(?:\d{1,3}(?:\s?[,–-]\s?\d{1,3})*|\[\d{1,3}(?:\s?[,–-]\s?\d{1,3})*\])"   # the mark of a footnote or a citation behind the full stop: "as shown there.12,13"
+SENT_END_RE = re.compile(rf"(?:(?<=[^\W\d_]{{2}})(?<![IVX])|(?<=[)\]]))[.!?][\"'”’)\]]*{RAISED}(?=\s+[{CAPITALS}(\[\"“‘«„{BULLETS}])|"
+                         rf"[.!?][\"'”’»“)\]]*(?=\s+(?:[{CAPITALS}0-9(\[\"“‘«„]|[{BULLETS[:-1]}]|–\s|(?:[a-z]|[ivx]{{1,4}})\)\s+[{CAPITALS}]))|"
+                         r"(?:[。！？｡]|．(?!\d))[\"'”’」』）】)\]]*"
+                         rf"|(?<=[{HAN}])[.!?][\"'”’)\]]*(?=\s*[{HAN}])")   # Chinese needs no space after it, and may use half-width ones
 MIN_SENTENCE_WORDS = 3   # shorter fragments ("Proof.", "Theorem 2.") merge with their predecessor
 
 
@@ -2676,40 +4181,62 @@ def split_sentences(text):
     text = " ".join(text.split())
     parts, start = [], 0
     for m in SENT_END_RE.finditer(text):
-        head = text[start:m.end()]
-        if ABBREV_RE.search(head.rstrip("\"'”’)]")):
+        head, rest = text[start:m.end()], text[m.end():].lstrip()
+        end = re.sub(rf"(?<=[.!?\"'”’)\]]){RAISED}$", "", head).rstrip("\"'”’)]")[-40:]
+        if (ABBREV_RE.search(end) or (ABBREV_NUMBER_RE.search(end) and re.match(r"[\d(\[]", rest))
+                or (ABBREV_DOTTED_RE.search(end) and not STARTER_RE.match(rest))):
             continue
         parts.append(head.strip()); start = m.end()
     tail = text[start:].strip()
     if tail:
         parts.append(tail)
     merged = []
-    for part in parts:
-        if merged and (len(part.split()) < MIN_SENTENCE_WORDS or len(merged[-1].split()) < MIN_SENTENCE_WORDS):
-            merged[-1] += " " + part
+    words = lambda s: len(s.split()) + len(HAN_RE.findall(s)) // 2
+    for i, part in enumerate(parts[:-1]):   # "2." is of the point that follows
+        if ITEM_RE.fullmatch(part):
+            parts[i:i + 2] = ["", joined(part, parts[i + 1])]
+    for part in filter(None, parts):
+        if merged and (words(part) < MIN_SENTENCE_WORDS or words(merged[-1]) < MIN_SENTENCE_WORDS):
+            merged[-1] = joined(merged[-1], part)
         else:
             merged.append(part)
     return merged
+
+
+TEXT_RULES = 1   # raised when the sentences of a paper are told in another way: the plugin then has its earlier texts made anew
 
 
 def extract_sentences(pdf_path, pages=None, keep_references=False):
     """Numbered sentences plus headings and markers, in reading order.
 
     A sentence is {"id", "page", "para", "text"} with ids counted from 1 across the document; a heading is
-    {"page", "para", "heading"}; a marker is {"page", "para", "marker"}. Items of a rotated page carry "rotated"."""
+    {"page", "para", "heading"}; a marker is {"page", "para", "marker"}. Items of a rotated page carry "rotated". A sentence that
+    goes on over the page break, or in the next column beyond a footnote or a float ("column"), is one, listed where it starts,
+    with its two pieces as "parts" and the boxes of the line before the break and of the one after it as "lines"."""
     items, sid, para = [], 0, 0
-    for p, paras, rotated in extract_paragraphs(pdf_path, pages, keep_references):
+    paged, over, kept = paged_paragraphs(pdf_path, pages, keep_references)
+    texts, left = {p: paras for p, paras, _ in paged}, {}   # left: what a paragraph has besides the end of the sentence before the break
+    for p, paras, rotated in paged:
         start = len(items)
-        for kind, text in paras:
+        for i, (kind, text) in enumerate(paras):
             para += 1
             if kind == "heading":
                 items.append({"page": p, "para": para, "heading": text})
             elif kind == "marker":
                 items.append({"page": p, "para": para, "marker": text})
             else:
-                for sent in split_sentences(text):
+                text, cut = left.pop((p, i), text), None
+                if text and (p, i) in over:
+                    on, after, *lines = over[(p, i)]
+                    cut = split_at_break(text, left.get((on, after), texts[on][after][1]), kept)
+                for sent in cut[0] if cut else split_sentences(text):
                     sid += 1
                     items.append({"id": sid, "page": p, "para": para, "text": sent})
+                if cut:
+                    sid += 1
+                    left[(on, after)] = cut[2]
+                    items.append({"id": sid, "page": p, "para": para, "text": over_line(*cut[1], kept), "parts": list(cut[1]),
+                                  "lines": [[round(v, 1) for v in box] for box in lines], **({"column": True} if on == p else {})})
         if rotated:   # nothing is written on a rotated page; its page marker says so
             for it in items[start:]:
                 it["rotated"] = True
@@ -2719,10 +4246,34 @@ def extract_sentences(pdf_path, pages=None, keep_references=False):
 SENTENCE_SIMILARITY = 0.9   # the least similarity of a passage taken for a sentence not found as extracted
 
 
+def beside_break(page, piece, line=None, last=True):
+    """The place on a page (PageIndex) of a sentence's piece before a page break (`last`) or after it: of several the one whose
+    last (first) word stands on `line`, the box of that line, else the last (first) of them. None when it is not there."""
+    size, first = len(norm_str(piece)), None
+    for places in (page.places(piece), page.places(piece, whole=False)) if size else ():
+        for at in places[::-1] if last else places:
+            first = at if first is None else first
+            x0, y0, x1, y1 = page.passage(at, size)[-1 if last else 0][:4]
+            if line and line[0] - 2 <= (x0 + x1) / 2 <= line[2] + 2 and line[1] - 2 <= (y0 + y1) / 2 <= line[3] + 2:
+                return at
+    return first
+
+
+def over_break(page, after, parts, lines=None):
+    """The words of a sentence cut by a page break: (those on its page, those on the next), or None. page, after: PageIndex;
+    parts, lines: as in extract_sentences."""
+    lines = lines or [None, None]
+    end, start = beside_break(page, parts[0], lines[0]), beside_break(after, parts[1], lines[1], last=False)
+    if end is None or start is None:
+        return None
+    return page.passage(end, len(norm_str(parts[0]))), after.passage(start, len(norm_str(parts[1])))
+
+
 def sentence_rects(pdf_path, items):
     """Give each sentence its position as Zotero stores it, "rects" in PDF user space, found as its highlight would be:
     when the page has a sentence's text as often as the extracted sentences of the page have it, the n-th of them is its
-    n-th occurrence; when the page has it more or fewer times, it is ambiguous and gets none. A sentence whose text the
+    n-th occurrence; when the page has it more or fewer times, it is ambiguous and gets none. One that goes on over the page
+    break has the rectangles of its second piece, on the next page, as "nextRects". A sentence whose text the
     page does not have takes the closest passage when it is alike enough. Sentences on a rotated page get none."""
     doc = pymupdf.open(pdf_path)
     try:
@@ -2739,17 +4290,56 @@ def sentence_rects(pdf_path, items):
             if p not in pages:
                 pages[p] = (PageIndex(doc[p]), user_space_matrix(doc[p]))
             pi, matrix = pages[p]
+            if it.get("column"):
+                both = over_break(pi, pi, it["parts"], it.get("lines"))
+                if both:
+                    it["rects"] = [transform_rect(r, matrix) for r in pi.position_rects(both[0] + both[1])]
+                continue
+            if it.get("parts"):
+                if p + 1 not in pages:
+                    pages[p + 1] = (PageIndex(doc[p + 1]), user_space_matrix(doc[p + 1]))
+                after, matrix_after = pages[p + 1]
+                both = over_break(pi, after, it["parts"], it.get("lines"))
+                if both:
+                    it["rects"] = [transform_rect(r, matrix) for r in pi.position_rects(both[0])]
+                    it["nextRects"] = [transform_rect(r, matrix_after) for r in after.position_rects(both[1])]
+                continue
             n = pi.count(it["text"])
             ws = pi.match(it["text"], seen[key]) if n == counts[key] else None
             if not n:
                 ws, ratio = pi.closest(it["text"])
-                if ratio < SENTENCE_SIMILARITY:
+                if ratio < SENTENCE_SIMILARITY or (ws and pi.count(spell(ws)) != 1):   # nor a twin of it
                     ws = None
             if ws:
                 it["rects"] = [transform_rect(r, matrix) for r in pi.position_rects(ws)]
     finally:
         doc.close()
     return items
+
+
+EARLIER_NUMBERS = 3   # how many earlier numberings of a paper's sentences its file keeps
+
+
+def keep_numbers(items, path, pdf_hash):
+    """The ids of a paper extracted again: as they were while its sentences are the same; else (another version of the tool,
+    the references kept) from the highest id used so far on, so that a number an earlier answer or configuration names
+    never means another sentence. Returns the earlier numberings for the file (`earlier`), the latest first."""
+    try:
+        had = json.loads(read_text(path))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(had, dict) or had.get("pdf_sha256") != pdf_hash:
+        return []
+    earlier = had.get("earlier") if isinstance(had.get("earlier"), list) else []
+    lists = [g for g in [had.get("sentences"), *earlier] if isinstance(g, list) and g
+             and all(isinstance(s, dict) and type(s.get("id")) is int and isinstance(s.get("text"), str) for s in g)]
+    said = lambda g: [(s.get("page"), norm_str(s.get("text") or "")) for s in g]
+    new = [it for it in items if "id" in it]
+    same = next((g for g in lists if said(g) == said(new)), None)
+    top = max((int(s["id"]) for g in lists for s in g), default=0)
+    for i, it in enumerate(new):
+        it["id"] = int(same[i]["id"]) if same else top + it["id"]
+    return [[{k: s[k] for k in ("id", "page", "text", "rects", "parts", "lines", "column", "nextRects") if k in s} for s in g] for g in lists if g is not same][:EARLIER_NUMBERS]
 
 
 def render_sentences(items):
@@ -2778,24 +4368,94 @@ PAGE_MARK_RE = re.compile(r"--- p\.(\d+)\b")
 SENTENCE_LINE_RE = re.compile(r"\d+ \| ")
 
 
-def indexed(listing, figures=""):
+def top_room(doc):
+    """How long a summary at the top of the first page may be, for the index: it is written before it is laid out, and one that is
+    too long is set small or becomes a sticky note. In Chinese characters, at 9 and at 8 pt; "" for a rotated page."""
+    if not len(doc) or doc[0].rotation % 360:
+        return ""
+    pi = PageIndex(doc[0])
+    if not pi.words:   # a cover that is a picture
+        return ""
+    code = doc[0].read_contents()   # tens of thousands of lines on the page take seconds to go through
+    for xref, name, invoker, _box in doc[0].get_xobjects():
+        if invoker or re.search(rb"/%s\s+Do\b" % re.escape(name.encode()), code):
+            code += doc.xref_stream(xref) or b""
+    if len(re.findall(rb"\s(?:l|c|v|y|re)\s", code)) > 20_000:
+        return ""
+    figures = page_figure_rects(doc[0])
+    sizes = [(doc[0].rect.width, doc[0].rect.height, doc[0].transformation_matrix.a)]
+
+    def fits(n, size):
+        spec = normalise_summary({"page": 1, "place": "top", "text": "字" * n, "font_size": size}, dict(DEFAULTS, band_min_font_size=size), sizes)
+        placed = layout_page_summaries(pi, [spec], list(figures), [])[0]
+        return placed["type"] == "text" and not placed.get("layout_warning")
+
+    def most(size):
+        low, high = 0, 600
+        while high - low > 5:
+            mid = (low + high) // 2
+            low, high = (mid, high) if fits(mid, size) else (low, mid)
+        return low // 10 * 10
+    at9, at8 = most(9), most(8)
+    if at8 < 20:
+        return "no room for a summary on the page: it becomes a sticky note"
+    return f"room for a summary of about {at9} Chinese characters at 9 pt, {at8} at 8 pt (1.7 times as many letters)"
+
+
+# links of a paper that are no code, data or project page: of its references, its licence, its authors
+OTHER_LINKS_RE = re.compile(r"doi\.org|orcid\.org|creativecommons|crossmark|crossref|mailto:|arxiv\.org/(?:abs|pdf|licen)|semanticscholar|scholar\.google|pubmed|ncbi\.nlm|jstor\.org"
+                            r"|openreview\.net|aclanthology|proceedings\.|papers\.n(?:eur)?ips|jmlr\.org|dl\.acm|ieeexplore|sciencedirect|springer|wiley\.com|worldcat|books\.google", re.I)
+
+
+def hidden_links(doc, last=None):
+    """The web addresses that stand behind words of the paper ("here", "[Code]") and nowhere in its text, up to the page the
+    references begin on (`last`), for the index: 'p.1 “here” https://…; …'."""
+    out, seen = [], set()
+    for page in list(doc)[:last]:
+        links = [l for l in page.get_links() if re.match(r"https?://", l.get("uri") or "", re.I) and not OTHER_LINKS_RE.search(l["uri"])]
+        words = read_page(page, "words") if links else []
+        text = norm_str(" ".join(w[4] for w in words))
+        for link in links:
+            address = link["uri"].strip()
+            key = re.sub(r"^https?://(?:www\.)?|[/#]+$", "", address.lower())
+            if key in seen or len(address) > 200 or re.search(r"\s", address) or norm_str(key) in text:
+                continue
+            seen.add(key)
+            box = link["from"]
+            label = " ".join(w[4] for w in words if box.x0 - 1 <= (w[0] + w[2]) / 2 <= box.x1 + 1 and box.y0 - 1 <= (w[1] + w[3]) / 2 <= box.y1 + 1)[:40]
+            out.append(f"p.{page.number + 1} " + (f"“{label}” " if label else "") + address)
+    return "; ".join(out[:8])
+
+
+def indexed(listing, figures="", top="", links=""):
     """The listing as the file extract writes: first an index of the file's line numbers, where each page starts and,
     when they are found, where the main text ends, the references start, the text after them starts and an appendix
     after them starts, so that a part can be read by its lines. The text after the references starts at the first line
     after the removed bibliography that is neither a page marker nor a marker line, or with the references kept at the
     first heading after theirs; it is listed when sentences follow and it does not start where the appendix does. The
     appendix is a heading that starts with Appendix, Appendices or Supplementary after the references. `figures`: the
-    figures and tables found by their captions (figure_names), listed after the pages."""
+    figures and tables found by their captions (figure_names), listed after the pages, and then `top` (top_room) and `links` (hidden_links)."""
     lines = listing.rstrip("\n").split("\n")
     pages, refs, after, appendix, page = [], None, None, None, None
+    # where the references were taken out, else their heading
+    removed = [i for i, line in enumerate(lines) if line == "[references removed]"]
+    # with a list behind every chapter the main text ends at the last one; the methods or a supplement may have a list of their own
+    heads = [next((line for line in lines[i + 1:] if line.startswith("## ")), "") for i in removed[:-1]]
+    chapters = (len(removed) >= 3 and all(b - a >= 20 for a, b in zip(removed, removed[1:-1]))
+                and not any(re.search(r"suppl|method|append|extended data|additional|availability|annex|anhang|附录|附錄|補足|付録|부록|^## [A-Z]\d?\.?(?:\s|$)", h, re.I) for h in heads))
+    start = (removed[-1] if chapters else removed[0]) if removed else None
+    if start is None:
+        named = [i for i, line in enumerate(lines) if line.startswith("## ") and REFERENCES_RE.fullmatch(norm_str(line[3:]))]
+        below = lambda i: list(itertools.takewhile(lambda line: not line.startswith("## "), lines[i + 1:i + 17]))
+        cited = lambda i: sum(bool(REFERENCE_RE.search(line)) for line in below(i)) >= 4 and not _reads_as_text(" ".join(below(i)), 0.2)   # not in a table of contents; a supplement may have its own
+        start = next((i for i in named if cited(i)), named[-1] if named else None)
     sentences_after = False
     for i, line in enumerate(lines):
         m = PAGE_MARK_RE.match(line)
         if m:
             page = int(m.group(1))
             pages.append((page, i))
-        elif refs is None and (line == "[references removed]"
-                               or (line.startswith("## ") and REFERENCES_RE.fullmatch(norm_str(line[3:])))):
+        elif refs is None and i == start:
             refs = (i, page)
         elif refs is not None:
             kept = lines[refs[0]].startswith("## ")
@@ -2808,7 +4468,7 @@ def indexed(listing, figures=""):
         return listing
     if not sentences_after or (appendix and after[0] == appendix[0]):
         after = None
-    head = 3 + (2 if refs else 0) + (1 if after else 0) + (1 if appendix else 0) + (1 if figures else 0)   # and the blank line
+    head = 3 + (2 if refs else 0) + (1 if after else 0) + (1 if appendix else 0) + (1 if figures else 0) + (1 if top else 0) + (1 if links else 0)   # and the blank line
     at = lambda i: i + 1 + head
     index = ["Index (line numbers of this file)"]
     if refs:
@@ -2817,7 +4477,7 @@ def indexed(listing, figures=""):
         index.append(f"after the references: from line {at(after[0])} (p.{after[1]})")
     if appendix:
         index.append(f"appendix: from line {at(appendix[0])} (p.{appendix[1]})")
-    index += ["pages: " + ", ".join(f"p.{p} {at(i)}" for p, i in pages)] + ([f"figures: {figures}"] if figures else []) + [""]
+    index += ["pages: " + ", ".join(f"p.{p} {at(i)}" for p, i in pages)] + ([f"figures: {figures}"] if figures else []) + ([f"top of p.1: {top}"] if top else []) + ([f"links behind words: {links}"] if links else []) + [""]
     return "\n".join(index + lines) + "\n"
 
 
@@ -2841,7 +4501,42 @@ def _load_sentences(cfg):
         between = [h for p, h in heads if para < p < it.get("para", 0)]
         para = it.get("para", 0)
         table[int(it["id"])] = dict(it, occurrence=seen[key], same_text_count=counts[key], heading_before=between[-1] if between else None)
+    for numbering in data.get("earlier") if isinstance(data.get("earlier"), list) else []:   # a configuration or a conversation from before the paper was extracted again
+        counts, seen = collections.Counter((it["page"], norm_str(it["text"])) for it in numbering), collections.Counter()
+        for it in numbering:
+            key = (it["page"], norm_str(it["text"]))
+            seen[key] += 1
+            table.setdefault(int(it["id"]), dict(it, occurrence=seen[key], same_text_count=counts[key], heading_before=None))
     return table
+
+
+NOTE_CITE_RE = re.compile(r"\[#\d{1,6}(?:\s*[,，、;；–-]\s*#?\d{1,6})*\](?:\s?[–—-]?\s?\[#\d{1,6}(?:\s*[,，、;；–-]\s*#?\d{1,6})*\])*"
+                          r"|\[[^\[\]<>#]{0,30}#\d{1,6}\b[^\[\]<>]{0,60}\]")   # also with other words in the brackets: [#1 和 #3], [#1, 表 2]
+
+
+def reading_note(cfg):
+    """The HTML of the reading note. The numbers of sentences in it ([#12]) become links to their pages in Zotero's reader,
+    [p.3], as in the conversations the plugin saves as notes; one that is in no list stays (check_style reports it)."""
+    html = read_text(cfg["note_html"])
+    if not NOTE_CITE_RE.search(html) or not cfg.get("attachment_key"):
+        return html
+    try:
+        table = _load_sentences(cfg)
+    except (OSError, ValueError):
+        return html
+    address = f"zotero://open-pdf/{'groups/%d' % int(cfg['group_id']) if cfg.get('group_id') else 'library'}/items/{cfg['attachment_key']}?page="
+
+    def linked(m):
+        worded = re.search(r"[^\W\d_]", m[0])
+        ids = [int(n) for n in re.findall(r"#(\d+)" if worded else r"\d+", m[0])]
+        if any(i not in table for i in ids):
+            return m[0]
+        if worded:
+            return re.sub(r"#(\d+)", lambda n: f'<a href="{address}{table[int(n[1])]["page"]}">p.{table[int(n[1])]["page"]}</a>', m[0])
+        return "[" + ", ".join(f'<a href="{address}{p}">p.{p}</a>' for p in dict.fromkeys(table[i]["page"] for i in ids)) + "]"
+    # not in a formula, code, a link or a tag
+    kept = r'(<(?:span|pre) class="math">.*?</(?:span|pre)>|<(?:code|pre|a)\b.*?</(?:code|pre|a)>|<[^>]*>)'
+    return "".join(part if k % 2 else NOTE_CITE_RE.sub(linked, part) for k, part in enumerate(re.split(kept, html, flags=re.S | re.I)))
 
 
 def _unmatched_ids(pg, ids, recs):
@@ -2877,6 +4572,27 @@ def scanned_pages(pdf_path, pages=None):
         return len(selected), scanned
     finally:
         doc.close()
+
+
+def unreadable(pdf_path):
+    """Why a PDF cannot be read ("password" or "damaged"), or None, also for a file that is not there."""
+    if not os.path.isfile(pdf_path):
+        return None
+    try:   # MuPDF's own messages about a damaged file say nothing to the user
+        shown = pymupdf.TOOLS.mupdf_display_errors()
+        pymupdf.TOOLS.mupdf_display_errors(False)
+    except Exception:   # a PyMuPDF without this switch
+        shown = None
+    try:
+        with pymupdf.open(pdf_path) as doc:
+            if doc.needs_pass:
+                return "password"
+            return None if doc.is_pdf and len(doc) else "damaged"
+    except Exception:   # PyMuPDF's own classes, which differ between its versions
+        return "damaged"
+    finally:
+        if shown is not None:
+            pymupdf.TOOLS.mupdf_display_errors(shown)
 
 
 def no_text_layer(pages, scanned):
@@ -2924,7 +4640,7 @@ def extract_main(argv):
     args = ap.parse_args(argv)
     if pymupdf is None:
         sys.exit(PYMUPDF_MISSING)
-    pdf = args.pdf or (json.loads(read_text(args.config)).get("pdf") if args.config else None)
+    pdf = args.pdf or (agents_json(args.config).get("pdf") if args.config else None)
     if not pdf:
         sys.exit("extract: give --pdf or --config")
     pages = None
@@ -2933,6 +4649,10 @@ def extract_main(argv):
         if not m:
             sys.exit("extract: --pages takes N or N-M")
         pages = list(range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1))
+    why = unreadable(pdf)
+    if why:
+        print(json.dumps({"error": UNREADABLE[why], "unreadable": why}, ensure_ascii=False, indent=1))
+        sys.exit(UNREADABLE_EXIT)
     # most pages scanned: no text to annotate until OCR has added it; a PDF with no text at all stops after its extraction
     total, scanned = scanned_pages(pdf, pages)
     if scanned * 2 > total:
@@ -2943,11 +4663,24 @@ def extract_main(argv):
         # ids count over the whole document
         items = sentence_rects(pdf, extract_sentences(pdf, keep_references=args.keep_references))
         n = sum(1 for it in items if "id" in it)
+        earlier = keep_numbers(items, args.sentences, pdf_hash)
+        turned = {it["page"] for it in items if it.get("rotated")}
+        for numbering in earlier:   # versions before 0.2.1 wrote no places: a citation of an answer from then gets one
+            if not any("rects" in s for s in numbering):
+                sentence_rects(pdf, [s for s in numbering if type(s.get("page")) is int and 1 <= s["page"] <= total and s["page"] not in turned])
         if not any("id" in it or "heading" in it for it in items):
             no_text_layer(total, scanned)
         with pymupdf.open(pdf) as fdoc:
             found = find_figures(fdoc)
             figures = figure_positions(fdoc, found)
+            try:
+                top = top_room(fdoc) if args.out and not pages else ""
+            except Exception:   # only a hint: the text is what is asked for
+                top = ""
+            try:
+                links = hidden_links(fdoc, next((it["page"] for it in items if it.get("marker") == "[references removed]"), None)) if args.out and not pages else ""
+            except Exception:
+                links = ""
         if _sha256(pdf) != pdf_hash:
             sys.exit("extract: PDF changed during extraction; run again")
         text = render_sentences([it for it in items if not pages or it["page"] in pages])
@@ -2961,10 +4694,12 @@ def extract_main(argv):
               "Run OCR to include it.\n\n") if scanned else ""
     text = notice + text
     if args.sentences and args.out:
-        text = indexed(text, figure_names(found, pages))
+        text = indexed(text, figure_names(found, pages), top, links)
     if args.sentences:
-        data = {"pdf": pdf, "pdf_sha256": pdf_hash, "sentences": [it for it in items if "id" in it],
+        data = {"pdf": pdf, "pdf_sha256": pdf_hash, "rules": TEXT_RULES, "sentences": [it for it in items if "id" in it],
                 "headings": [it for it in items if "id" not in it], "figures": figures}
+        if earlier:
+            data["earlier"] = earlier
         if args.out and not pages:   # only a full text paired with this index can be reused for a question
             data["text_sha256"] = hashlib.sha256(text.replace("\n", os.linesep).encode("utf8")).hexdigest()
         os.makedirs(os.path.dirname(os.path.abspath(args.sentences)), exist_ok=True)
@@ -3001,26 +4736,29 @@ def figure_files(figures):
 def with_labels(page, clip):
     """A figure's place on its page (points from the top-left corner) with the labels round it, which are text and no drawing:
     the numbers and titles of its axes, up to 30 pt away beside it and 16 pt above or below. A line of a paragraph is none, nor
-    is a long one."""
-    labels = []
+    is a long one, and none stands beyond the caption: a heading may."""
+    labels, top, bottom = [], 16, 16
     wide = lambda s: len(s) + len(CJK_RE.findall(s))   # a Chinese character is as wide as two letters
     for block in text_lines(page):
         lines = [(pymupdf.Rect(line["bbox"]), "".join(s["text"] for s in line["spans"]).strip(), line.get("dir", (1, 0)))
                  for line in block.get("lines", [])]
-        if any(wide(text) > 45 and abs(d[0]) > 0.9 for _, text, d in lines):   # the main text
+        if lines and CAPTION_RE.match(lines[0][1]) and lines[0][0].intersects(clip):
+            top, bottom = (0, bottom) if lines[0][0].y0 <= clip[1] + 6 else (top, 0)   # it is at the top or at the bottom
+        if (any(wide(text) > 45 and abs(d[0]) > 0.9 for _, text, d in lines)   # the main text
+                or sum(_is_prose(text, 3) and abs(d[0]) > 0.9 for _, text, d in lines) >= 3):   # also in the narrow lines beside a figure
             continue
         labels += [r for r, text, d in lines if text and (wide(text) <= 45 or abs(d[0]) < 0.1)]
     out = pymupdf.Rect(clip)
     for _ in range(2):   # an axis's numbers, then its title beyond them
         for r in labels:
             beside = r.y0 < out.y1 and r.y1 > out.y0 and r.x0 < out.x1 + 30 and r.x1 > out.x0 - 30
-            along = r.x0 < out.x1 and r.x1 > out.x0 and r.y0 < out.y1 + 16 and r.y1 > out.y0 - 16
+            along = r.x0 < out.x1 and r.x1 > out.x0 and r.y0 < out.y1 + bottom and r.y1 > out.y0 - top
             if (beside or along) and r not in out:
                 out |= r
     return (out + (-3, -3, 3, 3)) & page.rect
 
 
-FIGURES_DRAWN = 1   # how figures_main draws: images of another way are drawn again
+FIGURES_DRAWN = 2   # how figures_main draws: images of another way are drawn again
 
 
 def figures_main(argv):
@@ -3036,7 +4774,7 @@ def figures_main(argv):
     args = ap.parse_args(argv)
     if pymupdf is None:
         sys.exit(PYMUPDF_MISSING)
-    pdf = args.pdf or (json.loads(read_text(args.config)).get("pdf") if args.config else None)
+    pdf = args.pdf or (agents_json(args.config).get("pdf") if args.config else None)
     if not pdf:
         sys.exit("figures: give --pdf or --config")
     try:
@@ -3152,6 +4890,10 @@ def _read_failure(status, text, lib=USER_LIBRARY):
 # ---------------------------------------------------------------------------
 # Backend 1: official local API (Zotero 10+)
 # ---------------------------------------------------------------------------
+class AlreadyGone(Exception):
+    """A removal asked for again whose items are gone: the first request was carried out, only its answer was lost."""
+
+
 class LocalApi:
     def __init__(self, server_id, lib=USER_LIBRARY):
         self.server_id = server_id
@@ -3267,9 +5009,12 @@ class LocalApi:
     def delete(self, keys, check=None):
         for i in range(0, len(keys), 50):
             batch = keys[i:i + 50]
-            s, h, t = self.write("DELETE", self.lib + "/items?itemKey=" + ",".join(batch),
-                                 None, {"If-Unmodified-Since-Version": self.library_version()},
-                                 check=(lambda: check(batch)) if check else None)
+            try:
+                s, h, t = self.write("DELETE", self.lib + "/items?itemKey=" + ",".join(batch),
+                                     None, {"If-Unmodified-Since-Version": self.library_version()},
+                                     check=(lambda: check(batch)) if check else None)
+            except AlreadyGone:
+                continue
             if s not in (204, 200):
                 raise RuntimeError(f"delete failed (HTTP {s}): {t[:300]}")
         return len(keys)
@@ -3308,10 +5053,25 @@ def parse_position(value):
     return pos if isinstance(pos, dict) else {}
 
 
-def position_rects(pos):
+def page_rects(pos):
+    """The rectangles of a parsed position by page index: a highlight over a page break has some on the next page too."""
+    try:
+        page = int(pos.get("pageIndex"))
+    except (TypeError, ValueError):
+        return {}
+    return {p: rs for p, rs in ((page, position_rects(pos)), (page + 1, position_rects(pos, "nextPageRects"))) if rs}
+
+
+def share_place(a, b):
+    """Whether two parsed positions cover the same words somewhere (_covers), on either page."""
+    a, b = page_rects(a), page_rects(b)
+    return any(_covers(r, b.get(p, [])) for p, rs in a.items() for r in rs)
+
+
+def position_rects(pos, name="rects"):
     """The rectangles of a parsed position, each as four floats; an entry that is not four numbers is left out."""
     out = []
-    rects = pos.get("rects")
+    rects = pos.get(name)
     for r in rects if isinstance(rects, list) else []:
         try:
             if len(r) == 4:
@@ -3417,7 +5177,7 @@ def api_apply(cfg, out, api, plan=None):
     #     notes stay until then, and with note_replace the tool's earlier notes then go to the trash. A tool note with
     #     the same text is not written again.
     if cfg.get("note_html") and cfg.get("item_key"):
-        html = read_text(cfg["note_html"])
+        html = reading_note(cfg)
         prefix = cfg.get("note_title_prefix") or cfg.get("note_title") or ""
         existing = [c for c in api.children(cfg["item_key"]) if c["data"]["itemType"] == "note"]
         same = next((c for c in existing if _own(c) and note_body(c["data"].get("note", "")) == note_body(html)), None)
@@ -3492,15 +5252,20 @@ def api_apply(cfg, out, api, plan=None):
         if failed:   # what is left of the earlier set stays; a run again takes it from there
             result["ok"] = True
             return result
+    asked = set()   # the batches a request was sent for
+
     def check_removal(batch):
         # The earlier read predates the creates and updates, which can take minutes. Check each batch once more
         # under the DELETE's library version, so a concurrent edit either shows up here or causes a 412.
         current = {r["key"]: r["data"].get("version", r.get("version", 0)) for r in api.children(att_key, "annotation") if _own(r)}
+        if tuple(batch) in asked and not any(key in current for key in batch):
+            raise AlreadyGone
         for key in batch:
             if key not in current or current[key] != version[key]:
                 raise RuntimeError(f"annotation {key} changed before deletion; run again")
         if lock:
             lock.check()
+        asked.add(tuple(batch))
 
     # Do not remove earlier work if either creation call failed.
     try:   # the new items are written; a failure here leaves earlier ones in place
@@ -3695,7 +5460,7 @@ def plugin_apply(cfg, out, plan=None):
         plan = None
     target = plan["note"]["update"] if plan and plan.get("note") else None
     expect = plan["note"].get("expect") if target else None
-    html = read_text(cfg["note_html"]) if cfg.get("note_html") else None
+    html = reading_note(cfg) if cfg.get("note_html") else None
     prefix = cfg.get("note_title_prefix") or cfg.get("note_title") or ""
     only = cfg.get("note_title_prefix") or ""
     replace = bool(cfg.get("note_replace", False))
@@ -3729,7 +5494,7 @@ def plugin_apply(cfg, out, plan=None):
 # Backend 3: "Run JavaScript" file (manual execution)
 # ---------------------------------------------------------------------------
 def render_js(cfg, out, plan=None):
-    html = read_text(cfg["note_html"]) if cfg.get("note_html") else None
+    html = reading_note(cfg) if cfg.get("note_html") else None
     # a rewrite in place (rewrite_plan): the annotations to create, and those to change, keep and remove by their keys
     rewrite = None
     if plan is not None:
@@ -3774,7 +5539,7 @@ var old = [], kept = 0, changes = [];
 var ownAnn = a => a.getTags().some(t => OWN_TAGS.includes(t.tag));
 if (REWRITE) {{
   // the tool's annotations as they were read: those to change, keep and delete, and no other of the tool's
-  let byKey = new Map(att.getAnnotations(true).map(a => [a.key, a]));
+  let byKey = new Map(att.getAnnotations().map(a => [a.key, a]));
   let all = REWRITE.updates.map(u => u.key).concat(REWRITE.keep, REWRITE.remove), named = new Set(all);
   if (named.size !== all.length) throw new Error("an annotation is named twice in the rewrite; run the tool again");
   let stranger = k => new Error("annotation " + k + " is not one of the tool's on this attachment; run the tool again");
@@ -3788,7 +5553,7 @@ if (REWRITE) {{
   changes = REWRITE.updates.map(u => [byKey.get(u.key), u]);
   for (let a of byKey.values()) if (!ownAnn(a)) kept++;
 }} else {{
-  for (let a of (CLEANUP ? att.getAnnotations(true) : [])) {{
+  for (let a of (CLEANUP ? att.getAnnotations() : [])) {{
     if (ownAnn(a)) {{ old.push(a); }} else {{ kept++; }}
   }}
 }}
@@ -4458,6 +6223,13 @@ def _label_of(key, fields, last):
     return None if "pageLabel" in fields else _tool_label(key, last)
 
 
+def _tools_own(prints, key, plan, last):
+    """A record's entry of an annotation in which changes of the user's stay (plan["theirs"]): in those fields what the tool
+    wrote, so that the next rewrite tells them as theirs too."""
+    base = _written_entry(last, key) or {}
+    return dict(prints, **{w: base[w] for w in ((plan or {}).get("theirs") or {}).get(key, []) if w in base})
+
+
 def _plan_prints(written, last, plan, listing, channel):
     """The fields a record holds until the read-back gives them (written_fields): the earlier record's, those of the
     annotations kept as the plan saw them, and those of the changed ones as the changes leave them."""
@@ -4467,11 +6239,11 @@ def _plan_prints(written, last, plan, listing, channel):
         prints.pop(k, None)
     for k in written["keptKeys"]:
         if k in old:
-            prints[k] = _with_tags(written_fields(old[k], _tool_label(k, last)), _tool_tags(k, last))
+            prints[k] = _tools_own(_with_tags(written_fields(old[k], _tool_label(k, last)), _tool_tags(k, last)), k, plan, last)
     for u in (plan or {}).get("update", []):
         if u["key"] in old and u["key"] in written["updatedKeys"]:
-            prints[u["key"]] = _with_tags(written_fields(_expected(old[u["key"]], u["fields"], channel), _label_of(u["key"], u["fields"], last)),
-                                          _tags_after(_tool_tags(u["key"], last), u["fields"]))
+            prints[u["key"]] = _tools_own(_with_tags(written_fields(_expected(old[u["key"]], u["fields"], channel), _label_of(u["key"], u["fields"], last)),
+                                                     _tags_after(_tool_tags(u["key"], last), u["fields"])), u["key"], plan, last)
     written["written"] = prints
     written["notes"] = dict((last or {}).get("notes") or {})
 
@@ -4500,14 +6272,14 @@ def _record_prints(written, lst, last, note_html, plan=None, listing=None, chann
                 # Record the stored coordinate rounding, but keep concurrent changes to unrelated fields the user's.
                 if "position" in fields[k]:
                     expect[k]["position"] = a["position"]
-                prints[k] = _with_tags(written_fields(expect[k], _label_of(k, fields[k], last)), _tags_after(_tool_tags(k, last), fields[k]))
+                prints[k] = _tools_own(_with_tags(written_fields(expect[k], _label_of(k, fields[k], last)), _tags_after(_tool_tags(k, last), fields[k])), k, plan, last)
                 done.append(k)
             elif k in before:
                 prints[k] = before[k]
             else:
-                prints[k] = _with_tags(written_fields(old[k], _tool_label(k, last)), _tool_tags(k, last))
+                prints[k] = _tools_own(_with_tags(written_fields(old[k], _tool_label(k, last)), _tool_tags(k, last)), k, plan, last)
         elif k in kept and k in old:
-            prints[k] = _with_tags(written_fields(old[k], _tool_label(k, last)), _tool_tags(k, last))
+            prints[k] = _tools_own(_with_tags(written_fields(old[k], _tool_label(k, last)), _tool_tags(k, last)), k, plan, last)
         elif k in before:
             prints[k] = before[k]
     written["written"] = prints
@@ -4521,6 +6293,25 @@ def _record_prints(written, lst, last, note_html, plan=None, listing=None, chann
         elif note_html is not None:
             notes[k] = {"text": _fingerprint(note_body(note_html))}
     written["notes"] = notes
+
+
+def _entry_marks(written, out, plan, listed):
+    """Which entry of the configuration each annotation of the record is (a["entry"]): of those kept or changed by the plan, of the
+    new ones by their words, page and place in the read-back (`listed`, by key)."""
+    prints = written["written"]
+    which = {x["key"]: out[x["index"]] for x in (plan["keep"] + plan["update"] if plan else []) if x["index"] is not None}
+    new = [out[i] for i in (plan["create"] if plan else range(len(out))) if out[i].get("entry")]
+    for k in written.get("createdKeys") or []:
+        o = listed.get(k)
+        same = [a for a in new if o and a["type"] == o.get("type") and (a.get("comment") or "") == (o.get("comment") or "")
+                and a["position"]["pageIndex"] == parse_position(o.get("position")).get("pageIndex")]
+        a = next((a for a in same if _same_position(_stored_position(a), parse_position(o.get("position")))), same[0] if len(same) == 1 else None)
+        if a is not None:
+            new.remove(a)
+            which[k] = a
+    for k, a in which.items():
+        if a.get("entry") and isinstance(prints.get(k), dict):
+            prints[k] = dict(prints[k], entry=a["entry"])
 
 
 def _not_updated(plan, out, res, listed, channel="api"):
@@ -4538,6 +6329,22 @@ def _not_updated(plan, out, res, listed, channel="api"):
     return wrong
 
 
+PAPER_KEYS = ("pdf", "item_key", "attachment_key", "out_dir")
+
+
+def of_paper(raw, config_path):
+    """The configuration with the paper's keys it leaves out, from the paper.json beside it."""
+    if not isinstance(raw, dict) or all(raw.get(k) is not None for k in PAPER_KEYS):
+        return raw
+    try:
+        paper = json.loads(read_text(os.path.join(os.path.dirname(os.path.abspath(config_path)), "paper.json")))
+    except (OSError, ValueError):
+        return raw
+    if not isinstance(paper, dict) or any(raw.get(k) not in (None, paper.get(k)) for k in (*PAPER_KEYS, "library_id", "group_id")):   # another paper's
+        return raw
+    return dict({k: paper[k] for k in PAPER_KEYS if paper.get(k) is not None}, **{k: v for k, v in raw.items() if v is not None or k not in PAPER_KEYS})
+
+
 def with_parts(raw, config_path):
     """The configuration with what its `parts` hold added to its own lists, in their order: files beside it, each an object
     of highlights, summaries and regions; and what is wrong with them."""
@@ -4549,7 +6356,7 @@ def with_parts(raw, config_path):
     raw, problems = dict(raw), []
     for name in names:
         try:
-            part = json.loads(read_text(os.path.join(os.path.dirname(os.path.abspath(config_path)), name)))
+            part = agents_json(os.path.join(os.path.dirname(os.path.abspath(config_path)), name))
         except (OSError, ValueError) as e:
             problems.append(f"parts: {name}: {e}")
             continue
@@ -4591,7 +6398,7 @@ def config_problems(raw):
     if "author" in raw:
         problems.append("the 'author' key is not supported: remove it")
     unknown([k for k in raw if k != "author"], CONFIG_KEYS, "")
-    for k in ("pdf", "item_key", "attachment_key", "out_dir"):
+    for k in PAPER_KEYS:
         if not raw.get(k):
             problems.append(f"missing required key: {k}")
     for k in ("font_size", "band_min_font_size"):
@@ -4880,6 +6687,9 @@ def _main(argv, lock):
     ap.add_argument("--allow-warnings", action="store_true", help="apply even if style or layout warnings are reported")
     ap.add_argument("--accept", default="", metavar="KIND[,KIND]",
                     help="apply despite style warnings of these kinds (e.g. user_overlap) and, with \"layout\", despite layout warnings")
+    ap.add_argument("--restore", default="", metavar="KEY[,KEY]",
+                    help="give up what the user changed in these annotations or notes (users_kept) for the configuration's version, when "
+                         "they ask for it; reported as user_edit first")
     ap.add_argument("--ignore-existing", action="store_true",
                     help="do not read the attachment's existing annotations before laying out margin notes (they may then be "
                          "overlapped); --apply refuses it when cleaning up annotations or replacing a note")
@@ -4888,10 +6698,10 @@ def _main(argv, lock):
     ap.add_argument("--version", action="version", version=f"scholium {__version__}")
     args = ap.parse_args(argv)
     try:
-        raw = json.loads(read_text(args.config))
+        raw = agents_json(args.config)
     except (OSError, ValueError) as e:
         sys.exit(f"config error: {e}")
-    raw, problems = with_parts(raw, args.config)
+    raw, problems = with_parts(of_paper(raw, args.config), args.config)
     problems += config_problems(raw)
     if args.apply and isinstance(raw, dict) and not raw.get("preview_of"):
         problems += [f"{n} is beside the configuration but not in its parts: name it there, or delete the file when its entries are not wanted"
@@ -4903,8 +6713,7 @@ def _main(argv, lock):
     cfg = dict(DEFAULTS); cfg.update({k: v for k, v in raw.items() if v is not None})   # null keeps the default
     normalize_config(cfg)
     cfg.update(paper_library(cfg))
-    record = _last_write(cfg)
-    shown = record.get("config") == config_path and bool(record.get("preview"))   # its first parts are in Zotero already
+    shown = bool(own_record(_last_write(cfg), config_path).get("preview"))   # its first parts are in Zotero already
     if args.apply and not any(cfg.get(k) for k in (*PART_KEYS, "note_html", *(() if shown else ("cleanup", "cleanup_external")))):
         # the plugin's paper.json given in place of the agent's own: a write of nothing would read as a success
         sys.exit(f"config error: {os.path.basename(args.config)} holds nothing to write (no {', '.join(PART_KEYS)} and no note_html): "
@@ -4924,7 +6733,7 @@ def _main(argv, lock):
         except Exception as e:
             res, err = None, str(e)
         if res:   # with the tool's annotations the user changed, which a request may name by a tag of theirs
-            last = _last_write(cfg)
+            last = settled(_last_write(cfg), res)
             if args.full:
                 changed = changed_by_user(res, last)
                 if changed:
@@ -4943,16 +6752,20 @@ def _main(argv, lock):
     # a preview, and the write of the whole set after previews: of the tool's annotations only those the previews wrote are
     # kept, changed or deleted (shown_scope). A preview that got the lock after the whole set was written comes too late
     last = _last_write(cfg)
+    before = own_record(last, config_path)
+    accepted = {k.strip() for k in args.accept.split(",") if k.strip()}
     preview = bool(cfg.get("preview_of"))
-    going = last.get("config") == config_path and bool(last.get("preview"))
-    if preview and last.get("config") == config_path and not going:
+    going = bool(before.get("preview"))
+    too_late = lambda: preview and not before.get("preview") and bool(recorded_keys(before) or before.get("replacedKeys") or before.get("noteKeys"))
+    if too_late() and not before.get("intent"):
         print(json.dumps({"applied": False, "apply_error": "the whole set was written meanwhile", "superseded": True}))
         sys.exit(1)
     scoped, scope, left_out = preview or (going and not cfg.get("cleanup")), None, []
+    again, left_in = None, []   # a configuration edited and run again without cleanup (written_again); of what it wrote, what it no longer holds
     if scoped:
         cfg["cleanup"] = True
     replacing = cfg.get("cleanup") or (cfg.get("note_replace") and cfg.get("note_html"))
-    obstacles, existing_info, listing, unread = {}, "not consulted (--ignore-existing)", None, None
+    obstacles, existing_info, listing, unread, own = {}, "not consulted (--ignore-existing)", None, None, None
     if not args.ignore_existing:
         name, handle, why = pick_backend(args.backend if args.backend != "js" else "auto", cfg)
         source = connection(name, handle)
@@ -4964,11 +6777,31 @@ def _main(argv, lock):
                 why = err or why
         except Exception as e:
             listing, why = None, str(e)
-        if listing and scoped:
-            scope = shown_scope(listing, last, config_path)
-            listing = as_theirs(listing, scope["others"])
+        own = own_keys(listing) if listing else None
         if listing:
-            obstacles = existing_obstacles(listing, keep_own=not cfg.get("cleanup", False))
+            stopped = "intent" in last
+            last = cfg["_record"] = settled(last, listing)
+            if stopped and args.apply:   # what is there now is what the write left, whatever becomes of this run
+                lock.record(os.path.join(cfg["out_dir"], "applied_keys.json"), last)
+            before = own_record(last, config_path)
+            if too_late():   # the write of the whole set was stopped, after Zotero had taken it
+                print(json.dumps({"applied": False, "apply_error": "the whole set was written meanwhile", "superseded": True}))
+                sys.exit(1)
+        if listing and scoped:
+            scope = shown_scope(listing, before)
+            listing = as_theirs(listing, scope["others"])
+        elif listing and cfg.get("cleanup") and "user_deleted" not in accepted:
+            scope = rewrite_scope(listing, before)
+        elif listing and not cfg.get("cleanup") and "duplicate_existing" not in accepted:
+            again = written_again(cfg, listing, last, before)
+            left_in = sorted(own & recorded_keys(before))   # still its own, whatever it holds now
+            if again:
+                scope = dict(again, gone={}) if "user_deleted" in accepted else again
+                cfg["_others"] = [a for a in listing["annotations"] if a["key"] in scope["others"]]
+                listing = as_theirs(listing, scope["others"])
+                cfg.update(cleanup=True, cleanup_external=False)
+        if listing:
+            obstacles = existing_obstacles(as_theirs(listing, own - again["mine"]) if again else listing, keep_own=not cfg.get("cleanup", False))
             existing_info = {"annotations_in_zotero": len(listing["annotations"]),
                              "avoided_rects": sum(len(v) for v in obstacles.values())}
         else:
@@ -4978,17 +6811,28 @@ def _main(argv, lock):
     pdf_before = _sha256(cfg["pdf"])
     out, missed = build(cfg, obstacles)
     if scope:
-        out, left_out = leave_out(out, scope, listing, preview)
+        out, left_out = leave_out(out, scope, listing, preview, USER_DELETED if scoped else USER_DELETED_SINCE)
     if args.apply:
         lock.check()
-    json.dump(out, open(os.path.join(cfg["out_dir"], "annotations.json"), "w", encoding="utf8"), ensure_ascii=False, indent=1)
+    json.dump([{k: v for k, v in a.items() if k not in ("entry", "placed")} for a in out],
+              open(os.path.join(cfg["out_dir"], "annotations.json"), "w", encoding="utf8"), ensure_ascii=False, indent=1)
     by_type = collections.Counter(a["type"] for a in out)
-    note_html = read_text(cfg["note_html"]) if cfg.get("note_html") else None
+    note_html = reading_note(cfg) if cfg.get("note_html") else None
+    restore = {k.strip() for k in args.restore.split(",") if k.strip()}
+    stays = note_stays(note_html, listing, last) if note_html else None
+    if stays and stays["key"] not in restore and changed_note(stays, last):   # neither over the user's changes nor beside them
+        note_html = cfg["note_html"] = None
+        cfg["note_replace"] = False
+    else:
+        stays = None
     own_now = [a for a in (listing or {}).get("annotations", []) if set(a.get("tags") or []) & OWN_TAGS]
     # a cleanup, or a reading note replaced, rewrites in place what it holds again (rewrite_plan)
     rewritable = bool(listing) and (listing.get("backend") != "plugin" or listing.get("canUpdate") or args.backend == "js")
-    plan = rewrite_plan(out, cfg, listing, last, note_html) if rewritable and (cfg.get("cleanup") or cfg.get("note_replace")) else None
-    others = sorted(scope["others"]) if scope else []
+    plan = rewrite_plan(out, cfg, listing, last, note_html, restore, bool(again), others_wrote(last, config_path)) if rewritable and (cfg.get("cleanup") or cfg.get("note_replace")) else None
+    if plan:
+        over_moved(out, plan, listing)
+        left_in = plan["left_in"] if again else left_in
+    others = (sorted(scope["others"]) if scope else []) + (plan["left_in"] if plan else [])
     counts = rewrite_counts(plan) if plan else None
     if plan:   # named, since a write refuses a plan that passes over one of the tool's
         plan["keep"] += [{"key": k, "index": None} for k in others]
@@ -5011,15 +6855,24 @@ def _main(argv, lock):
               "existing_annotations": existing_info, "js": js_path}
     if plan and cfg.get("cleanup"):
         report["rewrite"] = counts
+    report["changes"] = named_changes(plan or {"create": list(range(len(out))), "update": [], "remove": []}, out, listing)
+    if again:
+        report["in_place"] = ("cleanup is not set: what this configuration wrote before is changed in place, new entries are added, nothing is deleted"
+                              + (f"; {len(left_in)} it no longer holds stay{'s' if len(left_in) == 1 else ''} ({', '.join(left_in[:8])}{', …' if len(left_in) > 8 else ''}): "
+                                 "set cleanup: true to delete" if left_in else ""))
     if left_out:
         report["left_out"] = left_out
+    kept = users_kept(plan, listing, last) + ([{"page": None, "text": "reading note", "keys": [stays["key"]],
+                                                "reason": "the user changed the reading note in Zotero, and note_html is as it was: " + USERS_STAYS}]
+                                              if stays else [])
+    if kept:
+        report["users_kept"] = kept
     previews = [os.path.join(cfg["out_dir"], f"preview_p{p}.png") for p in cfg["preview_pages"]]
     previews = [path for path in previews if os.path.exists(path)]   # pages outside the document are not rendered
     if previews:
         report["previews"] = previews
 
     if args.apply:
-        accepted = {k.strip() for k in args.accept.split(",") if k.strip()}
         blocking = [w for w in report["style_warnings"] if w["kind"] not in accepted | ADVISORY_STYLE]
         blockers = []
         if missed and not args.allow_missed:
@@ -5050,10 +6903,22 @@ def _main(argv, lock):
             name, handle, why = pick_backend(args.backend, cfg)
             report["backend"] = name; report["backend_reason"] = why
             res, err = None, why
+            keys_path = os.path.join(cfg["out_dir"], "applied_keys.json")
+            others_kept = other_records(last, config_path, own)
+            # the record as it is, this configuration's part of it first: what a write that fails half-way adds to
+            base = dict(before or {k: last[k] for k in ("printVersion", "written", "notes") if k in last}, config=config_path,
+                        **({"preview": True} if preview else {}))
+            base.pop("others", None)
+            if others_kept:
+                base["others"] = others_kept
+            begun = False
             try:
                 lock.check()
                 if name in ("api", "plugin") and not args.ignore_existing and source != connection(name, handle):
                     raise RuntimeError("the Zotero connection changed since the attachment was read; run again")
+                if name in ("api", "plugin") and listing:
+                    lock.record(keys_path, dict(base, intent=intended(out, plan, listing, last, name)))
+                    begun = True
                 if name == "api":
                     res = api_apply(dict(cfg, _apply_lock=lock), out, handle, plan)
                 elif name == "plugin":
@@ -5062,7 +6927,6 @@ def _main(argv, lock):
                 res, err = None, str(e)
             lock.check(res and any(res.get(k) for k in ("createdKeys", "updatedKeys", "noteKeys", "removed", "notesTrashed")))
             report["applied"] = False
-            keys_path = os.path.join(cfg["out_dir"], "applied_keys.json")
             written = None   # the keys the write left, for the record of applied_keys.json
             if res is not None:
                 report["result"] = res
@@ -5072,18 +6936,35 @@ def _main(argv, lock):
                 # read-back gives them. A write that wrote nothing leaves the record as it was
                 tried = plan is not None and bool(plan["update"]) and "updatedKeys" in res   # changes the answer may not confirm
                 if res.get("ok") and (created or updated or unchanged or res.get("noteKeys") or res.get("removed") or tried):
+                    planned = [u["key"] for u in plan["update"]] + plan["remove"] if plan else []
                     if name == "api" and plan and (res.get("removeError") or res.get("updateError")):
                         plan = dict(plan, remove=plan["remove"][:res["removed"]])   # only the batches that landed
+                    replaced = list(plan["remove"]) if plan and "updatedKeys" in res else [a["key"] for a in own_now] if cfg.get("cleanup") else []
+                    # those it was to change or delete and did not: still this configuration's, for the run that tries again
+                    left = [k for k in planned if k not in {*updated, *replaced}] + left_in
+                    gone = user_deleted(before, own, _written(before)) if own is not None else before.get("deleted") or {}
+                    if own is not None and not scoped and was_cleared(before, own):
+                        gone = {}
+                    again = set(deleted_entries(out, gone, listing).values())   # written again, as they asked
+                    gone = {k: g for k, g in gone.items() if k not in replaced and k not in again}
                     written = {"config": config_path, "printVersion": PRINT_VERSION,
                                "createdKeys": created, "updatedKeys": updated, "keptKeys": unchanged,
-                               "replacedKeys": list(plan["remove"]) if plan and "updatedKeys" in res else [a["key"] for a in own_now] if cfg.get("cleanup") else [],
-                               "noteKeys": res.get("noteKeys", []), **({"preview": True, "deleted": scope["gone"]} if preview and scope else {})}
+                               "replacedKeys": replaced, "noteKeys": res.get("noteKeys", []), **({"pendingKeys": left} if left else {}),
+                               **({"preview": True} if preview and scope else {}), **({"deleted": gone} if gone else {})}
+                    others_kept = other_records(last, config_path, own, replaced)
+                    if others_kept:
+                        written["others"] = others_kept
                     _plan_prints(written, last, plan, listing, name)
+                    _entry_marks(written, out, plan, {})
                     lock.record(keys_path, written)
                 elif created:   # part of a failed write: the keys it created, the rest of the record as it was
-                    same = last.get("config") == config_path
-                    lock.record(keys_path, dict(last if same else {}, config=config_path, **({"preview": True} if preview else {}),
-                                                createdKeys=(last.get("createdKeys", []) if same else []) + created))
+                    lock.record(keys_path, dict(base, createdKeys=before.get("createdKeys", []) + created))
+                elif begun and not re.search(r"HTTP 0\b|timed out", json.dumps(res.get("failed") or "")):   # it wrote nothing; without an answer, who knows (settled)
+                    if last:
+                        lock.record(keys_path, last)
+                    else:
+                        lock.check()
+                        os.remove(keys_path)
                 if created or updated or unchanged or res.get("noteKeys"):   # the report keeps counts
                     report["result"] = dict({k: v for k, v in res.items() if k not in ("createdKeys", "noteKeys", "updatedKeys", "keptKeys")},
                                             keys=keys_path)
@@ -5097,6 +6978,12 @@ def _main(argv, lock):
                     report["now_in_zotero"] = {"annotations": len(lst["annotations"]), "notes": [n["title"][:70] for n in lst["notes"]]}
                     if written is not None:
                         _record_prints(written, lst, last, note_html, plan, listing, name)
+                        _entry_marks(written, out, plan, {a["key"]: a for a in lst["annotations"]})
+                        there = {a["key"] for a in lst["annotations"]}
+                        left = [k for k in planned + left_in if k in there and k not in written["updatedKeys"]]
+                        written.pop("pendingKeys", None)
+                        if left:
+                            written["pendingKeys"] = left
                         lock.record(keys_path, written)
                         if "rewrite" in report:   # the changes in place as read back
                             report["rewrite"]["updated"] = len(written["updatedKeys"])
@@ -5131,6 +7018,8 @@ def _main(argv, lock):
     pdf_after = _sha256(cfg["pdf"])
     report["pdf_sha256"] = {"before": pdf_before, "after": pdf_after, "unchanged": pdf_before == pdf_after}
     _note_held(report["style_warnings"], report.get("applied"))
+    if args.apply and report.get("applied") is not True:   # none or not all of them were made
+        report.pop("changes", None)
     for key in ("applied", "apply_error", "fallback"):   # the outcome comes last, where the end of the output shows it
         if key in report:
             report[key] = report.pop(key)

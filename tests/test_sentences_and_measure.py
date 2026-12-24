@@ -206,6 +206,12 @@ def _paper_with_appendix(path, before_refs=None, first="Appendix A Proofs", then
     return str(path)
 
 
+@pytest.fixture(autouse=True)
+def index_without_room(monkeypatch, request):
+    """The index's line on the room at the top of the first page has tests of its own (test_top_room.py)."""
+    monkeypatch.setattr(cli, "top_room", lambda doc: "")
+
+
 def _index(text):
     """The index of a listing file as {name: value} and the file's lines."""
     lines = text.split("\n")
@@ -469,6 +475,33 @@ def _stopped(capsys, argv):
     with pytest.raises(SystemExit) as stop:
         cli.extract_main(argv)
     return stop.value.code, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(("kind", "why"), [("password", "password"), ("half", None), ("empty", "damaged"), ("web page", "damaged"), ("noise", "damaged"),
+                                            ("owner password", None)])
+def test_extract_says_why_a_pdf_cannot_be_opened(tmp_path, capsys, kind, why):
+    fp, js = str(tmp_path / "p.pdf"), tmp_path / "s.json"
+    with pymupdf.open() as doc:
+        for k in range(20):
+            (doc[0] if k else doc.new_page()).insert_text((60, 60 + 14 * k), "The network keeps the state of a passage and passes it on.", fontsize=10)
+        lock = {"password": {"user_pw": "abc", "owner_pw": "xyz"}, "owner password": {"owner_pw": "xyz"}}.get(kind)
+        doc.save(fp, **(dict(lock, encryption=pymupdf.PDF_ENCRYPT_AES_256) if lock else {}))
+    whole = open(fp, "rb").read()
+    other = {"half": whole[:len(whole) // 2], "empty": b"", "web page": b"<!DOCTYPE html><html><body>Please sign in.</body></html>", "noise": bytes(range(256)) * 40}
+    if kind in other:   # one cut in the middle is repaired as far as it goes
+        with open(fp, "wb") as f:
+            f.write(other[kind])
+    if why is None:
+        assert cli.unreadable(fp) is None
+        return
+    code, out = _stopped(capsys, ["--pdf", fp, "--sentences", str(js), "--out", str(tmp_path / "s.txt")])
+    assert code == cli.UNREADABLE_EXIT == 4 and out == {"error": cli.UNREADABLE[why], "unreadable": why} and not js.exists()
+
+
+def test_a_pymupdf_without_the_switch_for_its_messages(tmp_path, monkeypatch):
+    (tmp_path / "p.pdf").write_bytes(b"no PDF")
+    monkeypatch.setattr(cli.pymupdf, "TOOLS", object())
+    assert cli.unreadable(str(tmp_path / "p.pdf")) == "damaged"
 
 
 def test_extract_stops_on_a_pdf_without_text(tmp_path, capsys):

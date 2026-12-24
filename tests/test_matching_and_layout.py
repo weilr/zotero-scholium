@@ -411,6 +411,23 @@ def test_margin_text_rects_find_a_vertical_stamp(tmp_path):
     assert all(r[2] <= pi.body_x0 + 1 or r[0] >= pi.body_x1 - 1 for r in rects), "no body line is margin text"
 
 
+@pytest.mark.parametrize("over", [1, 12])
+def test_a_margin_note_leaves_a_line_free_that_passes_the_columns_edge(tmp_path, over):
+    """An address or a formula a few points too long. Many such lines are a ragged column, whose edge they are."""
+    lines = ["The network keeps the state of every passage and passes it on to the next one"] * 24
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for i, line in enumerate(lines):
+            page.insert_text((100, 100 + 14 * i), line + (" https" if i in range(4, 4 + over) else ""), fontsize=10)
+        doc.save(tmp_path / "p.pdf")
+    with pymupdf.open(tmp_path / "p.pdf") as doc:
+        pi = cli.PageIndex(doc[0])
+        pi.body_x1 = 100 + pymupdf.get_text_length(lines[0], fontsize=10)
+        reach = [r for r in pi.margin_text_rects() if r[0] >= pi.body_x1 - 1]
+    assert 6 < max((r[2] for r in reach), default=pi.body_x1 + 7) - pi.body_x1 < 40
+    assert len(reach) == (over if over <= cli.FEW or reach and reach[0][2] - pi.body_x1 > cli.REACH else 0)
+
+
 def test_margin_note_gives_way_to_a_stamp(tmp_path):
     pdf = _stamped_page(tmp_path)
     doc = pymupdf.open(pdf)
@@ -474,7 +491,7 @@ def test_normalise_summary_resolves_defaults_from_cfg():
     sp = cli.normalise_summary({"page": 1, "anchor": "a phrase", "text": "note"}, _cfg(font_size=9, text_color="#123456"),
                                [(612.0, 792.0)])
     assert sp == {"page": 0, "text": "note", "place": "margin", "side": "auto", "kind": "text", "color": "#123456",
-                  "font_size": 9.0, "min_font_size": 8.0, "rect": None, "anchor": "a phrase", "occurrence": None, "tags": []}
+                  "font_size": 9.0, "min_font_size": 8.0, "rect": None, "anchor": "a phrase", "occurrence": None, "tags": [], "placed": False}
     sp = cli.normalise_summary({"page": 1, "place": "top", "text": "band", "color": "#ff0000", "font_size": 10, "side": "left"},
                                _cfg(margin_side="right", summary_kind="text"), [(612.0, 792.0)])
     assert sp["place"] == "top" and sp["anchor"] is None and sp["side"] == "left" and sp["color"] == "#ff0000" and sp["font_size"] == 10.0
@@ -518,6 +535,7 @@ def test_legacy_configuration_output_is_unchanged(pdf_path, tmp_path):
                           {"page": 1, "anchor": "Data heterogeneity and unstable", "text": "summary two, placed below the first"}])
     out, missed = cli.build(cfg)
     assert missed == []
+    out = [{k: v for k, v in a.items() if k not in ("entry", "placed")} for a in out]   # as annotations.json is written
     rendered = json.dumps(out, ensure_ascii=False, indent=1)
     if not os.path.exists(GOLDEN):
         if not os.environ.get("SCHOLIUM_WRITE_GOLDEN"):
@@ -984,7 +1002,7 @@ def test_extract_marks_a_rotated_page(tmp_path, capsys):
     cli.extract_main(["--pdf", str(fp), "--sentences", str(tmp_path / "s.json"), "--out", str(tmp_path / "s.txt")])
     listing = (tmp_path / "s.txt").read_text(encoding="utf8")
     assert listing.split("\n\n", 1)[1].startswith("--- p.1 ---\n") and "--- p.2 (rotated: not annotatable) ---\n3 | Page 2 says" in listing
-    assert "pages: p.1 4, p.2 8\n" in listing, "the index names the rotated page's start too"
+    assert "pages: p.1 5, p.2 9\ntop of p.1: room for" in listing, "the index names the rotated page's start too"
 
 
 def test_duplicate_sentence_reports_occurrences(tmp_path):
@@ -1058,7 +1076,7 @@ def test_style_warnings_flag_mechanical_defects(pdf_path, tmp_path):
     note.write_text('<h1>T</h1><p>inline <span class="math">$\\\\frac{a}{b}$</span>, raw $y^2$ here, 值得注意</p>', encoding="utf8")
     cfg = dict(cli.DEFAULTS)
     cfg.update({"pdf": pdf_path, "item_key": "I", "attachment_key": "A", "out_dir": str(tmp_path), "preview_pages": [],
-                "note_html": str(note), "core_range": [2, 3], "banned_phrases": ["值得注意"], "cleanup": True,
+                "note_html": str(note), "core_range": [32, 32], "banned_phrases": ["值得注意"], "cleanup": True,
                 "highlights": [
                     {"page": 1, "core": True, "text": "Foundation models have transformed machine learning", "comment": "基础模型 $x^2$ 改变了机器学习"},
                     {"page": 1, "core": False, "text": "Data heterogeneity and unstable long-term dynamics", "comment": "QK^T 与 10−3 不稳定"},
@@ -1391,6 +1409,21 @@ def test_the_sort_index_follows_the_reading_order_across_columns(pdf_path, tmp_p
     w = pi.words[0]
     pi.starts[tuple(w[5:8])] = 1234567
     assert pi.offset(w) == 999999, "six digits at most"
+
+
+@pytest.mark.parametrize(("comment", "named"), [
+    ("第 7 句的 4.2 个百分点是对最强基线。", "第 7 句"), ("而第12、13句的保证只覆盖这种数据。", "第12、13句"), ("结论（第 20–21 句）没有给出检验方法。", "第 20–21 句"),
+    ("The gain (sentence 12) has no test.", "sentence 12"), ("提升只在长文上成立 [#12]。", "[#12]"),
+    ("摘要第 2 句的说法比结论强。", None), ("第 3 段第 2 句给出了条件。", None), ("第 3 节的实验没有误差。", None), ("图 #3 和 C#7 都没有误差。", None),
+    ("Sentence 2 of the abstract claims more.", None), ("Sentence 12 of the appendix claims more.", None), ("附录第 5 句的说法更弱。", None),
+    ("BERT 以第 1 句和第 2 句为输入。", None), ("Sentences 512 tokens long are cut.", None), ("提升只在长文上成立 [#12, #13]。", "[#12, #13]"),
+    ("第 12 个句子没有依据。", "第 12 个句子"), ("Satz 12 ist nicht belegt.", "Satz 12")])
+def test_a_note_does_not_name_the_lists_numbers(comment, named):
+    at = {"pageIndex": 0, "rects": [[0, 0, 1, 1]]}
+    kinds = lambda anns, note=None: [w["reason"] for w in cli.check_style(anns, dict(cli.DEFAULTS), None, note) if w["kind"] in ("sentence_number", "note_citation")]   # [#12] in the reading note is a citation
+    for found in (kinds([{"type": "text", "comment": comment, "position": at}]), kinds([], f"<h1>T</h1><p>{comment}</p>")):
+        assert [named in w for w in found] == ([True] if named else [])
+    assert kinds([{"type": "highlight", "text": "Sentence 12.", "comment": comment, "color": "#ffd400", "position": at}]) == [], "a translation keeps the paper's words"
 
 
 def test_highlights_without_the_translation_the_notes_call_for_are_reported():

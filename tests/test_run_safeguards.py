@@ -92,6 +92,57 @@ def test_a_note_with_the_same_text_is_not_written_again(tmp_path):
     assert api.trashed == ["OLD"] and api.n == 0
 
 
+def cited_note(tmp_path, body, **over):
+    """A paper of three pages with a sentence on each, its sentences.json, and a reading note."""
+    pdf, note, out = tmp_path / "p.pdf", tmp_path / "note.html", tmp_path / "out"
+    with pymupdf.open() as doc:
+        for n in ("one", "two", "three"):
+            doc.new_page().insert_text((72, 120), f"The state of passage {n} goes to the next one.")
+        doc.save(pdf)
+    cli.extract_main(["--pdf", str(pdf), "--sentences", str(out / "sentences.json"), "--out", str(out / "sentences.txt")])
+    note.write_text("<h1>Paper</h1>" + body, encoding="utf8")
+    return cfg(note_html=str(note), pdf=str(pdf), out_dir=str(out), **over)
+
+
+@pytest.mark.parametrize(("cited", "shown"), [
+    ("[#2]", [2]), ("[#1][#3]", [1, 3]), ("[#1] [#1]", [1]), ("[#1, #3]", [1, 3]), ("[#1–#2]", [1, 2]), ("[#1]–[#1]", [1]), ("[#1]–[#3]", [1, 3]), ("[#2]、[#3]", None)])
+def test_a_reading_note_cites_the_pages_of_its_sentences(tmp_path, cited, shown):
+    c = cited_note(tmp_path, f"<p>误差下降六成{cited}。</p>")
+    link = lambda p: f'<a href="zotero://open-pdf/library/items/ATT?page={p}">p.{p}</a>'
+    expected = "[" + ", ".join(map(link, shown)) + "]" if shown else f"[{link(2)}]、[{link(3)}]"
+    assert cli.reading_note(c) == f"<h1>Paper</h1><p>误差下降六成{expected}。</p>"
+    assert cli.check_style([], c, None, cli.reading_note(c)) == []
+    api = Api()
+    result = cli.api_apply(c, [], api)
+    assert api.rows[result["noteKeys"][0]]["data"]["note"].count("zotero://open-pdf/") == len(shown or [2, 3]), "as it is written to Zotero"
+    again = cli.api_apply(c, [], api)
+    assert not again["noteCreated"], "the same note is not written twice"
+
+
+@pytest.mark.parametrize(("cited", "pages"), [("[#1 和 #3]", [1, 3]), ("[#1, 表 2]", [1]), ("[见 #2]", [2])])
+def test_a_citation_with_other_words_in_its_brackets(tmp_path, cited, pages):
+    html = cli.reading_note(cited_note(tmp_path, f"<p>下降{cited}。</p>"))
+    assert [int(n) for n in cli.re.findall(r"page=(\d+)", html)] == pages and "#" not in html
+
+
+@pytest.mark.parametrize("source", ["<p><code>a[#1]</code></p>", '<p><a href="https://x.org/?q=[#2]">x</a></p>', '<p><a href="https://x.org/">[#2]</a></p>'])
+def test_code_and_links_of_a_note_stay(tmp_path, source):
+    c = cited_note(tmp_path, source)
+    assert cli.reading_note(c).endswith(source)
+
+
+def test_a_note_in_a_group_and_the_numbers_that_stay(tmp_path):
+    c = cited_note(tmp_path, '<p>一处[#1]，公式 <span class="math">$a[#2]$</span>，没有的[#99]。</p>', group_id=7)
+    html = cli.reading_note(c)
+    assert 'href="zotero://open-pdf/groups/7/items/ATT?page=1"' in html and "$a[#2]$" in html
+    found = cli.check_style([], c, None, html)
+    assert [w["kind"] for w in found] == ["note_citation"] and "[#99]" in found[0]["reason"]
+    assert cli.reading_note(cited_note(tmp_path, "<p>没有引用，[1] 是文献。</p>")) == "<h1>Paper</h1><p>没有引用，[1] 是文献。</p>"
+    c["sentences"] = str(tmp_path / "none.json")
+    (tmp_path / "note.html").write_text("<h1>Paper</h1><p>一处[#1]。</p>", encoding="utf8")
+    assert [w["kind"] for w in cli.check_style([], c, None, cli.reading_note(c))] == ["note_citation"], "without the list there is nothing to link"
+
+
 def test_local_api_trash_sends_versions_and_reports_failures(monkeypatch):
     sent = []
 
@@ -182,15 +233,26 @@ def test_a_listing_that_cut_the_text_still_names_the_duplicate():
 def test_accept_lets_a_deliberate_exception_through_and_core_count_only_informs(paper, monkeypatch, capsys):
     api = Api([ann_row("USER")])
     hl = [{"page": 1, "text": SENTENCE, "comment": "该方法提升了结果。", "core": True}]
-    code, report = run(paper, monkeypatch, capsys, {"highlights": hl, "core_range": [10, 15]}, "--apply", api=api)
+    code, report = run(paper, monkeypatch, capsys, {"highlights": hl, "core_range": [40, 50]}, "--apply", api=api)
     assert {w["kind"] for w in report["style_warnings"]} == {"user_overlap", "core_count"}
     assert report["applied"] is False and "user_overlap" in report["apply_error"] and "core_count" not in report["apply_error"]
-    code, report = run(paper, monkeypatch, capsys, {"highlights": hl, "core_range": [10, 15]}, "--apply", "--accept", "user_overlap",
+    code, report = run(paper, monkeypatch, capsys, {"highlights": hl, "core_range": [40, 50]}, "--apply", "--accept", "user_overlap",
                        "--verbose", api=api)
     assert code == 0 and report["applied"] is True
     assert list(report)[-1] == "applied", "the outcome is the last field"
     keys = json.load(open(report["result"]["keys"], encoding="utf8"))
     assert keys["createdKeys"] == ["NEW1"] and "createdKeys" not in report["result"]
+
+
+@pytest.mark.parametrize(("pages", "count", "told"), [(2, 2, False), (2, 1, True), (4, 3, False), (8, 5, False), (8, 4, True), (20, 8, False), (20, 4, True), (2, 16, True), (20, 16, True)])
+def test_only_far_too_few_or_too_many_core_highlights_are_told(tmp_path, pages, count, told):
+    with pymupdf.open() as doc:
+        for _ in range(pages):
+            doc.new_page()
+        doc.save(tmp_path / "p.pdf")
+    c = cfg(pdf=str(tmp_path / "p.pdf"), core_range=[10, 15], comments=False)
+    marks = [{"type": "highlight", "text": f"Sentence {i} of it.", "comment": "", "color": c["core_color"], "position": {"pageIndex": 0, "rects": [[0, 20 * i, 9, 20 * i + 9]]}} for i in range(count)]
+    assert ("core_count" in [w["kind"] for w in cli.check_style(marks, c)]) == told
 
 
 def test_apply_without_a_dry_run_reports_what_it_holds_back_and_what_it_wrote(paper, monkeypatch, capsys):

@@ -65,9 +65,11 @@ def test_a_tool_tag_the_user_removed_is_their_change(paper, monkeypatch, capsys)
     row.update(tags=[{"tag": "zotero-scholium"}], dateModified="2026-11-10T13:00:00Z", version=2)
     said = changed(paper, monkeypatch, capsys, api, {"highlights": FIRST})
     assert "removed the tag “方法”" in said.get("NEW1", "")
-    # putting it back would undo that: the rewrite asks first
-    code, report = run(paper, monkeypatch, capsys, {"highlights": FIRST, "cleanup": True}, "--apply", api=api)
-    assert report["applied"] is False and any("removed the tag “方法”" in r for r in user_edits(report))
+    # a rewrite does not put it back, nor does the one after it
+    for _ in range(2):
+        code, report = run(paper, monkeypatch, capsys, {"highlights": FIRST, "cleanup": True}, "--apply", api=api)
+        assert report["applied"] is True and any("removed the tag “方法”" in k["reason"] for k in report["users_kept"])
+        assert api.rows["NEW1"]["data"]["tags"] == [{"tag": "zotero-scholium"}]
 
 
 def test_a_record_without_tags_takes_every_other_tag_for_the_users(paper, monkeypatch, capsys):

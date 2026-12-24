@@ -184,7 +184,8 @@ def test_an_annotation_the_user_changed_during_a_run_is_theirs_next_time(paper, 
     run(paper, monkeypatch, capsys, {"highlights": FIXED, "cleanup": True}, "--apply", api=api)
     api.update = real
     code, report = run(paper, monkeypatch, capsys, {"highlights": AGAIN, "cleanup": True}, "--apply", api=api)
-    assert report["applied"] is False and "user_edit" in kinds(report) and annotations(api)["NEW2"]["annotationComment"] == "我自己的译文。"
+    assert report["applied"] is True and "user_edit" not in kinds(report) and annotations(api)["NEW2"]["annotationComment"] == "我自己的译文。"
+    assert [k["keys"] for k in report["users_kept"]] == [["NEW2"]]
 
 
 def test_the_local_apis_changes_name_the_keys_each_batch_took(monkeypatch):
@@ -275,8 +276,147 @@ def test_an_annotation_the_user_moved_is_their_change(paper, monkeypatch, capsys
     pos["rects"] = [[r[0] + 30, r[1], r[2] + 30, r[3]] for r in pos["rects"]]
     bump(api, "NEW2", annotationPosition=json.dumps(pos))
     code, report = run(paper, monkeypatch, capsys, {"highlights": FIXED, "cleanup": True}, "--apply", api=api)
-    assert report["applied"] is False and api.updated == []
-    assert user_edits(report) == [UNDO.format(key="NEW2", done="moved or resized it", keep="its place")]
+    assert report["applied"] is True and user_edits(report) == [] and json.loads(annotations(api)["NEW2"]["annotationPosition"]) == pos
+    assert ["moved or resized it" in k["reason"] for k in report["users_kept"]] == [True]
+
+
+def test_what_only_the_user_changed_stays_through_every_rewrite(paper, monkeypatch, capsys):
+    """The set is corrected elsewhere, twice; the translation the user wrote is theirs each time, and the tool's comes back when they ask."""
+    api = UpdatingApi()
+    run(paper, monkeypatch, capsys, {"highlights": FIRST}, "--apply", api=api)
+    [one, two] = sorted(annotations(api))[:2]
+    bump(api, one, annotationComment="我自己的译文。")
+    for comment in ("另一条改短了。", "另一条又改了一次。"):
+        conf = {"highlights": [FIRST[0], dict(FIRST[1], comment=comment)] + FIRST[2:], "cleanup": True}
+        code, report = run(paper, monkeypatch, capsys, conf, "--apply", "--accept", "core_count", api=api)
+        assert report["applied"] is True and user_edits(report) == [] and [k["keys"] for k in report["users_kept"]] == [[one]]
+        assert annotations(api)[one]["annotationComment"] == "我自己的译文。" and annotations(api)[two]["annotationComment"] == comment
+    # accepting other changes does not give it up; naming it does, once that is confirmed
+    code, report = run(paper, monkeypatch, capsys, conf, "--apply", "--accept", "user_edit", api=api)
+    assert report["applied"] is True and annotations(api)[one]["annotationComment"] == "我自己的译文。"
+    code, report = run(paper, monkeypatch, capsys, conf, "--apply", "--restore", one, api=api)
+    assert report["applied"] is False and len(user_edits(report)) == 1
+    code, report = run(paper, monkeypatch, capsys, conf, "--apply", "--restore", one, "--accept", "user_edit", api=api)
+    assert report["applied"] is True and "users_kept" not in report and annotations(api)[one]["annotationComment"] == FIRST[0]["comment"]
+
+
+def test_what_both_changed_is_asked(paper, monkeypatch, capsys):
+    api = UpdatingApi()
+    run(paper, monkeypatch, capsys, {"highlights": FIRST}, "--apply", api=api)
+    one = sorted(annotations(api))[0]
+    bump(api, one, annotationComment="我自己的译文。")
+    code, report = run(paper, monkeypatch, capsys, {"highlights": [dict(FIRST[0], comment="工具的新译文在这里。")] + FIRST[1:], "cleanup": True}, "--apply", api=api)
+    assert report["applied"] is False and "user_edit" in kinds(report) and annotations(api)[one]["annotationComment"] == "我自己的译文。"
+
+
+@pytest.mark.parametrize("edit", [lambda h: h.replace("</p>", " And my own sentence.</p>"), lambda h: h.replace("reading", "<strong>reading</strong>"),
+                                  lambda h: h.replace("<h1>Paper</h1>", "<h1>Paper, my summary</h1>")], ids=["words", "markup", "title"])
+def test_a_note_only_the_user_changed_stays(paper, monkeypatch, capsys, edit):
+    api = UpdatingApi()
+    note_run(paper, monkeypatch, capsys, NOTE_A, api)
+    [key] = notes(api)
+    bump(api, key, note=edit(NOTE_A))
+    code, report = note_run(paper, monkeypatch, capsys, NOTE_A, api)
+    assert report["applied"] is True and "user_edit" not in kinds(report) and [k["keys"] for k in report["users_kept"]] == [[key]]
+    assert notes(api)[key]["note"] == edit(NOTE_A) and list(notes(api)) == [key] and api.trashed == []
+
+
+BOXED = {"page": 1, "text": "这一段给出方法。", "rect": [400, 300, 520, 340]}
+
+
+def place_of(api, key):
+    return json.loads(annotations(api)[key]["annotationPosition"])["rects"]
+
+
+def moved(api, key, dx=0, dy=0, dw=0, **more):
+    pos = json.loads(annotations(api)[key]["annotationPosition"])
+    pos["rects"] = [[r[0] + dx, r[1] + dy, r[2] + dx + dw, r[3] + dy] for r in pos["rects"]]
+    bump(api, key, annotationPosition=json.dumps(pos), **more)
+    return pos["rects"]
+
+
+def test_only_the_change_named_in_the_report_is_accepted(paper, monkeypatch, capsys):
+    api = UpdatingApi()
+    run(paper, monkeypatch, capsys, {"highlights": FIRST}, "--apply", api=api)
+    bump(api, "NEW1", annotationComment="我自己写的长译文。")
+    bump(api, "NEW2", annotationComment="用户的第二句。")
+    conf = {"highlights": [FIRST[0], dict(FIRST[1], comment="工具的新译文在这里。")], "cleanup": True}
+    code, report = run(paper, monkeypatch, capsys, conf, "--apply", api=api)
+    assert [w["keys"] for w in report["style_warnings"] if w["kind"] == "user_edit"] == [["NEW2"]]
+    monkeypatch.setenv("SCHOLIUM_PLUGIN_RUN", "1")
+    monkeypatch.setenv("SCHOLIUM_CONFIRMED", "user_edit:NEW2")
+    code, report = run(paper, monkeypatch, capsys, conf, "--apply", "--accept", "user_edit", api=api)
+    assert report["applied"] is True and [annotations(api)[k]["annotationComment"] for k in ("NEW1", "NEW2")] == ["我自己写的长译文。", "工具的新译文在这里。"]
+
+
+@pytest.mark.parametrize("change", [{"summaries": [dict(BOXED, rect=[80, 650, 200, 690])]}, {"regions": [{"page": 1, "rect": [100, 150, 420, 300], "comment": "图中的区域。"}]}], ids=["note", "frame"])
+def test_a_new_place_given_on_purpose_is_asked_where_the_user_moved_it(paper, monkeypatch, capsys, change):
+    api = UpdatingApi()
+    base = {"highlights": FIRST, "summaries": [BOXED], "regions": [{"page": 1, "rect": [100, 200, 300, 300], "comment": "图中的区域。"}]}
+    run(paper, monkeypatch, capsys, base, "--apply", "--accept", "layout,user_overlap", api=api)
+    kind = "text" if "summaries" in change else "image"
+    [key] = [k for k, a in annotations(api).items() if a["annotationType"] == kind]
+    mine = moved(api, key, dx=5) if kind == "text" else moved(api, key, dw=10)
+    code, report = run(paper, monkeypatch, capsys, dict(base, cleanup=True, **change), "--apply", "--accept", "layout,user_overlap", api=api)
+    assert report["applied"] is False and [w["keys"] for w in report["style_warnings"] if w["kind"] == "user_edit"] == [[key]] and place_of(api, key) == mine
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_stopped_write_does_not_take_the_users_place_for_the_tools(paper, monkeypatch, capsys, taken):
+    api = UpdatingApi()
+    base = {"highlights": FIRST, "summaries": [BOXED]}
+    run(paper, monkeypatch, capsys, base, "--apply", "--accept", "layout", api=api)
+    [note] = [k for k, a in annotations(api).items() if a["annotationType"] == "text"]
+    mine, shorter = moved(api, note, dx=5), moved(api, "NEW1", dw=-60, annotationText=S1[:30])
+    second = {"highlights": [dict(FIRST[0], comment="改过的第一句译文。"), FIRST[1]], "summaries": [dict(BOXED, text="这段给出方法。")], "cleanup": True}
+    real = api.update
+
+    def killed(changes):
+        if taken:
+            real(changes)
+        raise KeyboardInterrupt
+    api.update = killed
+    with pytest.raises(KeyboardInterrupt):
+        run(paper, monkeypatch, capsys, second, "--apply", "--accept", "layout", api=api)
+    capsys.readouterr()
+    api.update = real
+    for _ in range(2):
+        code, report = run(paper, monkeypatch, capsys, second, "--apply", "--accept", "layout", api=api)
+        now = annotations(api)
+        assert report["applied"] is True and user_edits(report) == [] and place_of(api, note) == mine and place_of(api, "NEW1") == shorter
+        assert (now["NEW1"]["annotationComment"], now["NEW1"]["annotationText"], now[note]["annotationComment"]) == ("改过的第一句译文。", S1[:30], "这段给出方法。")
+
+
+def test_a_new_note_is_not_laid_over_one_the_user_moved(paper, monkeypatch, capsys):
+    api = UpdatingApi()
+    base = {"highlights": FIRST, "summaries": [{"page": 1, "anchor": S1, "text": "这一段给出方法。"}]}
+    run(paper, monkeypatch, capsys, base, "--apply", api=api)
+    [key] = [k for k, a in annotations(api).items() if a["annotationType"] == "text"]
+    both = dict(base, summaries=base["summaries"] + [{"page": 1, "anchor": S2, "text": "另一句话的边注。"}], cleanup=True)
+    code, report = run(paper, monkeypatch, capsys, both, api=api)   # where the second one would stand
+    placed = [a for a in json.loads((paper[0] / "out" / "annotations.json").read_text(encoding="utf8")) if a["comment"] == "另一句话的边注。"][0]["position"]["rects"][0]
+    moved(api, key, dy=placed[1] - place_of(api, key)[0][1] + 4)
+    code, report = run(paper, monkeypatch, capsys, both, "--apply", api=api)
+    assert report["applied"] is False and ["which stays where it is" in w["reason"] for w in report["layout_warnings"]] == [True]
+
+
+def test_a_note_reworded_and_grown_by_the_user_is_still_the_entrys(paper, monkeypatch, capsys):
+    api = UpdatingApi()
+    base = {"highlights": FIRST, "summaries": [{"page": 1, "anchor": S1, "text": "这一段给出方法。"}]}
+    run(paper, monkeypatch, capsys, base, "--apply", api=api)
+    [key] = [k for k, a in annotations(api).items() if a["annotationType"] == "text"]
+    moved(api, key, dw=10, annotationComment="我要重读第三节，和上一篇对照。")
+    code, report = run(paper, monkeypatch, capsys, dict(base, highlights=FIXED, cleanup=True), "--apply", api=api)
+    assert report["applied"] is True and user_edits(report) == [] and annotations(api)[key]["annotationComment"] == "我要重读第三节，和上一篇对照。"
+
+
+def test_a_note_is_not_written_beside_itself(paper, monkeypatch, capsys):
+    """An annotation is corrected with note_replace left out: the reading note there is stays the only one."""
+    api = UpdatingApi()
+    note_run(paper, monkeypatch, capsys, NOTE_A, api)
+    conf = {"highlights": [dict(FIRST[0], comment="改短的译文。")] + FIRST[1:], "note_html": str(paper[0] / "note.html"), "cleanup": True}
+    code, report = run(paper, monkeypatch, capsys, conf, "--apply", api=api)
+    assert report["applied"] is True and len(notes(api)) == 1 and "users_kept" not in report
 
 
 # --- the user's word, in a run of the plugin's agent -------------------------------------------------------------------

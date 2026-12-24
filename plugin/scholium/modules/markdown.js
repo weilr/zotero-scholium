@@ -464,8 +464,9 @@ Object.assign(ScholiumRunner, {
         try { data = JSON.parse(raw); } catch (e) { this.log("sentences not parsed: " + e); }
         const map = new Map();
         if (data && Array.isArray(data.sentences) && data.pdf_sha256) {
-          for (const x of data.sentences) {
-            if (x && Number.isInteger(x.id) && x.page > 0) map.set(x.id, { page: x.page, text: String(x.text || ""), rects: this.positionRects(x.rects) });
+          // earlier: the sentences by the numbers they had before the paper was extracted again, which earlier answers cite
+          for (const x of data.sentences.concat(...(Array.isArray(data.earlier) ? data.earlier : []).filter(Array.isArray))) {
+            if (x && !map.has(x.id) && Number.isInteger(x.id) && x.page > 0) map.set(x.id, { page: x.page, text: String(x.text || ""), rects: this.positionRects(x.rects), next: this.positionRects(x.nextRects) });
           }
           entry = { stamp, map, figures: this.paperFigures(data.figures, map), listed: this.figureList(data.figures, map), pdfHash: data.pdf_sha256, textHash: data.text_sha256, rules: data.rules || 0 };
         } else entry = { stamp, map };   // a malformed index is retried when it changes
@@ -524,7 +525,8 @@ Object.assign(ScholiumRunner, {
     for (const i of items) {
       if (!i.s) { node.append(doc.createTextNode(i.raw)); continue; }
       const rects = i.all.flatMap(s => s.rects || []);
-      const s = i.all.length === 1 ? i.s : { page: i.s.page, text: i.all.map(x => x.text).join(" "), texts: i.all.map(x => x.text), rects: rects.length ? rects : null };
+      const s = i.all.length === 1 ? i.s : { page: i.s.page, text: i.all.map(x => x.text).join(" "), texts: i.all.map(x => x.text), rects: rects.length ? rects : null,
+                                                  next: (i.all.find(x => x.next) || {}).next || null };
       node.append(this.citeNode(doc, this.cites.key, i.ids.join(","), s));
     }
     if (punct) node.append(doc.createTextNode(punct[0]));
@@ -615,7 +617,8 @@ Object.assign(ScholiumRunner, {
     const att = pane && this.attOf(pane.item.libraryID, key);
     if (!att) return;
     const pageIndex = s.page - 1;
-    try { await Zotero.Reader.open(att.id, s.rects ? { position: { pageIndex, rects: s.rects } } : { pageIndex }); }
+    // next: the rest of a sentence that goes on over the page break
+    try { await Zotero.Reader.open(att.id, s.rects ? { position: Object.assign({ pageIndex, rects: s.rects }, s.next ? { nextPageRects: s.next } : {}) } : { pageIndex }); }
     catch (e) { this.log("sentence not shown in the reader: " + e); }
   },
 

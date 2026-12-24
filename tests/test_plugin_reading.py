@@ -623,6 +623,13 @@ SCENARIOS = r"""
     await h.runner.locate('ATT1', map.get(3)); await settle(20);
     await h.runner.locate('ATT1', map.get(7)); await settle(20);
     facts.citeRects = { rects, opened: h.log.readerOpened.map(o => o.location) };
+    // the paper extracted again with other sentences: an earlier answer's numbers are still those it cited
+    const again = harness({ logs: { [SPATH]: sentenceCache({ sentences: [{ id: 3, page: 2, text: 'Whole.', rects: [[1, 2, 3, 4]] }],
+      earlier: [[{ id: 1, page: 1, text: 'Half', rects: [[1, 2, 3, 4]] }, { id: 2, page: 1, text: 'a sentence.' }, { id: 3, page: 9, text: 'not this' }], 'x'] }) } });
+    again.runner.start('x');
+    await again.pane(again.item1); await settle(40);
+    await again.runner.loadCitations('ATT1');
+    facts.earlierNumbers = [...again.runner.citations.get('ATT1').map].map(([id, s]) => [id, s.page, s.text]);
   }
   // a page whose label is not its number: the prompt and the history name the PDF's page, the prompt the label beside it;
   // the box and the transcript show the label. An update hands the label over with the quote
@@ -871,6 +878,10 @@ def test_positions_other_than_four_numbers_are_dropped(facts):
     assert f["opened"] == [{"pageIndex": 3}, {"position": {"pageIndex": 3, "rects": [[1, 2, 3, 4]]}},
                            {"position": {"pageIndex": 3, "rects": [[1, 2, 3, 4]], "nextPageRects": [[5, 6, 7, 8]]}}], \
         "a sentence left without a position opens its page; one over the page break is shown on both pages"
+
+
+def test_an_earlier_answers_numbers_keep_their_sentences(facts):
+    assert facts["earlierNumbers"] == [[3, 2, "Whole."], [1, 1, "Half"], [2, 1, "a sentence."]]
 
 
 def test_citations_of_one_page_side_by_side_are_one_chip_kept_with_their_punctuation(facts):

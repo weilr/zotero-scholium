@@ -117,7 +117,7 @@ var ScholiumEndpoints = {
     const libraryID = this.library(data);
     await this.loaded(libraryID);
     const att = this.attachment(data, libraryID);
-    const anns = att.getAnnotations(true).map(a => this.summarize(a));
+    const anns = att.getAnnotations().map(a => this.summarize(a));
     const notes = [];
     const parent = att.parentID ? Zotero.Items.get(att.parentID) : null;
     if (parent) {
@@ -159,7 +159,7 @@ var ScholiumEndpoints = {
     let kept = 0;
     const changes = [], keep = Array.isArray(data.keep) ? data.keep.map(String) : [];
     if (data.rewrite) {
-      const byKey = new Map(att.getAnnotations(true).map(a => [a.key, a]));
+      const byKey = new Map(att.getAnnotations().map(a => [a.key, a]));
       const updates = Array.isArray(data.updates) ? data.updates : [], remove = Array.isArray(data.remove) ? data.remove.map(String) : [];
       const stranger = k => new Error(`annotation ${k} is not one of the tool's on this attachment; run the tool again`);
       const all = updates.map(u => String(u.key)).concat(keep, remove);
@@ -187,7 +187,7 @@ var ScholiumEndpoints = {
       for (const u of updates) changes.push([byKey.get(String(u.key)), u]);
       for (const a of byKey.values()) if (!isOwn(a) && !remove.includes(a.key)) kept++;   // the user's, as without a rewrite
     } else if (data.cleanup !== false) {
-      for (const a of att.getAnnotations(true)) {
+      for (const a of att.getAnnotations()) {
         const mine = isOwn(a) || (data.cleanupExternal && a.annotationIsExternal);
         if (mine) old.push(a); else kept++;
       }

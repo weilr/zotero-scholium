@@ -47,7 +47,7 @@ English | [中文](README.zh-CN.md)
 <td><img src="docs/images/f-marks.webp" alt="A purple underlined definition with a margin note beside it, and a sticky note at Figure 1 with its text in the sidebar, swept in over the plain page"></td>
 </tr>
 <tr>
-<td><b>A reading note</b><br>A child note under the item: what the paper does, the numbers that matter, what convinces and what does not, open questions. Equations are rendered.</td>
+<td><b>A reading note</b><br>A child note under the item: what the paper does, the numbers that matter, what convinces and what does not, open questions. What it takes from the paper links to the page; equations are rendered.</td>
 <td><img src="docs/images/f-note.webp" alt="The reading note in Zotero's note editor, scrolled from the summary through Method, Results and Open questions, with rendered equations"></td>
 </tr>
 <tr>

@@ -38,7 +38,7 @@ function world({ loaded = true, me = 1, sharedLib = 2 } = {}) {
     async reload(types, unchanged) { calls.push('reload ' + this.key + ' ' + unchanged); if (this.id && db.has(this.id)) this.load(db.get(this.id)); }
     async erase() { db.delete(this.id); tx.commit.push(() => objs.delete(this.id)); }
   }
-  const att = { id: 1, key: 'ATT', libraryID: sharedLib, parentID: null, getAnnotations: () => [...objs.values()].filter(o => o.isAnnotation() && (db.has(o.id) || true)) };
+  const att = { id: 1, key: 'ATT', libraryID: sharedLib, parentID: null, getAnnotations: trashed => [...objs.values()].filter(o => o.isAnnotation() && (trashed || !o.deleted)) };
   const get = id => { if (Array.isArray(id)) return id.map(get).filter(Boolean); if (!isLoaded) throw Error('Zotero.Item ' + id + ' not yet loaded'); return id === 1 ? att : objs.get(id) || false; };
   const lib = { id: sharedLib, libraryType: 'group', editable: true, filesEditable: true, waitForDataLoad: async t => { calls.push('waitForDataLoad ' + t); isLoaded = true; } };
   const Zotero = {
@@ -68,6 +68,11 @@ const show = w => ({ list: null, db: [...w.db.values()].map(r => [r.annotationCo
     const w = world(); w.add('MINE', 'old mine', 1); w.add('THEIRS', 'old theirs', 7);
     const r = await w.call('/scholium/apply', body({ updates: [{ key: 'MINE', comment: 'new mine' }, { key: 'THEIRS', comment: 'new theirs', color: '#ff6666' }] }));
     facts.colleague = { status: r.status, created: r.body.createdKeys && r.body.createdKeys.length, updated: r.body.updatedKeys, removed: r.body.removed, db: show(w).db, listed: ((await listed(w)).annotations || []).length };
+  }
+  {   // deleted in the items list: in Zotero's trash
+    const w = world(); w.add('A', 'old A', 1); w.add('GONE', 'deleted', 1).deleted = true;
+    const list = await listed(w), r = await w.call('/scholium/apply', body({ cleanup: true, updates: [{ key: 'A', comment: 'new A' }] }));
+    facts.trash = { listed: list.annotations.map(a => a.comment), status: r.status, removed: r.body.removed, db: show(w).db.map(x => x[0]) };
   }
   {
     const w = world({ loaded: false }); w.add('A', 'old A', 1);
@@ -300,6 +305,10 @@ def test_a_colleagues_annotation_is_written_anew(stored):
     c = stored["colleague"]
     assert c["status"] == 200 and c["updated"] == ["MINE"] and c["created"] == 1 and c["removed"] == 1 and c["listed"] == 2
     assert c["db"] == [["new mine", "#ffd400", 1, "zotero-scholium"], ["new theirs", "#ff6666", 1, "zotero-scholium"]]
+
+
+def test_an_annotation_in_the_trash_is_not_there(stored):
+    assert stored["trash"] == {"listed": ["old A"], "status": 200, "removed": 0, "db": ["deleted", "new A"]}
 
 
 def test_a_group_that_was_not_opened_is_loaded(stored):

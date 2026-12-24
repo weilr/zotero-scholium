@@ -2,11 +2,27 @@
 to the conversation's folder), opened larger over the window; a web image, a shared folder's file and a file of another
 type are not loaded. The paper's figures and tables an answer names (Fig. 3, Table II, 图 1) open in the reader, where
 extract found them or at their caption."""
+import json
+
 import pytest
 
 from plugin_harness import NODE, run_scenarios
+from zotero_scholium import cli
 
 pytestmark = pytest.mark.skipif(NODE is None, reason="Node.js is required for plugin tests")
+
+# captions, and sentences that only begin with a figure's name, as the script and the plugin have to tell them alike
+CAPTIONS = {
+    "Fig. 1 | Overview": "figure 1", "Extended Data Fig. 2 | More.": "figure E2", "Extended Data Table 1 | Data.": "table E1",
+    "Supplementary Figure 3. Ablation.": "figure S3", "Supplementary Table S2: Data.": "table S2", "Figure 2-3. Title": "figure 2-3",
+    "Abb. 3: Aufbau.": "figure 3", "Tabelle 2: Werte.": "table 2", "Figura 2. Esquema.": "figure 2", "Tableau 1 – Données.": "table 1",
+    "Рис. 1. Схема.": "figure 1", "Таблица 2. Данные": "table 2", "그림 3. 구조": "figure 3", "표 2. 결과": "table 2", "図3 構成": "figure 3",
+    "圖 4 架構": "figure 4", "表 3-2 参数": "table 3-2", "图2-3系统结构图": "figure 2-3", "图 2–3 系统结构": "figure 2-3", "表 2 与其他方法的比较": "table 2",
+    "图 3 中国地图": "figure 3", "图 3 所示为网络结构": None, "图 3 为系统结构": None, "图 3 和图 4 给出": None, "表 2 列出了结果": None, "图2-3中的状态": None,
+    "図3 は構成": None, "Figure 1 shows the grid.": None, "Figures 2–4 show": None, "Figure 2.4 shows": None, "Abb. 3 zeigt": None,
+    "表 2 汇总了结果": None, "图 3 可知该方法": None, "图 3 和 4 给出": None, "图 3 左侧为输入": None, "图 3 上方为输入": None, "图 3 进一步说明了": None, "图 3 所展示的": None, "图 6 右侧中脑梗死": "figure 6", "图 6 分别在两种条件下的结果": "figure 6", "表 2 汇总统计": "table 2", "图 3 和谐度": "figure 3",
+    "图 1 右侧颈内动脉闭塞的图像": "figure 1", "图 3 左半结肠癌患者的生存曲线": "figure 3",
+    "FIG. 1 (color online). The gap": "figure 1", "FIG. 2 (COLOR ONLINE). THE GAP": "figure 2", "Fig. 1 (left) shows": None, "TABLEAU 1. Données": "table 1", "SUPPLEMENTARY FIG. 2. More": "figure S2"}
 
 SCENARIOS = r"""
 const facts = {};
@@ -102,6 +118,22 @@ const SPATH = '/data/scholium/papers/ATT1/sentences.json';
     return { list, opens, cardText, text: answer.textContent };
   });
 
+  await scenario('captions', async () => { const h = harness({}); return CAPTIONS.map(s => [s, h.runner.captionKey(s)]); });
+
+  // the names of figures in answers in other languages, of those that belong to a supplement, and of a thesis (图 2-3)
+  await scenario('names', async () => {
+    const at = { page: 5, rect: [1, 2, 3, 4] }, f = (kind, number) => ({ kind, number, ...at });
+    const sentences = sentenceCache({ sentences: [{ id: 1, page: 5, text: 'A.' }], figures: ['1', '2', '3', 'S4', 'E2', '2-3'].map(n => f('figure', n)).concat([f('table', '2')]) });
+    const text = 'Abb. 3, Tabelle 2, la figura 2, le tableau 2, Рис. 1, 図3, 圖 1, 그림 2, 표 2, 목표 2, Supplementary Fig. 4, Extended Data Fig. 2, Supplementary Fig. 1, 图 2-3, 图 1-3, Figs. 1–3, 通过图2, 示意图2, на рисунках 1.';
+    const h = harness({ scripts: [reply(text)], logs: { [SPATH]: sentences } });
+    const { answer } = await ask(h, text);
+    const list = h.runner.figureList(['1', '2', '3', 'S1', 'S2', 'S4', '2-3'].map(n => f('figure', n)).concat([f('table', '2')])), named = q => h.runner.figuresNamed(q, list).map(x => x.label);
+    const out = { refs: all(answer).filter(n => n.className === 'scholium-figref').map(n => n.textContent), text: answer.textContent === text,
+                  asked: ['图 2-3 说明什么', '图 1-3 说明什么', 'Supplementary Fig. 4?', '补充图 4 呢', 'Fig. 2?', 'Supplementary Figs. 1 and 2', 'la figura 2 e 3', 'в таблицу 2', 'Fig. 2e'].map(named) };
+    h.runner.stop();
+    return out;
+  });
+
   process.stdout.write(JSON.stringify(facts));
 })().catch(e => { process.stderr.write(String(e.stack || e)); process.exit(1); });
 """
@@ -109,7 +141,23 @@ const SPATH = '/data/scholium/papers/ATT1/sentences.json';
 
 @pytest.fixture(scope="module")
 def facts(tmp_path_factory):
-    return run_scenarios(SCENARIOS, tmp_path_factory)
+    return run_scenarios("const CAPTIONS = " + json.dumps(list(CAPTIONS), ensure_ascii=False) + ";\n" + SCENARIOS, tmp_path_factory)
+
+
+def test_the_script_and_the_plugin_tell_captions_alike(facts):
+    assert dict(facts["captions"]) == CAPTIONS
+    for text, key in CAPTIONS.items():
+        m = cli.CAPTION_RE.match(text)
+        assert (" ".join(cli.named_figure(m)) if m else None) == key, text
+
+
+def test_figures_are_named_in_other_languages_and_of_a_supplement(facts):
+    f = facts["names"]
+    assert f["refs"] == ["Abb. 3", "Tabelle 2", "figura 2", "tableau 2", "Рис. 1", "図3", "圖 1", "그림 2", "표 2", "Fig. 4", "Fig. 2", "图 2-3", "图 1", "Figs. 1", "图2", "рисунках 1"], \
+        "not 목표 2 (a goal), nor a figure 1 of a supplement that the paper does not have"
+    assert f["text"], "the text stays as it was"
+    assert f["asked"] == [["Figure 2-3"], ["Figure 1", "Figure 2", "Figure 3"], ["Figure S4"], ["Figure S4"], ["Figure 2"],
+                          ["Figure S1", "Figure S2"], ["Figure 2", "Figure 3"], ["Table 2"], ["Figure 2"]]
 
 
 def test_a_local_image_file_is_shown_in_the_answer(facts):

@@ -276,3 +276,94 @@ def test_extract_lists_them_in_its_index(figure_pdf, tmp_path):
     pages = [l for l in text.splitlines() if l.startswith("pages: ")][0]
     first = int(pages.split()[-1])                  # the line the index says page 1 starts at
     assert text.splitlines()[first - 1].startswith("--- p.1")
+
+
+def ruled_table(page, x, y, width):
+    page.insert_text((x, y), "Table 1: The error and the recall of every method.", fontsize=10)
+    for dy in (8, 22, 64):
+        page.draw_line((x + 60, y + dy), (x + 60 + width, y + dy))
+    for i, row in enumerate(("method      error   recall", "baseline    0.4     0.6", "proposed    0.2     0.8", "no gate     0.3     0.7")):
+        page.insert_text((x + 64, y + 19 + 14 * i), row, fontsize=10)
+
+
+@pytest.mark.parametrize("below", ["figure", "text"])
+def test_a_table_ends_before_the_figure_or_the_footnote_below_it(tmp_path, below):
+    """The rules of a drawing further down, and the short one above a footnote, are not the table's."""
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        ruled_table(page, 60, 80, 160)
+        if below == "figure":
+            for i, label in enumerate(("input", "encoder", "output")):   # the box in the middle stands under the table
+                page.draw_rect((40 + 90 * i, 200, 100 + 90 * i, 220))
+                page.insert_text((44 + 90 * i, 214), label, fontsize=10)
+            page.insert_text((60, 240), "Figure 1: The layers of the network.", fontsize=10)
+        else:   # widely spaced: a block for every line
+            for i in range(14):
+                page.insert_text((60, 180 + 24 * i), "The gate decides at every step how much of the state of a passage is kept for the next one", fontsize=10)
+            page.draw_line((60, 530), (180, 530))
+            page.insert_text((60, 545), "1 The code is on the web page.", fontsize=8)
+        doc.save(tmp_path / "p.pdf")
+    with pymupdf.open(tmp_path / "p.pdf") as doc:
+        table = next(f for f in cli.find_figures(doc) if f["kind"] == "table")
+    assert 140 < table["rect"][3] < 160
+
+
+def test_a_long_caption_with_a_block_for_every_line(tmp_path):
+    """Widely spaced, or centred: the table is below its last line, farther from the first one than a caption's rows are."""
+    lines = ["Table 4: The error and the recall of every method on the three data", "sets, with the mean of five runs of each of them and the spread of",
+             "these runs in brackets, for the models that were trained on the same", "split of the questions."]
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for i, line in enumerate(lines):
+            page.insert_text((60, 80 + 18 * i), line, fontsize=9)
+        for y in (150, 164, 206):
+            page.draw_line((120, y), (320, y))
+        for i, row in enumerate(("method      error   recall", "baseline    0.4     0.6", "proposed    0.2     0.8", "no gate     0.3     0.7")):
+            page.insert_text((124, 161 + 14 * i), row, fontsize=10)
+        page.insert_text((60, 240), "The gate decides at every step how much of the state of a passage is kept for the next.", fontsize=10)
+        page.draw_line((120, 520), (200, 520))
+        page.insert_text((60, 535), "1 The code is on the web page.", fontsize=8)
+        doc.save(tmp_path / "p.pdf")
+    with pymupdf.open(tmp_path / "p.pdf") as doc:
+        found = cli.find_figures(doc)
+    assert [(f["kind"], f["number"]) for f in found] == [("table", "4")]
+    assert found[0]["rect"][1] < 75 and 205 < found[0]["rect"][3] < 215
+
+
+@pytest.mark.parametrize("header", ["two levels", "long cells"])
+def test_a_table_keeps_the_rows_below_its_header(tmp_path, header):
+    """The rule below the first of two header rows is shorter than the last one; a row of several words is no line of text."""
+    names = ("Fourier neural operator", "Graph network simulator", "Shared encoder with gate", "Transformer without gate", "Mean of the last two runs")
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        put = lambda x, y, s: page.insert_text((x, y), s, fontsize=10)
+        put(60, 80, "Table 1: The error and the recall of every method.")
+        rules = [(200, 100, 420)] if header == "two levels" else []
+        if header == "two levels":
+            put(280, 97, "Test error")
+        put(60, 112, "Method"), put(220, 112, "small"), put(360, 112, "large")
+        for i, name in enumerate(names):
+            put(60, 128 + 14 * i, name), put(220, 128 + 14 * i, "falls a little" if header == "long cells" else "0.41"), put(360, 128 + 14 * i, "much lower than before" if header == "long cells" else "0.38")
+        for x0, y, x1 in rules + [(60, 116, 470), (60, 190, 470)]:
+            page.draw_line((x0, y), (x1, y))
+        for i in range(3 if header == "two levels" else 12):
+            put(60, 230 + 12 * i, "The gate decides at every step how much of the state of a passage is kept for the next one here")
+        page.draw_line((60, 280 if header == "two levels" else 520), (160, 280 if header == "two levels" else 520))   # a footnote's
+        doc.save(tmp_path / "p.pdf")
+    with pymupdf.open(tmp_path / "p.pdf") as doc:
+        found = cli.find_figures(doc)
+    assert [(f["kind"], f["number"]) for f in found] == [("table", "1")] and 188 < found[0]["rect"][3] < 200
+
+
+@pytest.mark.parametrize(("caption", "below", "taken"), [
+    ("Figure 1: The layers of the network", "The gate decides at every step how much of the state of a passage is kept", False),
+    ("Figure 1: The layers of the network and the gate between them, which decides how", "Much of the state is kept for the next passage", True),
+    ("Figure 1", "The layers of the network and the gate between them", True)])
+def test_a_paragraph_below_a_caption_without_a_full_stop(caption, below, taken):
+    block = lambda y, s: [60, y, 60 + 5 * len(s), y + 12, s + "\n"]
+    cap, b = block(100, caption), block(114, below)
+    assert (cli._whole_caption(cap[:4], cap, [cap, b], [], [cap])[3] == 126) == taken
+
+
+def test_a_label_that_wide_spaces_cut_in_a_narrow_column():
+    assert cli.re.fullmatch(cli.FIG_WORD, "Table") and cli.CAPTION_RE.match("Table 4: On")

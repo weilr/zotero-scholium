@@ -22,7 +22,19 @@
   about the picture in an area (Zotero's *Select area* tool), which goes with the question and is shown in the
   conversation.
 - `scholium.py figures` writes the figures and tables that `extract` found as images.
+- The reading note says where the paper has its figures and claims: [p.3] behind them opens that page.
+- The agent has the web addresses that stand behind words of the paper ("code is available here"), for questions about its code or
+  data.
+- The agent knows beforehand how long a summary above the title may be; one that was too long was set small, became a sticky
+  note, or was written a second time.
 - A conversation or an answer saved as a note keeps its pictures.
+- What you changed in Scholium's annotations and reading note by hand (a translation, a colour, a place, a tag) stays when you ask for
+  a change elsewhere, without being asked about it first. Only a change to the very thing you changed is still asked about.
+- A message under an annotation may name an entry by its page ("shorten the translation on page 5"): the agent is told which entries are
+  on which page. A comma too many or missing in the configuration it edits no longer stops the change.
+- A highlight or a note asked for in a conversation is written in about 20 seconds instead of 50: the agent has the form, the file and the
+  command at once. A configuration edited and run again changes its own annotations in place, also without `cleanup: true`; it is no longer
+  refused as a duplicate of itself. It need not name the paper: the script takes that from the paper.json beside it.
 - The annotations of a longer paper appear in the PDF while the agent writes the rest: it writes them in parts, and the
   plugin shows each as soon as it is there. The line of the run says how many are shown. The agent's own `--apply` at the end checks
   the whole set, keeps what is there and corrects it; what a chat wrote or you deleted meanwhile stays as it is. After ■
@@ -71,10 +83,62 @@
 
 ### Fixed
 
+Reading the paper
+
+- A sentence is highlighted, translated and cited whole where it goes on in the next column, on the next page, behind a
+  formula's indices, or beyond a footnote, a figure or a table, also in widely spaced manuscripts and in scans with a text
+  layer. It was listed in pieces. Over a page break it is one highlight on both pages, as Zotero's own.
+- Two sentences with a footnote's or a citation's number between them, and the points of a list, are listed one by one.
+  Abbreviations (i.i.d., fig. 3, Sect.) and the numbers of theorems (Theorem III.2) no longer end a sentence.
+- In papers with a long appendix in a smaller size, lines of the main text were taken for headings: they could not be
+  highlighted, and sentences were cut at them. Bold numbers of tables, labels of figures, captions and paragraphs in bold are
+  no headings either; numbered ones in capitals (III. METHOD) are.
+- A section titled Literature or Bibliography that discusses other works is read as text; only the list at the end is left out.
+- The references are left out in papers of the APS too, which give them no heading, and on slides (References II). They end
+  where the appendix begins.
+- A displayed formula is one entry of the list, and so is a row of numbers of a table; every fraction and bracket had one.
+- The text of a highlight has the words that a line break cuts whole: "generalize", not "general- ize". Hyphens of a word stay
+  (large-scale, GMP-Net), and ligatures are letters, so that a search finds the word. A rewrite puts earlier highlights right.
+- Sentences with large brackets of a formula could not be highlighted by their number. In papers whose PDF hides the LaTeX
+  code of formulas behind them (the CVPR template does), sentences and highlights had that code in pieces.
+- In papers in Chinese or Japanese a highlight covers its sentence; it covered whole lines, with parts of the sentences
+  before and after, and two neighbouring sentences were refused. Their sentences are listed one by one.
+- The line numbers beside a manuscript's text are passed over.
+- A web address broken at the end of a line is whole again, and one on a line of its own no longer ends its sentence.
+- A phrase is looked for as whole words first: "Adam" no longer lands on "AdamW", nor "the rest" on "other estimates".
+
+Figures and tables
+
+- They are found by their captions in papers in German, Spanish, French, Portuguese, Russian, Japanese, Korean and traditional
+  Chinese too, and in theses that number them 图 2-3; answers in these languages link them. Supplementary Fig. 4 and Extended
+  Data Fig. 2 are no longer taken for the paper's Figure 4 and 2.
+- The area of a table ends with its rows: a drawing or a footnote below it could be taken in, so that a click on the table
+  marked half of the page. A table below a caption of several lines is found where every line stands on its own.
+- The image of a figure no longer has the heading below its caption, nor the text that flows round the figure.
+
+Annotations
+
+- A margin note stays off lines that are longer than their column (a long address, a formula, a hanging section number), and
+  pages of one column are no longer taken for two.
+- A margin note or reading note that names a sentence by its number in the agent's list ("sentence 12"), which the reader does
+  not have, is held back for the agent to put right.
+- In papers with closely set lines, a rewrite could turn the highlight of one line into that of the next: another
+  conversation's highlight or one with a tag of yours was overwritten without a question.
+- A highlight you deleted does not come back with the next correction. Ask for it to have it again.
+- An annotation that lies in Zotero's trash (deleted in the items list) no longer counts as there, which refused corrections.
+- After a write that was stopped or that failed half-way, the tool took its own changes for yours, or its own annotations
+  for another configuration's, and asked about them.
 - After a write that Zotero refused half-way, a correction could be reported as done although the library still had the old
   text. What a refused write had changed is now read from the library again.
 - In a group, Scholium annotations that another member wrote can be corrected: Zotero does not let them be changed, so they are
   written anew. A group that was not opened since Zotero started is loaded when its paper is read.
+The section and its conversations
+
+- A message sent while Claude Code or Codex updates itself waits until the program is there again (Claude Code is updating …).
+  It failed with "Claude Code was not found". The setup check says so too.
+- A PDF that needs a password, is damaged or is a web page saved as one is told at once, with what to do about it. The agent was
+  started and tried to read it.
+- The page references of an answer stand behind the figure or claim they are of, no longer in a row at the end of a paragraph.
 - What is typed and not sent, and the messages still queued, are in the box again after Zotero was closed or the plugin updated.
   A question being edited keeps its new words when the section is drawn anew or another paper is looked at meanwhile.
 - After Zotero crashed or lost power during a run, the half answer or annotation was shown as finished. It says that it was
@@ -91,7 +155,12 @@
   readable as on later versions.
 - No false translation warnings for seconds written out (136.9 seconds, 64K-second), a unit or percent sign that several
   numbers share (5.6 to 64 s; 82.7, 82.9 and 80.3 percent), a range with a minus sign (1 −8), the citations after a number
-  at a sentence's end (30.15,16), a ± that the PDF's text has as a 6, and mixed subscripts and superscripts.
+  at a sentence's end (30.15,16), a ± that the PDF's text has as a 6, mixed subscripts and superscripts, and numbers written
+  in words (one hundred pages, two thirds, a quarter, twice, tenfold, the fifth) or as powers (1e-4, 1.2 × 10<sup>6</sup>), and names
+  that the PDF's text joined to the next word (A100hours) or the paper to another one (ResNet-50-based).
+- A conversation that goes on after an update is not told to read the whole paper again when only the format of the extracted
+  text is older. Citations in answers from before 0.2.1 open at their sentence once the paper was extracted again, which
+  happens by itself at the next question when an update reads sentences better.
 - **Continue now** after another configuration was chosen runs with the model and the effort of the configuration that
   holds the session, not with those of the other one.
 - An answer that stopped or failed after its first words has ↻ (**Retry**).

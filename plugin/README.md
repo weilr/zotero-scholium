@@ -292,6 +292,8 @@ history and the annotation sessions are those of that PDF.
   session is given the conversation before the question. An edited first question starts a new session, and the
   conversation's title follows it unless it was renamed.
 - Words steered into a turn go with it. Annotation sessions cannot be edited.
+- An edit that could not be sent (no PDF there, the local API left off, a log that cannot be written) stays in its box with
+  the new words.
 - Sentence citations: a question asks the agent to cite the paper's sentences by their number in
   `sentences.txt`, as `[#123]`. The section reads `sentences.json` in the paper's output directory and shows a
   cited sentence as a chip with its page (`p.4`); on hover, a card gives the page, **Locate ↗** and the sentence.
@@ -300,7 +302,8 @@ history and the annotation sessions are those of that PDF.
   A chip can be focused with Tab, and its card opens on keyboard focus only; Enter or Space locates the sentence.
   The chip or **Locate ↗** opens the PDF in the reader (or switches to it), goes to the sentence and highlights it
   briefly; a sentence without a position in `sentences.json` opens its page. A number that `sentences.json` does
-  not have stays as written.
+  not have stays as written. When a paper is extracted again and its sentences differ, the new ones are numbered after the
+  earlier ones, which stay in the file (`earlier`), so that earlier answers cite the same sentences.
 - Figures and tables: words in an answer that name one of the paper's figures or tables (`Fig. 3`, `Figure 3a`,
   `Table II`, `图 3`, `表 2`) are underlined and work as a citation chip does: a card with the page, **Locate ↗** and the
   caption, and a click opens the reader at the figure. The place is where `extract` found it (`figures` in

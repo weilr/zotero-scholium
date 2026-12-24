@@ -384,3 +384,46 @@ def test_a_verb_kept_in_english_may_take_another_ending():
 
 def test_seconds_in_another_language_keep_their_number():
     assert translation_warnings("The mean simulation time is 30 seconds per case.", "Die mittlere Simulationszeit beträgt 30 Sekunden pro Fall.") == []
+
+
+SPELLED = [
+    ("the weights one and three tenths", "权重为 1 和 0.3"), ("nearly two thirds of the runs", "近 2/3 的运行"), ("a quarter of the tokens", "25% 的词元"),
+    ("one half of them", "其中 50%"), ("one in five questions", "20% 的问题"), ("four out of five answers", "80% 的回答"), ("one hundred pages", "100 页"),
+    ("two hundred and fifty steps", "250 步"), ("a hundred thousand steps", "10 万步"), ("two hundred milliseconds", "200 毫秒"), ("twenty-five percent", "25%"),
+    ("twice as fast", "快 2 倍"), ("tenfold", "10 倍"), ("a dozen runs", "12 次运行"), ("two orders of magnitude", "100 倍"), ("one and a half times", "1.5 倍"),
+    ("half a million images", "50 万张图片"), ("the fifth layer", "第 5 层"), ("the twenty-first layer", "第 21 层"), ("two-thirds", "66.7%"),
+    ("3,000 A100hours for the large model", "大模型需要 3000 个 A100 小时"), ("1.5k GPUhours of compute", "1.5k GPU 小时的计算"),
+    ("a time of 0.8s on an RTX4090", "在 RTX 4090 上耗时 0.8 秒"), ("one V100GPU with 32GB memory", "一块 32 GB 显存的 V100 GPU"),
+    ("it halves the memory", "内存减少 50%"), ("a learning rate of 1e-4", "学习率为 10<sup>-4</sup>"), ("a rate of 5e-05", "学习率为 5×10<sup>-5</sup>"),
+    ("up to 1.2 × 10^6 cells", "多达 120 万个单元"), ("up to 1.2 × 106 cells", "多达 120 万个单元"), ("a grid of 64 × 64 × 64", "64<sup>3</sup> 的网格"),
+]
+
+
+def _number_reasons(text, comment):
+    marks = [{"type": "highlight", "text": text + " in this work, as we show here.", "comment": comment + "，正如我们在本文中所展示的那样。", "position": {"pageIndex": 0}}]
+    return [r for w in cli.check_translations(marks) for r in w["reasons"] if r.startswith("terms or numbers")]
+
+
+@pytest.mark.parametrize(("text", "comment"), SPELLED)
+def test_a_number_written_out_covers_its_digits(text, comment):
+    assert _number_reasons(text, comment) == []
+
+
+@pytest.mark.parametrize(("text", "comment", "wrong"), [
+    ("two thirds of the runs", "3/4 的运行", "4"), ("a quarter of the tokens", "30% 的词元", "30%"), ("one hundred pages", "200 页", "200"),
+    ("the fifth layer", "第 6 层", "6"), ("twice as fast", "快 3 倍", "3"), ("the results of the method", "提升 50% 的结果", "50%"), ("up to 1.2 × 10^6 cells", "多达 1200 万个单元", "1200 万"),
+    ("a grid of 64 × 64 × 64", "32<sup>3</sup> 的网格", "323"),
+    ("3,000 A100hours for the large model", "大模型需要 3000 个 H100 小时", "h100"), ("a time of 0.8s on an RTX4090", "在 RTX 3090 上耗时 0.8 秒", "3090")])
+def test_another_number_is_still_reported(text, comment, wrong):
+    assert [r.split(": ")[1] for r in _number_reasons(text, comment)] == [wrong]
+
+
+@pytest.mark.parametrize(("text", "comment", "reported"), [
+    ("A ResNet-50-based detector reaches the best mean on the three sets that we use here.", "基于 ResNet-50 的检测器在我们使用的三个数据集上取得最好的平均值。", False),
+    ("The Llama-3-70B-Instruct model answers the questions of the first set best of all.", "Llama-3-70B 指令模型在第一组问题上回答得最好。", False),
+    ("We compare the GPT-3.5-turbo model with the Qwen2-VL-7B-based agent on both sets.", "我们在两个数据集上比较 GPT-3.5 和基于 Qwen2-VL-7B 的智能体。", False),
+    ("A ResNet-50-based detector reaches the best mean on the three sets that we use here.", "基于 ResNet-101 的检测器在我们使用的三个数据集上取得最好的平均值。", True),
+    ("The Llama-3-70B-Instruct model answers the questions of the first set best of all.", "Llama-3-7 指令模型在第一组问题上回答得最好。", True)])
+def test_a_name_that_the_text_joins_to_words(text, comment, reported):
+    found = cli.check_translations([{"type": "highlight", "text": text, "comment": comment, "color": "#ffd400", "pageLabel": "1", "position": {"pageIndex": 0, "rects": [[0, 0, 1, 1]]}}])
+    assert bool(found) == reported
