@@ -4,10 +4,10 @@
 
 # zotero-scholium
 
-**Let Claude Code or Codex read a paper in Zotero, annotate it and answer your questions about it.**
+**Annotate a paper, ask about a figure or compare papers in Zotero with Claude Code or Codex.**
 
-Key sentences highlighted and translated, margin notes beside the paragraphs, a reading note under the item,<br>
-all as native Zotero annotations you can edit, search and sync, and a chat about the paper beside it.
+Read translated highlights and margin notes beside the PDF. Follow page links from a chat or a reading note back to the source.<br>
+Zotero stores the annotations and notes in your library, where you can edit, search and sync them.
 
 [![CI](https://github.com/weilr/zotero-scholium/actions/workflows/ci.yml/badge.svg)](https://github.com/weilr/zotero-scholium/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/weilr/zotero-scholium?color=blue)](https://github.com/weilr/zotero-scholium/releases/latest)
@@ -18,6 +18,9 @@ English | [中文](README.zh-CN.md)
 [Annotations](#annotations) · [The Scholium section](#the-scholium-section) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Command line](docs/cli.md) · [Plugin](plugin/README.md) · [Changelog](CHANGELOG.md)
 
 </div>
+
+**[New in 0.2.5](CHANGELOG.md#025-2026-12-26)** · Compare up to eight papers in one question, ask about a selected area of a PDF,
+and see highlights appear as the agent works. The Zotero plugin now includes the skill.
 
 <img src="docs/images/hero-en.webp" alt="A one-click run in Zotero: the Annotations tab opened from the Chat tab, &quot;Pages 1-3 only.&quot; typed as the extra instructions, Annotate pressed, the agent working while the highlights and margin notes appear on page 2, the result card with the numbers counted in Zotero, then the paper with red and yellow highlights and blue margin notes beside the annotation list" width="100%">
 
@@ -74,7 +77,9 @@ the Claude Code or Codex installed on your computer on the paper shown.
 - **Annotate** with extra instructions if you like, such as *pages 3–5 only*. In a longer paper the first highlights appear
   while the agent still writes the others. A card at the end counts what is in Zotero: highlights (and the core
   ones), margin notes, sticky notes and reading notes, with the turns and tokens.
-- Words typed afterwards change the annotations in the same session, such as *shorten the translation on page 5*.
+- To change one annotation, ask in the same session, for example *Shorten the translation on page 5*. Scholium
+  keeps your edits to other annotations and the reading note. If the proposed change conflicts with your own
+  edit, Scholium asks before overwriting it.
 - **Annotate again** deletes the paper's Scholium annotations and moves its Scholium reading notes to the trash, then
   annotates anew. **Delete annotations** in the ⋯ menu removes them without a new run. Your own annotations and notes
   stay either way.
@@ -82,21 +87,23 @@ the Claude Code or Codex installed on your computer on the paper shown.
 
 **Chat tab**
 
-- Ask about the paper, or right-click a passage selected in the reader and choose **Ask Scholium**. With 2 to 8
-  papers selected in the items list, **Ask Scholium (N papers)** in its context menu asks about them together.
-- Hover over a page chip (`p.4`) to see the sentence or click to find it in the PDF. When comparing papers, chips
-  link to the first paper. Other papers are cited by title and page.
-- Claude Code and Codex share the paper's conversations: switch the agent and the next message goes to it. **＋** starts
-  a conversation, the clock lists the earlier ones, and several can run at once. **Save as note** in the ⋯ menu keeps the
-  conversation shown as a note of the paper; the note icon under an answer keeps that one. The clock's search box finds
-  words in the conversations of all papers.
-- ✎ on an earlier question asks it again, edited; ↻ under the last answer asks again with the model chosen now. **Undo**
-  brings back what it replaced.
-- Ask about a figure or table: the agent looks at its image, and the answer shows it. Or mark any part of a page with
-  Zotero's *Select area* tool, right-click it and choose **Ask Scholium**.
+- **Ask about a passage or image.** Right-click selected text, a highlight, an underline or an area marked with
+  Zotero's *Select area* tool and choose **Ask Scholium**. You can also name a figure or table in a question,
+  such as *What does the shaded region in Fig. 3 mean?* Scholium extracts the image when it can locate it.
+- **Compare papers.** Select 2–8 papers or PDFs in the items list, right-click and choose **Ask Scholium (N papers)**.
+  A new chat opens on the first paper. Try *Which datasets did these studies use, and where do their results disagree?*
+  Click ✕ above the box to leave a paper out of later questions.
+- **Check a source.** Hover over a page chip (`p.4`) to see the sentence or click to find it in the PDF. In a comparison,
+  chips link to the first paper. Other papers are cited by title and page.
+- **Find a conversation.** Use **＋** for a new chat or the clock to search titles, questions and answers across papers.
+  Several chats can run at once. Each opens where you left off. Switch agents to continue the same chat with Claude Code or Codex.
+- **Edit or ask again.** Use ✎ to revise a question. The edit replaces that turn and the ones after it when the new run
+  starts. Use ↻ under the last answer to ask again with the selected model. **Undo** restores the original conversation.
+- **Save an answer.** Use the note button under an answer to save that exchange or **Save as note** in the ⋯ menu for the
+  whole chat. The note keeps page links and embeds pictures when Zotero can save them.
 - Saved prompts above the box send with a click.
 - Messages sent while the agent answers wait in a queue you can reorder. With Codex they can also steer the current
-  answer if the selected papers are the same.
+  answer if the selected papers are the same. A change of papers queues the next question.
 
 **Runs**
 
@@ -104,6 +111,9 @@ the Claude Code or Codex installed on your computer on the paper shown.
 - The ring beside the send button shows how much of the context window the conversation takes; `/compact` compacts it.
 - When an agent reaches its usage limit, only its runs pause, and they go on by themselves after the reset, or at once
   with another agent or configuration.
+- Click **■** to stop the current run. Annotations already shown stay in the PDF. When you quit Zotero, queued messages
+  return to the draft box for their conversation. Scholium keeps unsent text locally for up to 60 days.
+- If a run is interrupted, use **Retry** to try it again. Check any changes already made in Zotero before retrying a write.
 - A Scholium page in Zotero's settings holds the send shortcut, the follow-up behavior, the context ring and the paths
   of Claude Code and Codex. **Report a problem** there copies the setup check and the last errors and opens the form on
   GitHub.

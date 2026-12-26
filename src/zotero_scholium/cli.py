@@ -50,7 +50,7 @@ UNREADABLE = {"password": "the PDF cannot be opened: it needs a password; save a
               "damaged": "the PDF cannot be opened: the file is damaged or no PDF (a web page saved instead of it); download it again"}
 UNREADABLE_EXIT = 4
 
-__version__ = "0.2.4"
+__version__ = "0.2.5"
 
 TAG = "zotero-scholium"     # tag applied to every annotation and note created by this tool
 LEGACY_TAGS = {"zotero-marginalia", "zotero-paper-annotate"}   # tags written by earlier versions; still recognised as belonging to this tool

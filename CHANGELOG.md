@@ -1,173 +1,107 @@
 # Changelog
 
-## Unreleased
+## 0.2.5 (2026-12-26)
+
+The Zotero plugin now includes the Scholium skill. Install or update `scholium.xpi` and use your existing
+Claude Code or Codex sign-in. You only need to install the skill separately to use it outside Zotero.
 
 ### Added
 
-- **Use <name>** beside **Continue now**: a run that waits for a usage limit goes at once to the agent or the
-  configuration chosen meanwhile, a question in its place in the conversation with the messages queued behind it, an
-  annotation anew.
-- Several conversations of a paper at once: **＋** and the history stay at hand while one runs; a dot on the history and
-  its row say which ones run or wait.
-- Under an answer, on hover: ↻ (**Answer again**) on the last one, with the agent and the model chosen now and **Undo**,
-  and a button that saves the question and its answer as a note.
-- The configuration's name on the chip, under its answers and in the usage limit's line.
-- The plugin brings the skill along: runs need none installed in Claude Code or Codex. One that is installed still gives its
-  words, which you may have changed; its script is used unless the plugin's is of a later version, so that a skill
-  installed long ago no longer keeps new functions away.
-- Questions about a figure or table are answered from its image: those a question names (图 2, Fig. 3a, Table II) are cut from
-  the PDF with their axes and captions before the agent starts and attached to the message for Codex, or opened by Claude
-  Code; the others are drawn meanwhile for a later "this figure". The answer shows the figure it explains.
-- **Ask Scholium** in the context menu of an annotation in the PDF reader: about a highlight's or an underline's text, or
-  about the picture in an area (Zotero's *Select area* tool), which goes with the question and is shown in the
-  conversation.
-- `scholium.py figures` writes the figures and tables that `extract` found as images.
-- The reading note says where the paper has its figures and claims: [p.3] behind them opens that page.
-- The agent has the web addresses that stand behind words of the paper ("code is available here"), for questions about its code or
-  data.
-- The agent knows beforehand how long a summary above the title may be; one that was too long was set small, became a sticky
-  note, or was written a second time.
-- A conversation or an answer saved as a note keeps its pictures.
-- What you changed in Scholium's annotations and reading note by hand (a translation, a colour, a place, a tag) stays when you ask for
-  a change elsewhere, without being asked about it first. Only a change to the very thing you changed is still asked about.
-- A message under an annotation may name an entry by its page ("shorten the translation on page 5"): the agent is told which entries are
-  on which page. A comma too many or missing in the configuration it edits no longer stops the change.
-- A highlight or a note asked for in a conversation is written in about 20 seconds instead of 50: the agent has the form, the file and the
-  command at once. A configuration edited and run again changes its own annotations in place, also without `cleanup: true`; it is no longer
-  refused as a duplicate of itself. It need not name the paper: the script takes that from the paper.json beside it.
-- The annotations of a longer paper appear in the PDF while the agent writes the rest: it writes them in parts, and the
-  plugin shows each as soon as it is there. The line of the run says how many are shown. The agent's own `--apply` at the end checks
-  the whole set, keeps what is there and corrects it; what a chat wrote or you deleted meanwhile stays as it is. After ■
-  the ones already shown stay, and the run says so.
-- An annotation whose agent ends before it wrote anything of its own goes on by itself, once; one that is still not
-  finished then says so instead of "Annotated".
-- `parts` in a configuration: files beside it whose entries are added to its own.
-- **Report a problem** on the settings page copies the setup check, the versions and the last errors and opens the bug
-  report's form on GitHub.
-- Highlights without their translation are reported (`no_translation`) and hold back the write when most others have one or
-  the notes are in another language than the paper; `comments: false` in the configuration says that none are wanted.
-- The settings page keeps what is typed in a configuration's form while another one is chosen or removed, and takes a folder or a
-  program as Windows copies it (in quotes); a configuration whose folder was renamed keeps its model.
-- A search box in the history finds words in the conversations of all papers and opens them; what runs or waits for other
-  papers is listed there first. A click on the system's notification goes to its paper.
+- **Ask about a figure or a selection.** Name a figure or table in a question, or right-click a highlight,
+  underline or selected area in the PDF reader and choose **Ask Scholium**. Scholium crops the requested
+  figures with their axes and captions for the agent to inspect. Other figures are prepared in the background.
+- **Follow an annotation as it runs.** On longer papers, highlights and margin notes appear in batches.
+  The progress line counts what is visible. Stop leaves those annotations in place. The final pass checks the
+  whole set, and the result card links outstanding warnings to the relevant pages.
+- **Run several chats about one paper.** Open a new chat while another runs, see which chats are active or
+  queued, and search titles, questions and answers across the library. A notification opens the relevant paper.
+- **Ask again or save a single exchange.** Choose **Answer again** on the last answer to use the current model,
+  or **Undo** to restore the conversation. Save one exchange or the whole chat as a Zotero note with page links,
+  figures and selected areas. Copied answers use page numbers for citations.
+- **Switch configurations at a usage limit.** Choose another agent or configuration and use the button beside
+  **Continue now**. The question keeps its place and its queue. An annotation starts afresh. The selected
+  configuration appears in the section, under answers and in the usage-limit message.
+- **Report a problem** from Settings → Scholium. This copies the setup check, versions and recent errors and
+  opens the GitHub issue form. Diagnostics redact local paths, PDF names, email addresses, credentials and signed URL parameters.
+- **Command line.** `scholium.py figures` exports images of the figures and tables found by `extract`.
+  A configuration can include `parts` from neighbouring files and take the paper details from a nearby `paper.json`.
 
 ### Changed
 
-- The first question of a conversation carries the paper's text (up to 160,000 characters, of a longer paper the main
-  text), so that the agent answers at once instead of reading the skill, the profile and the text piece by piece first.
-  Questions are answered also with a configuration that has no skill installed.
-- An annotation's prompt holds what the agent read first in several steps: the skill's description, the templates, the
-  profile, the paper's record, earlier annotations' samples and the main text. It says whether the highlights need a
-  translation.
-- The card of a finished annotation gives what is left on a line of its own, with the sentences as links to their page instead
-  of their internal numbers; reminders that the agent checked and found right are no longer given as warnings.
-- When the agent's service cannot be reached, a run that did nothing yet is tried again after 10, 30 and 60 seconds instead of
-  once after 30; the state line counts down, with **Try now**. A failure in the end says to check the network or the proxy.
-- The first question about a paper starts sooner: its text is read from the PDF in the background as soon as the message box
-  has the focus or the pointer rests on the saved prompts.
-- A message to Codex starts about 0.6 s sooner: the list of the Codex plugins to switch off is the last one, and is asked
-  again meanwhile for the next message.
-- The paper's record in that prompt is read from Zotero directly instead of through the skill's `status`. A first step
-  that fails is in the run's log with its reason.
-- The setup check's copied text has `~` and `<Zotero data>` in place of the user's folders, and no PDF file names, mail
-  addresses or keys.
-- `--apply` on a configuration without entries is an error instead of a success that wrote nothing.
-- When entries of a configuration cannot be located, the tool says to correct them or leave them out.
-- A saved note's page citations and figures are links that open the PDF at that page. A copied answer has its citations
-  as pages (`[p.4]`) instead of sentence numbers.
-- A conversation is shown where it was left, and a message that starts from the queue leaves the reader's place alone.
-- The section's text follows Zotero's font size (View → Font Size).
-- The settings page is laid out in cards: what a setting is on the left, its control on the right, in three groups
-  (General, Agents, Setup check). Claude Code and Codex have a card each, with their configurations and their program. An
-  empty program box says that the path it shows was found automatically.
+- The first question about **2–8 papers** includes text from the selected PDFs within a shared budget, starting
+  with the first paper. The agent can read the rest from each paper's files. Page links point to the first paper.
+  Citations to the others include the title and page. Selecting an item and its PDF counts once.
+- Focusing the message box or resting the pointer on saved prompts starts text extraction in the background.
+  Annotation requests include the paper record, main text where it fits, templates, profile and examples of
+  earlier annotations. Codex reuses its last plugin list while refreshing it for the next message.
+- The bundled skill works with existing custom instructions, templates and references. When an installed script
+  is older, the plugin uses its own newer script.
+- Follow-ups can refer to annotations by page. For example, ask to shorten the translation on page 5.
+  The agent also gets the space available for a first-page summary and links behind phrases such as “code is available here”.
+- **Drafts and queues.** Unsent text is kept locally for up to 60 days. On quit, queued messages return to the
+  draft box for their conversation. Edits stay in preview until the replacement starts. Switching papers while
+  Codex is answering queues the next question with its own selection.
+- **Retries.** Eligible connection failures retry after 10, 30 and 60 seconds, with a countdown and **Try now**.
+  Scholium avoids automatic replay once a tool has acted. A run interrupted before its answer is complete
+  offers **Retry**. An unfinished annotation can continue once if it produced no configuration.
+- **Settings.** General, Agents and Setup check now have separate cards. Each agent shows its configurations
+  and detected executable. Sending during an agent update waits for the executable to return.
+- **Validation.** Missing translations can block a write (`no_translation`) when translations are expected.
+  Use `comments: false` to omit them. Notes are checked for invalid citations and internal sentence numbers.
+  `--apply` reports an error for a configuration with no entries.
 
 ### Fixed
 
-Reading the paper
+#### Conversations and Zotero 7
 
-- A sentence is highlighted, translated and cited whole where it goes on in the next column, on the next page, behind a
-  formula's indices, or beyond a footnote, a figure or a table, also in widely spaced manuscripts and in scans with a text
-  layer. It was listed in pieces. Over a page break it is one highlight on both pages, as Zotero's own.
-- Two sentences with a footnote's or a citation's number between them, and the points of a list, are listed one by one.
-  Abbreviations (i.i.d., fig. 3, Sect.) and the numbers of theorems (Theorem III.2) no longer end a sentence.
-- In papers with a long appendix in a smaller size, lines of the main text were taken for headings: they could not be
-  highlighted, and sentences were cut at them. Bold numbers of tables, labels of figures, captions and paragraphs in bold are
-  no headings either; numbered ones in capitals (III. METHOD) are.
-- A section titled Literature or Bibliography that discusses other works is read as text; only the list at the end is left out.
-- The references are left out in papers of the APS too, which give them no heading, and on slides (References II). They end
-  where the appendix begins.
-- A displayed formula is one entry of the list, and so is a row of numbers of a table; every fraction and bracket had one.
-- The text of a highlight has the words that a line break cuts whole: "generalize", not "general- ize". Hyphens of a word stay
-  (large-scale, GMP-Net), and ligatures are letters, so that a search finds the word. A rewrite puts earlier highlights right.
-- Sentences with large brackets of a formula could not be highlighted by their number. In papers whose PDF hides the LaTeX
-  code of formulas behind them (the CVPR template does), sentences and highlights had that code in pieces.
-- In papers in Chinese or Japanese a highlight covers its sentence; it covered whole lines, with parts of the sentences
-  before and after, and two neighbouring sentences were refused. Their sentences are listed one by one.
-- The line numbers beside a manuscript's text are passed over.
-- A web address broken at the end of a line is whole again, and one on a line of its own no longer ends its sentence.
-- A phrase is looked for as whole words first: "Adam" no longer lands on "AdamW", nor "the rest" on "other estimates".
+- Revealing an already visible section in Zotero 7 no longer starts repeated scroll checks. The message box
+  follows the pane width, the text follows Zotero's font size and the reader keeps its place when a queued answer starts.
+- Long chats prepare answers in small batches. Follow-ups reuse unchanged rows and group tool updates from a
+  single read. When older rows leave the display, step buttons and citations stay with the right answer.
+- Long runs of whitespace in Markdown headings, copied citations and closing warnings no longer stall rendering.
+  Answers also handle emphasis around formulas and code, DOI links with parentheses, and tables and code blocks inside lists.
+- Stop releases output pipes left open by a child process. Stopping PDF extraction no longer starts an agent
+  when the pending read fails. On exit, Zotero 7 gets up to one second to finish the section refresh before closing its database.
+- Delayed saves and reads no longer overwrite newer drafts, cleared text, saved prompts or profile edits.
+  An edit that cannot be sent returns to the editor. Undo works while the attachment is still being located.
+- Retries and handovers keep the original papers, quotes and later instructions. A complete answer survives
+  a subsequent agent exit error. A crash leaves an interrupted run marked as such.
+- An agent's configuration retains its model and effort across a switch. Windows paths pasted with quotes work,
+  and setup detects unusable executable paths. Rapid clicks on the eye button respect the last choice.
 
-Figures and tables
+#### PDFs, figures and citations
 
-- They are found by their captions in papers in German, Spanish, French, Portuguese, Russian, Japanese, Korean and traditional
-  Chinese too, and in theses that number them 图 2-3; answers in these languages link them. Supplementary Fig. 4 and Extended
-  Data Fig. 2 are no longer taken for the paper's Figure 4 and 2.
-- The area of a table ends with its rows: a drawing or a footnote below it could be taken in, so that a click on the table
-  marked half of the page. A table below a caption of several lines is found where every line stands on its own.
-- The image of a figure no longer has the heading below its caption, nor the text that flows round the figure.
+- Extraction joins sentences across columns, page breaks and intervening footnotes or figures. A sentence spanning
+  two pages can be one highlight. Chinese and Japanese highlights follow sentence boundaries, including adjacent sentences.
+- Improved detection of headings, lists, abbreviations, references and appendices. Extraction skips manuscript
+  line numbers, rejoins broken words and URLs, preserves real hyphens, and prefers whole-word matches.
+- Displayed formulas and table rows stay together. Extraction preserves printed formulas and literal LaTeX examples,
+  including PDFs with hidden formula code. Fixed issues with duplicated math and Arabic text handling on PyMuPDF 1.26.5.
+- Figure and table detection handles more languages, multiline captions, chapter numbering, supplementary figures
+  and extended data. Crops exclude adjacent prose, footnotes and unrelated drawings.
+- Re-extraction preserves earlier sentence IDs. When a PDF is replaced or relinked, Scholium rechecks cached text,
+  images and citations, including replacements with identical size and timestamp. Old answers with a recorded PDF
+  fingerprint cannot link to a different paper's sentences or figures.
+- Password-protected, damaged and invalid PDFs now give a specific explanation. The CLI reports an unreadable
+  PDF as JSON with exit code 4.
 
-Annotations
+#### Annotations and notes
 
-- A margin note stays off lines that are longer than their column (a long address, a formula, a hanging section number), and
-  pages of one column are no longer taken for two.
-- A margin note or reading note that names a sentence by its number in the agent's list ("sentence 12"), which the reader does
-  not have, is held back for the agent to put right.
-- In papers with closely set lines, a rewrite could turn the highlight of one line into that of the next: another
-  conversation's highlight or one with a tag of yours was overwritten without a question.
-- A highlight you deleted does not come back with the next correction. Ask for it to have it again.
-- An annotation that lies in Zotero's trash (deleted in the items list) no longer counts as there, which refused corrections.
-- After a write that was stopped or that failed half-way, the tool took its own changes for yours, or its own annotations
-  for another configuration's, and asked about them.
-- After a write that Zotero refused half-way, a correction could be reported as done although the library still had the old
-  text. What a refused write had changed is now read from the library again.
-- In a group, Scholium annotations that another member wrote can be corrected: Zotero does not let them be changed, so they are
-  written anew. A group that was not opened since Zotero started is loaded when its paper is read.
-The section and its conversations
+- Corrections preserve unrelated manual changes to translations, colours, positions, tags and reading notes.
+  Conflicting edits require confirmation. Deleted highlights stay deleted on later corrections.
+- Reapplying a configuration updates its own annotations in place, even without cleanup. Separate records for
+  each configuration protect other conversations' work. The tool rechecks changes before replacing or deleting items
+  and reports partial writes, including conflicts during rollback.
+- Improved group-library writes, handling of trashed annotations, placement of margin notes and matching of
+  neighbouring highlights. A failed write is checked against the library before the next correction.
+- Reduced false translation warnings for shared units, percentages, ranges, powers, numbers written as words,
+  superscripts, citations and model names. Recoverable punctuation errors in generated configuration files are tolerated.
 
-- A message sent while Claude Code or Codex updates itself waits until the program is there again (Claude Code is updating …).
-  It failed with "Claude Code was not found". The setup check says so too.
-- A PDF that needs a password, is damaged or is a web page saved as one is told at once, with what to do about it. The agent was
-  started and tried to read it.
-- The page references of an answer stand behind the figure or claim they are of, no longer in a row at the end of a paragraph.
-- What is typed and not sent, and the messages still queued, are in the box again after Zotero was closed or the plugin updated.
-  A question being edited keeps its new words when the section is drawn anew or another paper is looked at meanwhile.
-- After Zotero crashed or lost power during a run, the half answer or annotation was shown as finished. It says that it was
-  interrupted, with ↻ (**Retry**).
-- Editing a saved prompt while the list changed in another section overwrote a different prompt. Words typed in the profile
-  editor while it saves or reads the file stay, and count as unsaved; a prompt being written survives a redrawn section.
-- Ctrl/⌘+Z brings back a message that was deleted from the box as a whole. An edited question that could not be sent stays in
-  its box with the new words, and a line under the chat's box says when the conversation's record was the reason.
-- An answer that came whole is no failure when Claude Code ends with an error of its own after it (a hook that timed out).
-- **Ask Scholium (N papers)** counts a paper selected together with its PDF once. Two quick clicks on the eye button end as the
-  last one says, and what another plugin changed in Zotero's reader stays in place.
-- On Zotero 7 the first section opened in a reader tab showed the top of the conversation instead of its latest answer, and a
-  message box several lines too high. The box now also follows the width of the item pane, and its grey words are as
-  readable as on later versions.
-- No false translation warnings for seconds written out (136.9 seconds, 64K-second), a unit or percent sign that several
-  numbers share (5.6 to 64 s; 82.7, 82.9 and 80.3 percent), a range with a minus sign (1 −8), the citations after a number
-  at a sentence's end (30.15,16), a ± that the PDF's text has as a 6, mixed subscripts and superscripts, and numbers written
-  in words (one hundred pages, two thirds, a quarter, twice, tenfold, the fifth) or as powers (1e-4, 1.2 × 10<sup>6</sup>), and names
-  that the PDF's text joined to the next word (A100hours) or the paper to another one (ResNet-50-based).
-- A conversation that goes on after an update is not told to read the whole paper again when only the format of the extracted
-  text is older. Citations in answers from before 0.2.1 open at their sentence once the paper was extracted again, which
-  happens by itself at the next question when an update reads sentences better.
-- **Continue now** after another configuration was chosen runs with the model and the effort of the configuration that
-  holds the session, not with those of the other one.
-- An answer that stopped or failed after its first words has ↻ (**Retry**).
-- The quoted passage and the other papers of a question not sent yet are there again after another item was shown.
-- Markdown in answers: bold and italics around a formula or code with a star in it, `***both***` and `__bold__`; addresses
-  with brackets, such as a DOI (10.1016/S0140-6736(20)30183-5), and links with a title; code blocks, tables and quotes in
-  a list. Footnote stars (0.05*), products and powers (x**2) stay as written.
+### Known limitations
+
+Opening a long chat with many formulas can still pause the interface briefly. Some Zotero 7 sessions also
+take time to exit, including in tests without Scholium. An intermittent freeze on the first request in
+Zotero 7 remains under investigation.
 
 ## 0.2.4 (2026-12-23)
 
