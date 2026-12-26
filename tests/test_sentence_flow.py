@@ -843,6 +843,25 @@ def test_a_table_of_studies_among_the_references(tmp_path):
     assert [i["page"] for i in items if "marker" in i] == [3] and not [i for i in items if "Symondson" in str(i) or "Biological" in str(i)]
 
 
+@pytest.mark.parametrize("line, shown", [
+    ("1.1 学位论文版式、格式⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅1", "1.1 学位论文版式、格式 … 1"),
+    ("2 Method . . . . . . . . . . . . . . 12", "2 Method … 12"),
+    ("3 总体设计------------------------ 5", "3 总体设计 … 5"),
+    ("Preface ………… iv", "Preface … iv"),
+    ("Introduction . . . . . . . .", "Introduction …"),  # page number on the next line
+    ("Name: ____________", "Name: …"),
+])
+def test_the_leaders_of_a_table_of_contents_are_short_in_the_listing(line, shown):
+    items = [{"id": 1, "page": 1, "para": 1, "text": line}, {"page": 1, "heading": line}]
+    assert cli.render_sentences(items) == f"--- p.1 ---\n1 | {shown}\n## {shown}\n"
+    assert items[0]["text"] == items[1]["heading"] == line
+
+
+@pytest.mark.parametrize("line", ["Wait ... no.", "x(1) . . . . . . . . x(n)", "A=B |=======⇒B", "o--------o", r"\cunum{1----------2}{kg}", "======== 1"])
+def test_equations_and_code_keep_their_symbols(line):
+    assert cli.render_sentences([{"id": 1, "page": 1, "para": 1, "text": line}]) == f"--- p.1 ---\n1 | {line}\n"
+
+
 def test_no_name_of_the_script_is_set_twice():
     """A pattern that takes the name of another one replaces it where that one is used."""
     body = ast.parse(Path(cli.__file__).read_text(encoding="utf-8")).body

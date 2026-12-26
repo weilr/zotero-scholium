@@ -105,7 +105,7 @@ const askBoth = async (h, popup) => {
   // a text of the PDF as it is, whose sentences an earlier version told: made anew once a session, whichever script writes it;
   // the old one serves when that fails
   {
-    const older = { ...valid, [OUT + '/sentences.json']: sentenceCache({ sentences: [{ id: 1, page: 15, text: 'Figure 1: old' }], text_sha256: sha256('a\n'), rules: 0 }) };
+    const older = { ...valid, [OUT + '/sentences.json']: sentenceCache({ sentences: [{ id: 1, page: 15, text: 'Figure 1: old' }], text_sha256: sha256('a\n'), rules: 1 }) };
     for (const [name, exit] of [['olderRules', 0], ['olderRulesFails', 1]]) {
       const h = harness(base({ logs: { ...older }, scriptRuns: { extract: ['412 sentences\n', exit] }, scripts: [[init, ...ending('答。')], [init, ...ending('再答。')]] }));
       h.runner.start('x');

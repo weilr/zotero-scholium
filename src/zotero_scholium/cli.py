@@ -241,6 +241,11 @@ def page_words(page, words):
             elif known:
                 boxes = [b for _, b in line[first + done:first + done + len(piece)]]
                 x0, x1 = min(b[0] for b in boxes), max(b[2] for b in boxes)
+                # Tight typesetting puts the next character in the blank right half of a full-width stop.
+                if piece in "。．！？" and i + 1 < len(pieces):
+                    following = line[first + done + 1][1][0]
+                    if (x0 + x1) / 2 <= following < x1:
+                        x1 = following
             else:
                 x0 = w[0] + (w[2] - w[0]) * size(w[4][:done]) / whole
                 x1 = w[0] + (w[2] - w[0]) * size(w[4][:done + len(piece)]) / whole
@@ -3652,7 +3657,9 @@ class LineFlow:
         if caption and not (self.under(before, row) and b[3] - a[3] <= max(1.5 * before.size, (self.pitch or 0) + 1.5)):
             return False
         if self.under(before, row):
-            wide = self.pitch is not None and abs(b[3] - a[3] - self.pitch) <= 1.5
+            # A subscript lowers the bottom of its line. The tops still show the usual pitch.
+            wide = self.pitch is not None and (abs(b[3] - a[3] - self.pitch) <= 1.5 or
+                                               (chinese and HAN_RE.match(row.text) and abs(b[1] - a[1] - self.pitch) <= 1.5))
             close = _starts_lower(row.text) and b[3] - a[3] <= 1.5 * before.size
             if lines == 1 and before.place == self.first and not wide and not caption and not close:   # a running head
                 return False
@@ -4096,15 +4103,19 @@ def paged_paragraphs(pdf_path, pages=None, keep_references=False):
                 paras.append([None, "[checklist removed]", "marker", None, None, None])
                 continue
             t = "".join(LIG.get(c, c) for c in t.rstrip("\u00ad").translate(HYPHENS)) + "\u00ad" * t.endswith("\u00ad")
-            # some journals set captions in bold, and the abstract larger than the text: its last line is no heading
-            goes_on = paras and paras[-1][0] == blk and paras[-1][2] == "para" and (CAPTION_RE.match(paras[-1][1]) or flow.alike(paras[-1][4], row, fonts))
-            kind = "heading" if heading(rows, i, top, text) and not CAPTION_RE.match(t) and not goes_on else "para"
             above = paras[-1] if paras and paras[-1][0] == blk else None
+            # A small centred caption and the first line of the text below it can share a PDF block.
+            if (above and last and row.main >= last.main + larger and row.box[0] < last.box[0] - row.main
+                    and not one_line(last, row) and CAPTION_RE.match(above[1]) and len(HAN_RE.findall(t)) >= 8):
+                above = None
+            # some journals set captions in bold, and the abstract larger than the text: its last line is no heading
+            goes_on = above and above[2] == "para" and (CAPTION_RE.match(above[1]) or flow.alike(above[4], row, fonts))
+            kind = "heading" if heading(rows, i, top, text) and not CAPTION_RE.match(t) and not goes_on else "para"
             capitals = False
             if kind == "para" and len(t) < 90 and not (above and above[2] == "para" and flow.unfinished(above[1])):
                 if CAPITAL_HEADING_RE.fullmatch(t) or (above and above[2] == "heading" and CAPITAL_HEADING_RE.fullmatch("1 " + t)):   # its second line
                     kind, capitals = "heading", True
-            if paras and kind == "para" and paras[-1][2] == "para" and (paras[-1][0] == blk or (last and flow.goes_on(last, row, paras[-1][1], lines, fonts))):
+            if paras and kind == "para" and paras[-1][2] == "para" and (above or (last and flow.goes_on(last, row, paras[-1][1], lines, fonts))):
                 prev = paras[-1][1]
                 paras[-1][:2] = [blk, over_line(prev, t, kept)]
                 if one_line(last, row):   # the rest of a line that a wide space cuts
@@ -4203,7 +4214,7 @@ def split_sentences(text):
     return merged
 
 
-TEXT_RULES = 1   # raised when the sentences of a paper are told in another way: the plugin then has its earlier texts made anew
+TEXT_RULES = 2   # raised when the sentences of a paper are told in another way: the plugin then has its earlier texts made anew
 
 
 def extract_sentences(pdf_path, pages=None, keep_references=False):
@@ -4342,6 +4353,19 @@ def keep_numbers(items, path, pdf_hash):
     return [[{k: s[k] for k in ("id", "page", "text", "rects", "parts", "lines", "column", "nextRects") if k in s} for s in g] for g in lists if g is not same][:EARLIER_NUMBERS]
 
 
+# Shorten contents leaders in the listing only. The page number may start the next sentence.
+LEADERS_RE = re.compile(r" ?(?:([.·⋅․‧•_-])(?: ?\1){6,}|[–—…]{4,}) ?")
+LEADER_PAGE_RE = re.compile(r"(?:\d+|[ivxlcdm]+)(?=\s|$|[,，])", re.I)
+
+
+def short_leader(m):
+    if not m.start():
+        return m[0]
+    if m.end() == len(m.string):
+        return " …"
+    return " … " if LEADER_PAGE_RE.match(m.string, m.end()) else m[0]
+
+
 def render_sentences(items):
     """The listing an agent reads: page markers, `## heading` lines, `id | sentence` lines, blank lines between paragraphs."""
     out, page, para = [], None, None
@@ -4354,11 +4378,11 @@ def render_sentences(items):
             out.append("")                        # a blank line between two sentence paragraphs
         para = it["para"] if "id" in it else None
         if "heading" in it:
-            out.append("## " + it["heading"])
+            out.append("## " + LEADERS_RE.sub(short_leader, it["heading"]))
         elif "marker" in it:
             out.append(it["marker"])
         else:
-            out.append(f"{it['id']} | {it['text']}")
+            out.append(f"{it['id']} | {LEADERS_RE.sub(short_leader, it['text'])}")
     return "\n".join(out) + "\n"
 
 

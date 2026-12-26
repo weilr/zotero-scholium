@@ -26,6 +26,28 @@ def test_the_sentences_of_a_chinese_paragraph(tmp_path):
     assert [i["text"] for i in cli.extract_sentences(chinese(tmp_path / "p.pdf")) if "id" in i] == SENTENCES
 
 
+def test_a_smaller_caption_and_a_subscript_in_widely_spaced_chinese_text(tmp_path):
+    path = tmp_path / "thesis.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        def put(x, y, text, size=12):
+            page.insert_text((x, y), text, fontsize=size, fontname="china-s")
+
+        put(180, 90, "图4-2 检索模型结构示意图", 10.5)
+        put(96, 105, "这篇文章提出一种新的检索方法。它将数据转化为向量并存入一个检索")
+        put(72, 125, "系统中。第二项测试在不同语言中比较了三种方法的结果，发现新方法表现")
+        put(72, 145, "更好。为了进一步分析各组实验的误差，我们采用了一个新的相似度计量方")
+        put(72, 165, "法。相比之前的工作，我们对模型")
+        put(252, 170, "2", 8)
+        put(260, 165, "的效率进行了分析，然后在文档中检")
+        put(72, 185, "索。")
+        put(72, 205, "为了进行最后一组对比，我们还需要重复这些实验。")
+        doc.save(path)
+    texts = [s["text"] for s in cli.extract_sentences(str(path)) if "id" in s]
+    assert texts[:3] == ["图4-2 检索模型结构示意图", "这篇文章提出一种新的检索方法。", "它将数据转化为向量并存入一个检索系统中。"]
+    assert texts[-2].endswith("的效率进行了分析，然后在文档中检索。")
+
+
 def test_a_chinese_highlight_covers_its_sentence_alone(tmp_path):
     out, missed = built(chinese(tmp_path / "p.pdf"), tmp_path, highlights=[{"page": 1, "text": s} for s in SENTENCES])
     assert missed == [] and [a["text"] for a in out] == SENTENCES
@@ -35,6 +57,20 @@ def test_a_chinese_highlight_covers_its_sentence_alone(tmp_path):
     assert first[0] == pytest.approx(72, abs=1) and first[2] == pytest.approx(72 + 13 * 11, abs=1.5) and second[0] >= first[2] - 0.5
     assert not [w for w in cli.check_style(out, dict(cli.DEFAULTS, out_dir=str(tmp_path), comments=False)) if w["kind"] == "overlap"]
     assert len({a["sortIndex"] for a in out}) == 5
+
+
+def test_tight_chinese_punctuation_does_not_overlap_the_next_sentence(tmp_path):
+    first, second = "我们读了一篇。", "下一句都是中文。"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 120), first, fontsize=12, fontname="china-s")
+        page.insert_text((72 + len(first) * 12 - 2.3, 120), second, fontsize=12, fontname="china-s")
+        doc.save(tmp_path / "tight.pdf")
+    out, missed = built(str(tmp_path / "tight.pdf"), tmp_path, highlights=[{"page": 1, "text": s} for s in (first, second, "一篇。下一句")])
+    assert not missed and [a["text"] for a in out] == [first, second, "一篇。下一句"]
+    assert out[0]["position"]["rects"][0][2] == out[1]["position"]["rects"][0][0]
+    warnings = cli.check_style(out, dict(cli.DEFAULTS, out_dir=str(tmp_path), comments=False))
+    assert [w["text"] for w in warnings if w["kind"] == "overlap"] == ["一篇。下一句", "一篇。下一句"]
 
 
 def test_a_phrase_inside_a_chinese_sentence(tmp_path):
