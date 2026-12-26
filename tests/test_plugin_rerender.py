@@ -55,9 +55,13 @@ SCENARIOS = r"""
     const h = harness();
     h.runner.start('x');
     let loads = 0;
+    let listings = 0;
+    const children = h.io.getChildren;
+    h.io.getChildren = async dir => { if (dir === h.runner.convDir('ATT1')) listings++; return children(dir); };
     const real = h.runner.showConversation;
     h.runner.showConversation = function () { loads++; return real.apply(this, arguments); };
     const p = await h.pane(h.item1); await settle(40);
+    facts.listings = listings;
     const once = loads;
     await h.log.sections[0].onAsyncRender({ body: p.body }); await settle(20);
     const scrolled = loads;
@@ -103,6 +107,7 @@ def test_the_chat_comes_back_without_an_async_render(facts):
 
 def test_one_load_a_drawing(facts):
     assert facts["loads"] == {"once": 1, "scrolled": 1, "drawnAgain": 2}
+    assert facts["listings"] == 1, "a paper without a running chat needs one directory listing"
 
 
 def test_a_load_overtaken_by_a_newer_drawing_writes_nothing(facts):

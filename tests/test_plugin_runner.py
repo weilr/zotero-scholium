@@ -375,8 +375,11 @@ SCENARIOS = r"""
     await settle(40);
     const input = p.pane().input;
     const plain = Object.getOwnPropertyDescriptor(El.prototype, 'scrollHeight');
+    let rows = 0, columns = 10;
     Object.defineProperty(El.prototype, 'scrollHeight', { configurable: true, get() {
-      return this.className === 'scholium-input' ? Math.max(1, Math.ceil(String(this.value).length / 10)) * 24 : plain.get.call(this); } });
+      if (this.className !== 'scholium-input') return plain.get.call(this);
+      rows++;
+      return Math.max(1, Math.ceil(String(this.value).length / columns)) * 24 * (Number(h.zotero.Prefs.get('fontSize')) || 1); } });
     // what is written into the box by the plugin itself: any of it would empty the box's Undo
     let words = input.value; const written = [];
     Object.defineProperty(input, 'value', { get: () => words, set(v) { written.push(v); words = v; } });
@@ -385,8 +388,22 @@ SCENARIOS = r"""
     input.type('short');
     const typed = input.style.height;
     input.type('');
-    facts.inputHeight = { placeholder: input.placeholder, empty, typed, cleared: input.style.height, value: input.value, written,
+    facts.inputHeight = { placeholder: input.placeholder, empty, typed, cleared: input.style.height, value: input.value, written: written.slice(),
                           left: p.pane().composer.children.filter(c => c.tagName === 'textarea').length };
+    const repaint = () => {
+      rows = 0;
+      for (let n = 0; n < 12; n++) h.runner.paintPanes();
+      return rows;
+    };
+    const unchanged = repaint();
+    columns = 5; input.clientWidth = 50; h.resize(input);
+    const narrow = input.style.height;
+    h.zotero.Prefs.set('fontSize', '1.5');
+    const enlarged = input.style.height;
+    input.type('12345678');
+    const largeDraft = input.style.height, unchangedDraft = repaint();
+    h.zotero.Prefs.set('fontSize', '1');
+    facts.refit = { unchanged, narrow, enlarged, largeDraft, unchangedDraft, restored: input.style.height };
     Object.defineProperty(El.prototype, 'scrollHeight', plain);
   }
 
@@ -3452,6 +3469,16 @@ def test_an_empty_message_box_fits_its_placeholder(facts):
     assert facts["inputHeight"] == {"placeholder": "Ask about this paper",
                                     "empty": "48px", "typed": "24px", "cleared": "48px", "value": "",
                                     "written": ["short", ""], "left": 1}, "the box is written by the user alone"
+
+
+def test_changing_the_font_or_width_refits_the_placeholder_and_the_draft(facts):
+    f = facts["refit"]
+    assert (f["narrow"], f["enlarged"]) == ("96px", "144px")
+    assert (f["largeDraft"], f["restored"]) == ("72px", "48px")
+
+
+def test_progress_updates_do_not_remeasure_an_unchanged_message_box(facts):
+    assert facts["refit"]["unchanged"] == facts["refit"]["unchangedDraft"] == 0
 
 
 def test_extra_instructions_and_follow_ups_continue_the_conversation(facts):

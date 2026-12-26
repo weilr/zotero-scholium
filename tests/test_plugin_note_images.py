@@ -42,6 +42,31 @@ const save = async ({ readOnly = false, fails = false, second = false, group = f
 (async () => {
   const facts = { saved: await save(), readOnly: await save({ readOnly: true }), fails: await save({ fails: true }), second: await save({ second: true }),
     group: await save({ group: true, text: `![A](<${FIG}>) ![B](<${ELSE}>)` }), mine: await save({ text: `![A](<${FIG}>) ![B](<${ELSE}>) ![A2](<${FIG}>) \uE0000\uE001` }) };
+  // A relative picture belongs to the conversation that was saved, even if another one opens during the read.
+  for (const entry of ['conversation', 'answer']) {
+    const other = 'chat-20261223-140000', path = DIR + conv + '.jsonl';
+    const h = harness({ os: 'Linux', logs: { [path]: log.replaceAll(FIG, 'plot.png').replaceAll('红线在下。', '见 [#12]。'), [DIR + other + '.jsonl']: log,
+      '/data/scholium/papers/ATT1/sentences.json': sentenceCache({ sentences: [{ id: 12, page: 4, text: 'Original' }] }),
+      [DIR + 'index.json']: JSON.stringify({ chat: conv, titles: {}, annotation: {} }) } });
+    h.zotero.Item = class { setNote(html) { this.html = html; } setTags() {} async saveTx() { this.id = 77; facts[entry] = [this.libraryID, this.parentID, this.html]; } };
+    h.zotero.Attachments = { importEmbeddedImage: async () => ({ key: 'PIC' }) };
+    h.runner.start('x');
+    const pane = (await h.pane(h.item1)).pane(); await settle(40);
+    pane.doc.defaultView.Blob = Blob;
+    await h.withFiles({ [DIR + conv + '/plot.png']: png(200, 100), [DIR + other + '/plot.png']: png(400, 300) }, async () => {
+      let release;
+      const stat = h.io.stat;
+      h.io.stat = async p => { if (p === path && !release) await new Promise(r => { release = r; }); return stat(p); };
+      const button = n => String(n.className || '').split(' ').includes('note') ? n : (n.children || []).map(button).find(Boolean);
+      if (entry === 'answer') button(pane.list).click();
+      else { pane.more.click(); pane.popover.node.children.find(c => c.textContent === '存为笔记').click(); }
+      await settle(10);
+      await h.runner.openConv(pane, { key: 'ATT1', id: other });
+      h.att1.parentID = h.att1.parentItemKey = 'ITEM2';   // the PDF was moved to another item
+      release(); await settle(40);
+    });
+    h.runner.stop();
+  }
   const h = harness();
   const win = { createImageBitmap: async b => { if (b === 'svg') throw Error('InvalidStateError'); return { width: 800, height: 400, close() {} }; } };
   facts.size = [];
@@ -64,6 +89,15 @@ def test_the_pictures_are_the_notes_own(facts):
     assert facts["saved"]["imported"] == [["image/png", 30, 77], ["image/png", 30, 77]]
     assert "〔图片：没了〕" in last and "〔图片：远〕" in last, "a file that is gone and an address on the web stay by their names"
     assert "\ue000" not in last
+
+
+@pytest.mark.parametrize("entry", ["conversation", "answer"])
+def test_switching_chats_during_save_keeps_the_original_picture(facts, entry):
+    library, parent, html = facts[entry]
+    assert (library, parent) == (1, "ITEM1")
+    assert html.startswith("<h1>讲讲图 2</h1>" if entry == "answer" else "<h1>Scholium 对话：Paper ITEM1</h1>")
+    assert 'href="zotero://open-pdf/library/items/ATT1?page=4"' in html
+    assert '<img alt="Figure 2" data-attachment-key="PIC" width="200" height="100">' in html
 
 
 def test_a_note_without_pictures_where_there_can_be_none(facts):

@@ -94,6 +94,28 @@ const LONG = 'Index (line numbers of this file)\nmain text: lines 8-1600\nrefere
     facts.stopped = { stopped, kills: h.log.scriptKills, agent: h.log.calls.length, job: !!h.runner.job, calls: h.log.scriptCalls.length };
     h.runner.stop();
   }
+  // A child's open stdout, or a rejected read when the extractor is killed, must never start the agent.
+  for (const how of ['held', 'rejected']) {
+    const h = harness(base({ scriptRuns: { extract: 'OPEN' } }));
+    const sub = h.runner.subprocess(), call = sub.call;
+    sub.call = async opts => {
+      const proc = await call(opts);
+      if (opts.arguments.includes('extract')) {
+        let abort;
+        Object.defineProperty(proc, 'stdout', { value: {
+          readString: () => new Promise((_, reject) => { abort = () => reject(Error('closed')); }),
+          close: async force => { if (force) abort(); },
+        } });
+        if (how === 'rejected') proc.kill = () => abort();
+      }
+      return proc;
+    };
+    h.runner.start('x');
+    await annotate(h); await settle(200);
+    const stopped = h.runner.cancel(); await settle(400);
+    facts[how] = { stopped, agent: h.log.calls.length, job: !!h.runner.job, failures: failures(h) };
+    h.runner.stop();
+  }
   // a paper in a group library: samples names the group
   {
     const h = harness(base({ groups: { 2: { groupID: 777 } }, scriptRuns: { samples: ['[]', 0], extract: ['x', 0] } }));
@@ -374,6 +396,11 @@ def test_an_extract_that_never_ends_is_given_up_and_left_to_the_agent(facts):
 def test_stop_during_the_pre_run_starts_no_agent(facts):
     s = facts["stopped"]
     assert s == {"stopped": True, "kills": 1, "agent": 0, "job": False, "calls": 1}
+
+
+@pytest.mark.parametrize("pipe", ["held", "rejected"])
+def test_stopping_an_extract_closes_the_pipe_without_falling_back_to_an_agent(facts, pipe):
+    assert facts[pipe] == {"stopped": True, "agent": 0, "job": False, "failures": []}
 
 
 def test_a_group_paper_gives_samples_its_group(facts):

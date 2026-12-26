@@ -197,6 +197,7 @@
         try { said = await plugin.fix(line.action); } catch (e) { said = String((e && e.message) || e); }
         if (!said) { refocus = line.id; check(); return; }
         text.textContent = line.text = said;   // Copy gives the line as shown
+        delete line.reportText;   // redact the new message when copied
         button.remove();
         focusCheck();
       });

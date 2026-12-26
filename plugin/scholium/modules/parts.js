@@ -20,7 +20,7 @@ Object.assign(ScholiumRunner, {
   // (shown), and that its agent wrote its own configuration (wroteSet)
   settleParts(job, running) {
     job.parts = this.inParts(job);
-    if (job.material) job.whole = !job.extra;
+    if (job.material) job.whole = !job.extra && !job.steered;
     if (job.parts) job.partsScript = job.pre.script;
     else if (job.resume && job.partsScript && running.annotation && !job.say && !job.wroteSet && job.scriptRun && job.scriptRun.command) job.parts = true;
     running.shown = job.shown || 0;

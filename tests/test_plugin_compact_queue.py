@@ -53,6 +53,23 @@ SCENARIOS = r"""
       turns: log.turns.map(t => [t.user, t.reply]), session: own(log, 'claude').session,
     };
   }
+  // The command is still on its way when the user writes again, possibly in the other tab.
+  for (const move of [false, true]) {
+    const h = harness(), r = h.runner;
+    r.start('x');
+    const pane = (await h.pane(h.item1)).pane(); await settle(60);
+    pane.input.type('First'); pane.send.click(); await settle(500);
+    const original = r.unsentKey(pane), resolve = r.resolve;
+    let release;
+    const gate = new Promise(done => { release = done; });
+    r.resolve = async item => { await gate; return resolve.call(r, item); };
+    pane.input.type('/compact focus'); pane.send.click(); await settle(20);
+    if (move) pane.tabAnnotate.click();
+    pane.input.type('New draft');
+    release(); await settle(500);
+    facts['compactDraft' + move] = [h.log.stdin.at(-1), pane.input.value, r.unsent.get(r.unsentKey(pane)), r.unsent.get(original)];
+    r.stop();
+  }
   // compaction the agent does on its own in a run: a line in the run, and the ring follows
   {
     const auto = SCRIPT.slice(0, 4).concat([
@@ -542,6 +559,31 @@ SCENARIOS = r"""
     }
     h.runner.stop();
   }
+  // A child of Claude Code can keep a pipe open after the stopped agent exits.
+  for (const pipe of ['stdout', 'stderr']) {
+    const h = harness({ scripts: [[SCRIPT[0], 'WAIT']] }), r = h.runner;
+    const sub = r.subprocess(), call = sub.call;
+    let closed = false;
+    sub.call = async opts => {
+      const proc = await call(opts);
+      if (proc === h.log.calls[0]?.proc) {
+        let finish;
+        Object.defineProperty(proc, pipe, { value: {
+          readString: () => new Promise((resolve, reject) => { finish = () => reject(Error('pipe closed')); }),
+          close: async force => { if (force && proc.killed) { closed = true; finish(); } },
+        } });
+      }
+      return proc;
+    };
+    r.start('x');
+    const pane = (await h.pane(h.item1)).pane(); await settle(100);
+    pane.input.type('first'); pane.send.click(); await settle(400);
+    const busy = pane.busy;
+    pane.send.click(); await settle(400);
+    const end = convLines(h).filter(e => e.subtype === 'end').map(e => e.outcome);
+    facts['stopClaude_' + pipe] = { busy, closed, end, after: pane.busy, active: r.active.size, runs: r.runs.size };
+    r.stop();
+  }
   for (const openPipe of ['stdout', 'stderr']) for (const held of ['skills/list', 'turn/interrupt']) {
     const h = harness({ prefs: { 'extensions.scholium.agent': 'codex' },
       codex: { openPipe, scripts: [['WAIT']], answers: { [held]: () => 'HOLD' } } });
@@ -968,6 +1010,24 @@ SCENARIOS = r"""
     pane.confirmRow.children[1].click(); await settle(400);                  // 清空队列
     facts.queueCleared = { queue: h.runner.queue.length, held: h.runner.heldQueues.size, rows: pane.queueBox.children.length,
                            sent: h.log.stdin.length === 2 && h.log.stdin[1].includes('新消息'), input: pane.input.value };
+  }
+  // The held queue belongs to the chat that asked. Another chat cannot clear it, nor does a failed send release it.
+  for (const leave of [false, true]) {
+    const h = harness({ scripts: [[qInit, 'WAIT'], qReply(2)] });
+    const r = h.runner;
+    r.start('x');
+    const pane = (await h.pane(h.item1)).pane(); await settle(40);
+    pane.input.type('First'); pane.send.click(); await running(h);
+    pane.input.type('Waiting'); pane.send.click(); await settle(50);
+    pane.send.click(); await settle(300);
+    pane.input.type('Send first'); pane.send.click(); await settle(50);
+    const choice = pane.confirmRow.children[leave ? 1 : 2];
+    if (leave) { await r.newChat(pane); await settle(50); pane.input.type('Different draft'); }
+    else r.resolve = async () => null;
+    const hidden = pane.confirmRow.hidden;
+    choice.click(); await settle(500);
+    facts['queueChoice' + leave] = [hidden, r.queue.map(j => j.say), r.heldQueues.size, h.log.stdin.length, pane.input.value];
+    r.stop();
   }
   // a message deleted while the paper ran and brought back after its run ended is sent
   {
@@ -1572,6 +1632,11 @@ def test_codex_compaction(facts):
     assert facts["compactCodexDelivered"] == [["ATT1", True, "T1"]]
 
 
+def test_an_accepted_compact_only_clears_the_command_from_the_original_box(facts):
+    assert facts["compactDraftfalse"] == ["/compact focus", "New draft", "New draft", "New draft"]
+    assert facts["compactDrafttrue"] == ["/compact focus", "New draft", "New draft", None]
+
+
 def test_compaction_on_its_own(facts):
     assert facts["compactAuto"] == ["上下文已自动压缩 · 990k → 150k"]
     assert facts["compactAutoParts"] == ["scholium-entry prompt editable", "scholium-fold", "scholium-entry text", "scholium-compact", "scholium-meta"], \
@@ -1707,6 +1772,11 @@ def test_refused_steer_keeps_original_quote_and_papers(facts):
 
 def test_steer_retried_in_order_after_a_log_lock(facts):
     assert facts["steerLocked"] == {"locked": True, "sent": 1, "restored": True, "order": ["steer", "turn/completed"]}
+
+
+@pytest.mark.parametrize("pipe", ["stdout", "stderr"])
+def test_cancel_claude_frees_slot_even_with_an_open_pipe(facts, pipe):
+    assert facts["stopClaude_" + pipe] == {"busy": True, "closed": True, "end": ["cancelled"], "after": False, "active": 0, "runs": 0}
 
 
 @pytest.mark.parametrize("pipe", ["stdout", "stderr"])
@@ -1861,6 +1931,14 @@ def test_a_held_queue_emptied_lets_go(facts):
 
 def test_clear_queue(facts):
     assert facts["queueCleared"] == {"queue": 0, "held": 0, "rows": 0, "sent": True, "input": ""}
+
+
+def test_a_queue_confirmation_cannot_take_another_chats_draft(facts):
+    assert facts["queueChoicetrue"] == [True, ["Waiting"], 1, 1, "Different draft"]
+
+
+def test_a_send_that_never_started_leaves_the_held_queue_alone(facts):
+    assert facts["queueChoicefalse"] == [False, ["Waiting"], 1, 1, "Send first"]
 
 
 def test_a_message_brought_back_after_the_run_is_sent(facts):

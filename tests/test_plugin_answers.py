@@ -265,6 +265,10 @@ const flag = (h, i, name) => { const a = h.log.calls[i].opts.arguments, r = a.in
     const r = Object.fromEntries(MARKDOWN.map(t => [t, md(t)]));
     const at = Date.now();
     for (const t of ['**' + 'a $x$ *b* '.repeat(400), '* **a '.repeat(600), '*a **b '.repeat(600), '_a __b '.repeat(600), '[a](' + '(b'.repeat(2000), 'https://x.org/' + '(a'.repeat(2000), '*a **b '.repeat(4000)]) md(t);
+    const aligned = 'Left' + ' \t'.repeat(50000) + 'Right';
+    r.aligned = md(h.runner.withoutNone('## ' + aligned + '  ###  ')) === '<h2>' + aligned + '</h2>'
+      && h.runner.withoutNone(aligned + ' ;   remaining warnings: none. ') === aligned + '.'
+      && h.runner.citedText(aligned + ' \t[#1] [#2]') === aligned;
     r.ms = Date.now() - at;
     h.runner.stop();
     return r;
@@ -275,6 +279,8 @@ const flag = (h, i, name) => { const a = h.log.calls[i].opts.arguments, r = a.in
 
 DOI = "https://doi.org/10.1016/S0140-6736(20)30183-5"
 MARKDOWN = {
+    "## C#   ###  ": "<h2>C#</h2>",
+    "## ###": "<h2>###</h2>",
     "**The estimate of $x^*$ is optimal**": "<p><strong>The estimate of {M} is optimal</strong></p>",
     "**`a*b` and \\(y^*\\)**": "<p><strong><code>a*b</code> and {M}</strong></p>",
     "***both***": "<p><strong><em>both</em></strong></p>",
@@ -419,7 +425,8 @@ def test_the_markdown_of_answers(facts):
     got = facts["markdown"]
     for text, html in MARKDOWN.items():
         assert got[text] == html, text
-    assert got["ms"] < 5000, "marks without an end take no long time"
+    assert got["aligned"]
+    assert got["ms"] < 5000, "long spaces and unclosed marks should not stall the pane"
 
 
 B = "D:/work/b"

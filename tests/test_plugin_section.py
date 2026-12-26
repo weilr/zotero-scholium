@@ -14,6 +14,24 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="Node.js is required for pl
 SCENARIOS = r"""
 (async () => {
   const facts = {};
+  // On Zotero 7, removing a section begins a refresh transaction without returning its promise.
+  facts.shutdown = {};
+  for (const [name, version, reason] of [['quit', '7.0.7', 2], ['disabled', '7.0.7', 4], ['other', '7.0.7', 2], ['newer', '10.0.11', 2]]) {
+    const h = harness();
+    h.zotero.version = version;
+    h.runner.start('x');
+    let finish, done = false, limit = 0;
+    const refresh = new Promise(resolve => { finish = resolve; });
+    refresh.timeout = ms => { limit = ms; return refresh; };
+    h.zotero.DB = {
+      inTransaction: () => name === 'other' || !!h.log.unregisteredSections.length,
+      waitForTransaction: () => refresh,
+    };
+    const ending = Promise.resolve(h.shutdown({}, reason)).then(() => { done = true; });
+    await settle(10);
+    facts.shutdown[name] = { waiting: !done, removed: h.log.unregisteredSections.length, limit };
+    finish(); await ending;
+  }
   // the settings page is registered once the plugin knows its root; the section's ⋯ menu opens it
   {
     const h = harness();
@@ -780,8 +798,45 @@ SCENARIOS = r"""
     r.MAX_ENTRIES = 5;
     r.appendEntries(run, [{ kind: 'prompt', text: 'C' }]);
     facts.trimmed = { kept, shifted: prompts() };
+    // Losing the prompt but keeping the rest of the first run does not change the row count.
+    show(simple(t0, 'A').concat(simple(t0 + 2000, 'B')));
+    r.MAX_ENTRIES = 7;
+    r.appendEntries(run, [{ kind: 'info', text: 'step' }]);
+    facts.trimmed.partial = prompts();
+    // A complete row drops off the top. A button kept in the middle must open its new row number.
+    show(simple(t0, 'A').concat(simple(t0 + 1000, 'X'), B, simple(t0 + 4000, 'C')));
+    r.MAX_ENTRIES = run.entries.length;
+    const middle = pane.list.children[2];
+    r.appendEntries(run, Array.from({ length: 4 }, () => ({ kind: 'info', text: 'step' })));
+    const stayed = pane.list.children[1] === middle;
+    pane.list.children[1].children.find(c => c.className === 'scholium-fold').children[0].click();
+    facts.trimmed.moved = [stayed, prompts(), textOf(pane.list.children[1]).includes('Read(x.txt)')];
     r.MAX_ENTRIES = 3000;
     r.runs.delete(run.id);
+  }
+  // Several complete messages may arrive in a single read of the agent's pipe.
+  facts.burst = {};
+  for (const agent of ['claude', 'codex']) {
+    const h = harness({ prefs: { 'extensions.scholium.agent': agent }, script: [SCRIPT[0], 'HOLD'], codex: { scripts: [['WAIT']] } });
+    const r = h.runner;
+    r.start('x');
+    const p = await h.pane(h.item1); await settle(40);
+    await r.send(h.att1, 'read'); await settle(400);
+    const proc = r.current.proc, render = r.renderRun;
+    let draws = 0;
+    r.renderRun = function (...args) { draws++; return render.apply(this, args); };
+    if (agent === 'claude') {
+      proc.chunks.push(tool('Read', { file_path: 'a' }) + answer('found') + said('finished'), 'WAIT');
+      h.log.release();
+    } else {
+      proc.out.push(shell('c', 'read') + shell('c', 'read', { output: 'found' }) + coItem('completed', { type: 'agentMessage', text: 'finished' }));
+      proc.emit([]);
+    }
+    await settle(300);
+    const shown = p.pane(), log = await r.readLog('ATT1', shown.shownConv);
+    const tail = entries => entries.slice(-3).map(e => e.kind);
+    facts.burst[agent] = { draws, visible: textOf(shown.list).includes('finished'), live: tail(shown.entries), saved: tail(log.entries) };
+    r.stop();
   }
   // the words of a run's line, in both languages
   {
@@ -1533,10 +1588,24 @@ def test_a_run_that_ends_without_its_conversation_shown_again_is_drawn_finished(
         "the run before is finished from the start"
 
 
+def test_zotero_7_shutdown_gives_the_pane_refresh_time_to_commit(facts):
+    assert facts["shutdown"]["quit"] == {"waiting": True, "removed": 1, "limit": 1000}
+    for name in ("disabled", "other", "newer"):
+        assert facts["shutdown"][name] == {"waiting": False, "removed": 1, "limit": 0}
+
+
 def test_the_runs_drawn_follow_the_transcript_when_its_first_run_goes(facts):
     t = facts["trimmed"]
     assert t["kept"] == [["B"], 2], "the steps opened stay with their run"
     assert t["shifted"] == ["B", "C"]
+    assert t["partial"] == ["答A", "B"]
+    assert t["moved"] == [True, ["X", "B", "C"], True]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_messages_read_together_keep_their_order_with_one_redraw(facts, agent):
+    events = ["tool", "result", "text"]
+    assert facts["burst"][agent] == {"draws": 1, "visible": True, "live": events, "saved": events}
 
 
 def test_the_words_of_a_runs_line(facts):

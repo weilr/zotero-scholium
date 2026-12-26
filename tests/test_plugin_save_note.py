@@ -54,6 +54,21 @@ const choose = (pane, label) => { pane.popover.node.children.find(c => c.textCon
                                 popover: !!pane.popover };
     h.runner.stop();
   }
+  // A steered answer has its own question. A run that just continues still answers the original one.
+  for (const mode of ['steer', 'continue']) {
+    const text = L({ type: 'scholium', subtype: 'run', agent: 'codex', user: 'Explain section one', at: AT })
+      + L({ type: 'scholium', subtype: 'prompt', text: 'Explain section one', question: true, quote: { page: '1', text: 'First passage' } })
+      + (mode === 'steer' ? L({ type: 'scholium', subtype: 'steer', text: 'Use section three instead', quote: { page: '3', text: 'Third passage' } })
+                          : L({ type: 'scholium', subtype: 'run', agent: 'codex', user: null, at: AT + 500 }))
+      + said('The answer.') + L({ type: 'scholium', subtype: 'time', at: AT + 1000 });
+    const h = harness({ logs: { ...logs, [DIR + conv + '.jsonl']: text } }), saved = notes(h);
+    h.runner.start('x');
+    const pane = (await h.pane(h.item1)).pane(); await settle(40);
+    const button = n => String(n.className || '').split(' ').includes('note') ? n : (n.children || []).map(button).find(Boolean);
+    button(pane.list).click(); await settle(40);
+    facts[mode] = saved[0].html;
+    h.runner.stop();
+  }
   // no conversation yet: the item is there, off
   {
     const h = harness();
@@ -152,6 +167,17 @@ def test_english_labels(facts):
     html = f["saved"][0]["html"]
     assert html.startswith("<h1>Scholium conversation: Paper ITEM1</h1>\n")
     assert "<p><strong>Question:</strong> 问题1<br>第二行</p>" in html and "<p><strong>Answer (Claude Code · Opus 5.5):</strong></p>" in html
+
+
+def test_a_steered_answer_is_saved_with_its_own_question_and_passage(facts):
+    html = facts["steer"]
+    assert html.startswith("<h1>Use section three instead</h1>") and "p.3 · Third passage" in html
+    assert "The answer." in html and "Explain section one" not in html and "First passage" not in html
+
+
+def test_a_continued_answer_is_saved_with_the_original_question_and_passage(facts):
+    html = facts["continue"]
+    assert html.startswith("<h1>Explain section one</h1>") and "p.1 · First passage" in html and "The answer." in html
 
 
 def test_without_a_conversation_the_item_is_off(facts):

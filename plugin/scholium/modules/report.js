@@ -24,7 +24,12 @@ Object.assign(ScholiumRunner, {
     for (const name of words) out = out.split(name).join("\uE002");
     let data = "";
     try { data = Zotero.DataDirectory.dir; } catch (e) {}
-    for (const [path, name] of [[data, "<Zotero data>"], [this.home(), "~"]].sort((a, b) => b[0].length - a[0].length)) {
+    const folders = [[data, "<Zotero data>"], [this.home(), "~"]];
+    for (const agent of this.AGENTS) for (const { name, dir } of this.configs(agent)) {
+      folders.push([dir, "<config>"]);
+      if (out.includes(name)) out = out.split(this.text("configMissing", name, dir)).join(this.text("configMissing", "<name>", "<config>"));
+    }
+    for (const [path, name] of folders.sort((a, b) => b[0].length - a[0].length)) {
       const re = folder(path);
       if (re) out = out.replace(re, name);
     }
@@ -42,12 +47,17 @@ Object.assign(ScholiumRunner, {
       .replace(/(^|[\\/"<>|\n]|: ?)([^\\/"<>|\n:]*[^\\/"<>|\n:\s])\.pdf\b/gi, (m, before, name) => before + (/^\s/.test(name) ? " " : "") + "<PDF>")
       .replace(/[\\/]+[^\\/"<>|\n:]+: ?<PDF>/g, "<PDF>")   // a name with a colon
       .replace(/(\bstorage[\\/]+[A-Z0-9]{8}[\\/]+)[^"<>|\n:]+/g, "$1<file>");
-    // logins, mail addresses, then keys: by the name before them, by their beginning, and any long run of letters and digits
+    // A header may carry several credentials. Signed URL parameters have no fixed names.
+    out = out.replace(/(\b(?:cookie|authorization)[ \t]*[=:][ \t]*(?:(?:Bearer|Basic)[ \t]+)?)[^\r\n]+/gi, "$1<key>")
+      .replace(/([?&#][\w.%~+-]+=)[^\s"'&#]+/g, "$1<key>");
+    // Quoted values can contain spaces. In a second layer of JSON the closing quote is ambiguous, so drop the line's tail.
+    out = out.replace(/((?:key|token|secret|passw(?:or)?d|pwd|authorization|cookie)\\*["']?(?:\s+(?:provided|given|used))?\s*[=:]\s*(?:(?:Bearer|Basic)\s+)?|--(?:api[-_]?key|token|secret|password)\s+)(\\+["'][^\r\n]*|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s"'&,;]+)/gi,
+                      (m, label, value) => /^(?:expired|invalid|missing|required|rejected|revoked|unknown|none|null|undefined|not|is|was)\.?$/i.test(value) ? m : label + "<key>");
+    // logins, mail addresses and keys by their shape
     return out.replace(/\uE002/g, "<title>").replace(/(:\/\/)[^\s\/"'<>]+@/g, "$1<login>@").replace(/[\w.+-]+@(?=[A-Za-z])[\w-]+(?:\.[\w-]+)*/g, "<mail>")
-      .replace(/((?:key|token|secret|passw(?:or)?d|pwd|authorization|cookie)["']?(?:\s+(?:provided|given|used))?\s*[=:]\s*["']?(?:(?:Bearer|Basic)\s+)?)(?!<|(?:expired|invalid|missing|required|rejected|revoked|unknown|none|null|undefined|not|is|was)\b)[^\s"'&,;]+/gi, "$1<key>")
-      .replace(/((?:api[-_]?key|token|secret|password)["']?\s+["']?)(?=[^\s"']*\d)[^\s"'<&,;]{8,}/gi, "$1<key>")
-      .replace(/\b(?:sk|pk|rk|cr|sess|gsk|hf|ghp|gho|glpat|github_pat|xox[abp])[-_][\w*-]{8,}|\bAIza[\w-]{20,}|\bAKIA[A-Z0-9]{12,}|\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}\b|\beyJ[\w.-]{20,}|(\b(?:Bearer|Basic)\s+)[\w.~+\/=-]{12,}|\b(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{32,}/g,
-               (m, bearer) => (bearer || "") + "<key>");
+      .replace(/(\b(?:bearer|basic|x-api-key)\s+)[\w.~+\/=-]{8,}/gi, "$1<key>")
+      .replace(/((?:api[-_]?key|token|secret|password)["']?\s+["']?)(?=[^\s"']*[\d_.+\/=-])[^\s"'<&,;]{8,}/gi, "$1<key>")
+      .replace(/\b(?:sk|pk|rk|cr|sess|gsk|hf|ghp|gho|glpat|github_pat|xox[abp])[-_][\w*-]{8,}|\bAIza[\w-]{20,}|\bAKIA[A-Z0-9]{12,}|\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}\b|\beyJ[\w.-]{20,}|\b(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{32,}/g, "<key>");
   },
 
   // what names a paper: its title and its file's name

@@ -57,6 +57,7 @@ Object.assign(ScholiumRunner, {
       const user = t ? String(t.user || "") : null;
       return user !== null && (user === words || user.startsWith(words + "\n\n"));   // words steered into it come after
     };
+    if (job.retry && log && !Number.isInteger(job.turnAt) && own(log.turns.length - 1)) job.turnAt = log.turns.length - 1;
     if (log && !continuation && (job.logged || job.retried) && Number.isInteger(job.turnAt)
         && (job.turnAt !== log.turns.length - 1 || !own(job.turnAt))) {
       const lefts = this.leftOf(job.leftAt);
@@ -64,6 +65,8 @@ Object.assign(ScholiumRunner, {
       Object.assign(job, { logged: false, retried: false, fresh: false });
     }
     const again = !!(job.retried || job.fresh || job.logged) && !continuation;
+    // Codex can accept more instructions before its connection fails. Keep the original words for turn matching.
+    job.steered = again && !job.compact && own(job.turnAt) ? log.turns[job.turnAt].user.slice(words.length) : "";
     let before = log ? (again ? log.turns.slice(0, -1) : log.turns) : [];
     const left = this.leftOf(job.leftAt).filter(i => own(i) && i < before.length);
     if (left.length) before = before.map((t, i) => Object.assign({}, t, { n: i + 1 }));   // the others keep their numbers
@@ -78,10 +81,18 @@ Object.assign(ScholiumRunner, {
     job.since = mine ? mine.lastAt : 0;
     job.sinceEnd = mine ? mine.lastEnd : 0;
     job.applied = await this.readApplied(key);
+    // An attachment can be relinked while a job waits. Resolve the same attachment again, never a new best PDF.
+    if (!job.compact) {
+      const paper = await this.resolve(job.att);
+      if (!paper) throw new Error(this.text("noFile"));
+      Object.assign(job, paper);
+    }
+    job.pdfHash = job.compact ? null : continuation ? mine?.pdfHash : await this.fileHash(job.path).catch(() => null);
+    job.pdfChanged = !!(job.resume && mine?.pdfHash && job.pdfHash && mine.pdfHash !== job.pdfHash);
     if (!this.alive(running)) return;   // the plugin stopped meanwhile
     // the run is one of the transcript's from its start; its line goes into the log once the log is there. One that goes
     // on with the turn before is an annotation's when that turn is: its state line counts the steps its list names
-    running.entries = (log ? log.entries : []).concat(this.entries({ type: "scholium", subtype: "run", at: started, compact: !!job.compact, home,
+    running.entries = (log ? log.entries : []).concat(this.entries({ type: "scholium", subtype: "run", at: started, compact: !!job.compact, home, pdfHash: job.pdfHash,
                                                                                        user: job.compact || again || continuation ? null : "" }));
     const runs = this.runsOf(running.entries), turn = runs[runs.length - 1].turn;
     running.annotation = !!job.annotate || !!(turn && turn.annotate);
@@ -89,7 +100,7 @@ Object.assign(ScholiumRunner, {
     running.context = mine ? mine.context : null;
     // another run of a conversation whose question was edited a moment ago: the edit can no longer be undone
     if (!job.edited && job.conv) this.endReplaced(`${key}/${job.conv}`);
-    this.startPanes(running);
+    this.startPanes(running, continuation ? null : job.pdfHash);
     if (!job.retried) this.notice(job, this.text(job.compact ? "compacting" : job.annotate || (!job.say && !job.resume) ? "typical" : job.question ? "askNotice" : "continuedNotice"));
     this.refresh();
     this.tick(running).catch(() => {});
@@ -164,7 +175,9 @@ Object.assign(ScholiumRunner, {
       running.path = logPath;
       this.livePanes(running);
     }
-    job.logPath = logPath;
+    const edit = job.edited && this.replaced.get(`${key}/${job.conv}`);
+    const replacing = edit && edit.cut !== undefined;
+    if (replacing && await IOUtils.readUTF8(logPath) !== edit.text) throw new Error(this.text("editNotSent"));
     if (!this.alive(running) || running.stopAsked) {   // the plugin stopped, or ■, while the log was prepared
       if (made) {
         job.logPath = null;
@@ -174,21 +187,50 @@ Object.assign(ScholiumRunner, {
       }
       return this.halted(job, running, !!made);
     }
-    running.log = logPath;
-    // the run's agent, and the user's words when it starts a turn; once this line is on its way an update hands the
-    // paper over as logged, so that the new copy does not log the turn again
+    job.logPath = logPath;
+    // A pending replacement still has the old conversation on disk. An update must wait for its write.
+    if (!replacing) running.log = logPath;
     const user = job.compact || again || continuation ? null : this.turnWords(job);
-    running.logged = true;
+    // the user's words, an annotation, or an automatic continuation, go into the log as the plugin's own lines; a second
+    // try has them already. A question's line marks its conversation as one.
+    const prompted = text => ({ type: "scholium", subtype: "prompt", text });
+    const quoted = Object.assign(job.quote ? { quote: job.quote } : {},
+                                 // the other papers, once a conversation has any: an empty list says they were all left out
+                                 Array.isArray(job.papers) && (job.papers.length || (log && log.papers && log.papers.length)) ? { papers: job.papers } : {});
+    const mark = job.retried || job.fresh || job.logged ? null
+      : job.compact ? { type: "scholium", subtype: "compact", text: job.say || "" }
+      : job.annotate ? Object.assign(prompted(this.annotateWords(job)), { annotate: true, extra: job.extra || "" })
+      : job.question ? Object.assign(prompted(job.say), { question: true }, quoted)
+      : job.say ? Object.assign(prompted(job.say), quoted)
+      : job.resume ? { type: "scholium", subtype: "continue", reason: job.unfinished ? "unfinished" : job.updated ? "update" : job.throttled ? "throttle" : undefined } : null;
+    running.logged = !replacing;
     if (user !== null) job.turnAt = log ? log.turns.length : 0;   // the turn these words start
     // a log that refuses this line (locked a moment) has nothing of the run: its words go back, no end is logged (drain)
     try {
       if (job.annotate) this.checkedAnnotationQueue(job, key);
-      await IOUtils.writeUTF8(logPath, JSON.stringify(Object.assign({ type: "scholium", subtype: "run", agent, user, at: started }, home ? { home } : {},
-        job.compact ? { compact: true } : {}, job.rewind && job.resume ? { rewind: job.rewind } : {})) + "\n", { mode: "appendOrCreate" });
+      const line = JSON.stringify(Object.assign({ type: "scholium", subtype: "run", agent, user, at: started }, home ? { home } : {}, job.pdfHash ? { pdfHash: job.pdfHash } : {},
+        job.compact ? { compact: true } : {}, job.rewind && job.resume ? { rewind: job.rewind } : {})) + "\n" + (mark ? JSON.stringify(mark) + "\n" : "");
+      if (replacing) {
+        // The cut and the new question take effect in a single write, even for an edit of the very first question.
+        running.editWrite = IOUtils.writeUTF8(logPath, edit.cut + line, { tmpPath: logPath + ".tmp" });
+        await running.editWrite;
+        running.editWrite = null;
+        running.logged = true;
+        running.log = logPath;
+        delete edit.cut;
+        const index = this.indexes.get(key);
+        if (edit.newTitle && index && index.titles[job.conv] === edit.title) {
+          index.titles[job.conv] = edit.newTitle;
+          edit.retitled = true;
+          await this.saveIndex(key);
+        }
+      } else await IOUtils.writeUTF8(logPath, line, { mode: "appendOrCreate" });
       if (job.annotate) this.discardAnnotationQueued(job, key);
     } catch (e) {
       job.logPath = running.log = null;
+      running.editWrite = null;
       running.logged = false;
+      if (replacing) edit.writeFailed = true;
       if (made) {
         await this.unmakeConv(key, agent, made).catch(err => this.log("session not undone: " + err));
         job.conv = null;
@@ -203,20 +245,7 @@ Object.assign(ScholiumRunner, {
       throw e;
     }
     if (!job.resume || job.annotate) job.profile = (await this.exists(this.profilePath())) ? this.profilePath() : null;
-    // the user's words, an annotation, or an automatic continuation, go into the log as the plugin's own lines; a second
-    // try has them already. A question's line marks its conversation as one.
-    const prompted = text => ({ type: "scholium", subtype: "prompt", text });
-    const quoted = Object.assign(job.quote ? { quote: job.quote } : {},
-                                 // the other papers, once a conversation has any: an empty list says they were all left out
-                                 Array.isArray(job.papers) && (job.papers.length || (log && log.papers && log.papers.length)) ? { papers: job.papers } : {});
-    const mark = job.retried || job.fresh || job.logged ? null
-      : job.compact ? { type: "scholium", subtype: "compact", text: job.say || "" }
-      : job.annotate ? Object.assign(prompted(this.annotateWords(job)), { annotate: true, extra: job.extra || "" })
-      : job.question ? Object.assign(prompted(job.say), { question: true }, quoted)
-      : job.say ? Object.assign(prompted(job.say), quoted)
-      : job.resume ? { type: "scholium", subtype: "continue", reason: job.unfinished ? "unfinished" : job.updated ? "update" : job.throttled ? "throttle" : undefined } : null;
     if (mark) {
-      await IOUtils.writeUTF8(logPath, JSON.stringify(mark) + "\n", { mode: "append" });
       const made = this.entries(mark);
       // the turn's words know their turn, as the log's do once it is read
       for (const e of made) if (e.kind === "prompt" && !e.steer) e.turn = log ? log.turns.length : 0;
@@ -236,7 +265,7 @@ Object.assign(ScholiumRunner, {
       : question ? await this.preRunQuestion(job, ctx) : null;
     // what the session knows of the PDF from now on: that it cannot be read, or that it can be now
     job.readable = !question || !job.unread || (job.pre && job.pre.scanned) ? null : job.textReady || (job.pre && job.pre.lines >= 0) ? "text"
-      : job.unread !== (await this.pdfStamp(job.path)) ? "changed" : null;
+      : job.pdfChanged || job.unread !== (await this.pdfStamp(job.path)) ? "changed" : null;
     if (job.pre && job.pre.scanned) await this.appendLog(ctx, [JSON.stringify({ type: "scholium", subtype: "unread", why: job.pre.why || "scan", pdf: await this.pdfStamp(job.path) })]);
     else if (job.readable) await this.appendLog(ctx, [JSON.stringify({ type: "scholium", subtype: "unread", pdf: null })]);
     job.paperText = question && !running.stopAsked ? await this.questionText(job) : null;
@@ -302,7 +331,7 @@ Object.assign(ScholiumRunner, {
       // a scanned PDF the pre-run found: its whole message, as an error
       const scanned = scan;
       successNotice = job.compact ? this.text("compactedNotice") : scanned ? this.text(job.pre.why || "noTextLayer")
-        : [`${this.text("done")} · ${this.duration(Date.now() - started)}`, answered ? summary : this.brief(this.withCites(key, () => this.citedText(this.sentenceRefs(summary))))].filter(Boolean).join("\n");
+        : [`${this.text("done")} · ${this.duration(Date.now() - started)}`, answered ? summary : this.brief(this.withCites(key, () => this.citedText(this.sentenceRefs(summary)), null, false, job.pdfHash))].filter(Boolean).join("\n");
       scannedNotice = scanned;
       // an annotation's end, also of its second try or of its continuation after a pause: the numbers counted in Zotero,
       // the turns and tokens of all of its runs
@@ -330,7 +359,7 @@ Object.assign(ScholiumRunner, {
       // the agent no longer has the session (deleted in Codex's app, cleaned up by Claude Code): a new one goes on with
       // the conversation, given its turns; a continuation has nothing to go on with, and its end says why
       if (job.resume && (ctx.gone || this.gone(message) || (job.rewind && this.rewindRefused(message)))) {
-        const again = this.fresh(job);
+        const again = ctx.acted ? null : this.fresh(job);
         const mark = { type: "scholium", subtype: "gone", agent, resent: !!again };
         await this.appendLog(ctx, [JSON.stringify(mark)]);
         if (again) {
@@ -650,7 +679,7 @@ Object.assign(ScholiumRunner, {
         buffer = lines.pop();
         // the lines for the log, in the order they are shown: the text as it is written stays out (the
         // whole messages carry it), and what a failed run showed of an unfinished message goes before its end
-        const kept = [];
+        const kept = [], display = [];   // one transcript update per read, even for a burst of tool calls
         for (const raw of lines) {
           let event = null;
           try { event = JSON.parse(raw); } catch (e) {}
@@ -677,7 +706,7 @@ Object.assign(ScholiumRunner, {
             const unfinished = this.unfinished(ctx.running);
             if (unfinished) {
               kept.push(JSON.stringify(unfinished));
-              this.appendEntries(ctx.running, this.entries(unfinished));
+              display.push(...this.entries(unfinished));
             }
           }
           kept.push(event.type === "user" ? this.slim(event, raw) : raw);
@@ -685,6 +714,7 @@ Object.assign(ScholiumRunner, {
           ctx.running.context = this.contextAfter(event, ctx.running.context);
           // a write to Zotero, kept with its configuration once its command wrote
           for (const c of (event.message && event.message.content) || []) {
+            if (c && ((event.type === "assistant" && c.type === "tool_use") || (event.type === "user" && c.type === "tool_result"))) ctx.acted = true;
             if (event.type === "assistant" && c && c.type === "tool_use" && c.id) ctx.commands[c.id] = String((c.input || {}).command || "");
             if (event.type === "user" && c && c.type === "tool_result") ctx.missing = this.missingAfter(ctx.commands[c.tool_use_id], c.content, ctx.missing);
             const config = event.type === "assistant" && c && c.type === "tool_use" && this.appliedConfig(String((c.input || {}).command || ""));
@@ -709,7 +739,6 @@ Object.assign(ScholiumRunner, {
           }
           if (event.type === "result") ctx.result = event;
           if (event.type === "system" && event.subtype === "compact_boundary") ctx.compacted = this.entries(event)[0];
-          if (event.type === "assistant" && ((event.message && event.message.content) || []).some(c => c && c.type === "tool_use")) ctx.acted = true;
           if (event.type === "rate_limit_event" && event.rate_limit_info) {
             const info = event.rate_limit_info;
             if (info.status === "rejected") ctx.limit = { until: info.resetsAt > 0 ? info.resetsAt * 1000 : null };
@@ -718,15 +747,18 @@ Object.assign(ScholiumRunner, {
           if (event.type === "assistant" && event.error === "authentication_failed") ctx.failure = this.loginText("claude", this.text("notSignedIn", "claude"), job.home);
           if (event.type === "system" && event.subtype === "api_retry") this.reconnecting(ctx, event.attempt, event.max_retries);
           else if (["assistant", "user", "result"].includes(event.type)) this.reconnected(ctx);
-          this.appendEntries(ctx.running, this.entries(event));
+          display.push(...this.entries(event));
           this.advance(ctx, this.step(event));
         }
+        if (display.length) this.appendEntries(ctx.running, display);
         if (kept.length) await this.appendLog(ctx, kept);
       }
     } catch (e) {
-      // the run is reported as failed: Claude Code must not go on writing to Zotero meanwhile
-      try { proc.kill(); } catch (e2) {}
-      throw e;
+      // Closing a pending read on Stop can reject it. Only an unexpected error is a failed run.
+      if (!ctx.current.cancelled) {
+        try { proc.kill(); } catch (e2) {}
+        throw e;
+      }
     }
     await drainErr;
     ctx.exitCode = (await proc.wait()).exitCode;
@@ -750,6 +782,18 @@ Object.assign(ScholiumRunner, {
     return changed ? JSON.stringify(event) : raw;
   },
 
+  // A child of Claude Code or the extractor can inherit an output pipe. After Stop, its open handle
+  // must not hold this run's slot. Close only the plugin's ends of the stopped process's pipes.
+  async stopProcess(proc) {
+    try { await proc.kill(); } catch (e) {}
+    for (const name of ["stdout", "stderr"]) {
+      try {
+        const pipe = proc[name];
+        if (pipe && !pipe.closed) await pipe.close(true);
+      } catch (e) {}
+    }
+  },
+
   // stops the run under way; one still starting, before its agent's process, stops at its next step (run)
   // ■ of a run; without one, of every run going on
   cancel(run = null) {
@@ -765,7 +809,7 @@ Object.assign(ScholiumRunner, {
         continue;
       }
       current.cancelled = true;
-      try { if (current.stop) current.stop(); else current.proc.kill(); } catch (e) {}
+      try { if (current.stop) current.stop(); else this.stopProcess(current.proc); } catch (e) {}
     }
     return any;
   },

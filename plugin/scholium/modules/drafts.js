@@ -8,11 +8,19 @@ Object.assign(ScholiumRunner, {
   DRAFTS_CHARS: 100000,  // and how much of one
   draftsAt: new Map(),   // each one's words and when they were written so, by its key (unsentKey)
   draftsFile: null,      // what the file holds; null until it was read
+  draftsWriting: null,   // the last write queued for drafts.json and its temporary file
   draftsTimer: null,
   draftsRetry: null,     // the next try to read a file that could not be read
   draftTwins: new Map(), // the key under which words given back (giveBack) are kept a second time: { other, text }
 
   draftsPath() { return PathUtils.join(this.root(), "drafts.json"); },
+
+  // A read delayed until after a move, a send or a clear must not put the old draft back.
+  forgetUnsent(key) {
+    if (this.unsent.delete(key) && (this.draftsFile === null || this.restoreTimer || this.draftsAt.has(key))) {
+      this.draftsAt.set(key, { text: "", at: Date.now() });
+    }
+  },
 
   // the words of unsent as the file has them: { key: { text, at } }, the latest first
   draftsText() {
@@ -21,7 +29,7 @@ Object.assign(ScholiumRunner, {
       const text = String(words || "").slice(0, this.DRAFTS_CHARS);
       if (!key || !text.trim()) continue;
       const had = this.draftsAt.get(key), at = had && had.text === text ? had.at : now;
-      this.draftsAt.set(key, { text, at });
+      if (!had || had.text !== text) this.draftsAt.set(key, { text, at });
       all.push([key, { text, at }]);
     }
     all.sort((a, b) => b[1].at - a[1].at);
@@ -36,19 +44,27 @@ Object.assign(ScholiumRunner, {
   },
 
   // written at once, without a wait before the first call: Zotero ends once what it was asked to write is written
-  saveDrafts() {
+  saveDrafts(retry = true) {
     clearTimeout(this.draftsTimer);
     this.draftsTimer = null;
     if (this.draftsFile === null) return Promise.resolve();   // not read yet: what it holds would go
     const text = this.draftsText();
-    if (text === this.draftsFile) return Promise.resolve();
+    if (text === this.draftsFile) return this.draftsWriting || Promise.resolve();
     this.draftsFile = text;
     const path = this.draftsPath();
-    const failed = e => { this.log("drafts not saved: " + e); if (this.draftsFile === text) this.draftsFile = ""; };
-    try {
-      IOUtils.makeDirectory(this.root(), { createAncestors: true, ignoreExisting: true }).catch(() => {});
-      return IOUtils.writeUTF8(path, text, { tmpPath: path + ".tmp" }).catch(failed);
-    } catch (e) { failed(e); return Promise.resolve(); }
+    const write = async () => {
+      try {
+        IOUtils.makeDirectory(this.root(), { createAncestors: true, ignoreExisting: true }).catch(() => {});
+        await IOUtils.writeUTF8(path, text, { tmpPath: path + ".tmp" });
+      } catch (e) {
+        this.log("drafts not saved: " + e);
+        if (this.draftsFile !== text) return;
+        this.draftsFile = "";
+        if (retry && !this.stopped && !this.draftsTimer) this.draftsTimer = setTimeout(() => this.saveDrafts(false), this.DRAFTS_SAVE_MS);
+      }
+    };
+    const pending = this.draftsWriting = this.draftsWriting ? this.draftsWriting.then(write) : write();
+    return pending.finally(() => { if (this.draftsWriting === pending) this.draftsWriting = null; });
   },
 
   // read as the plugin starts: into the boxes that are open and empty, and for those that open later. A file that is there
@@ -56,7 +72,9 @@ Object.assign(ScholiumRunner, {
   // stop, and write its words, after this one started
   async loadDrafts() {
     await this.settled();   // an earlier version's folders are where they belong
-    let saved = {}, text = "{}";
+    if (this.draftsWriting) await this.draftsWriting;
+    const before = this.draftsFile;
+    let saved, text;
     try { text = await IOUtils.readUTF8(this.draftsPath()); }
     catch (e) {
       if (!e || e.name !== "NotFoundError") {
@@ -64,19 +82,38 @@ Object.assign(ScholiumRunner, {
         if (!this.stopped) this.draftsRetry = setTimeout(() => { this.loadDrafts().catch(() => {}); }, 10000);
         return;
       }
+      if (before !== null) return;
+      text = "{}";
     }
-    if (this.stopped || text === this.draftsFile) return;
-    try { saved = JSON.parse(text); } catch (e) { this.log("drafts damaged: " + e); }
+    if (this.stopped || before !== this.draftsFile || text === this.draftsFile) return;
+    clearTimeout(this.draftsRetry);
+    const pending = this.unsent.size || this.draftsAt.size;
+    try { saved = JSON.parse(text); } catch (e) {
+      this.log("drafts damaged: " + e);
+      text = "{}";   // leave the damaged file alone until there are new words to save
+    }
     this.draftsFile = text;
+    // On an update the old copy can finish saving after we first read the file. Replace only untouched words.
+    const previous = new Map();
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      for (const [key, had] of this.draftsAt) {
+        if (!had.loaded || had.text !== this.unsent.get(key) || saved[key]?.at < had.at) continue;
+        previous.set(key, had.text);
+        this.unsent.delete(key);
+        this.draftsAt.delete(key);
+      }
+    }
     const oldest = Date.now() - this.DRAFTS_DAYS * 86400000;
     for (const [key, d] of Object.entries(saved && typeof saved === "object" ? saved : {})) {
       if (!d || typeof d.text !== "string" || !d.text.trim() || !(d.at > oldest) || this.unsent.has(key)) continue;
+      if (this.draftsAt.has(key)) continue;
       this.unsent.set(key, d.text);
-      this.draftsAt.set(key, { text: d.text, at: d.at });
+      this.draftsAt.set(key, { text: d.text, at: d.at, loaded: true });
     }
+    if (pending) this.draftsLater();
     for (const pane of this.panes.values()) {
-      const words = this.unsent.get(this.unsentKey(pane));
-      if (!words || String(pane.input.value || "").trim()) continue;
+      const key = this.unsentKey(pane), words = this.unsent.get(key) || "";
+      if (words === pane.input.value || (pane.input.value && pane.input.value !== previous.get(key))) continue;
       pane.input.value = words;
       this.fitInput(pane);
     }
@@ -98,6 +135,7 @@ Object.assign(ScholiumRunner, {
     for (const edits of this.edits.values()) {
       for (const e of edits.values()) if (e.draft && String(e.text || "").trim()) add(e.draft, e.text.trim());
     }
+    for (const e of this.submittingEdits) if (e.draft) add(e.draft, e.text);
     if (!update) this.queuedWords(add);
     for (const [key, list] of waiting) this.unsent.set(key, list.concat(String(this.unsent.get(key) || "").trim() || []).join("\n\n"));
   },
@@ -107,7 +145,7 @@ Object.assign(ScholiumRunner, {
     const active = new Set([...this.active, ...[...this.runs.values()].map(r => r.source)]);
     for (const j of [...active].filter(a => a && !running.has(a) && !a.ended && !this.queue.includes(a)).concat(this.queue)) {
       const words = String((j.annotate ? j.extra : j.compact ? "" : j.say) || "").trim();
-      if (!words || this.started(j) || j.logged || !j.att) continue;
+      if (!words || j.undone || this.started(j) || j.logged || !j.att) continue;
       const kind = j.kind || "chat", index = this.indexes.get(this.keyOf(j.att));
       // the wishes of an annotation to come: with the session its tab shows next time
       const conv = j.conv || (kind === "annotate" && index && index.annotation[j.agent]) || "";

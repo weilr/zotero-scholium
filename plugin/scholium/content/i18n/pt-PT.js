@@ -50,6 +50,7 @@ var texts = h => {
     checkNoProgram: agent => `Não encontrado: instale o ${h.name(agent)} ou indique o programa acima.`,
     checkUpdating: "Em atualização: volte a verificar daqui a pouco.",
     checkProgramGone: "O programa indicado acima não existe: corrija o caminho ou deixe o campo em branco para o programa ser encontrado automaticamente.",
+    checkProgramFile: file => `Selecione o ficheiro executável ${file} ou deixe o campo vazio para a pesquisa automática.`,
     checkSignedIn: "Sessão iniciada.",
     checkSignedOut: agent => agent === "codex"
       ? "Sem sessão iniciada: execute codex login no terminal."
@@ -195,6 +196,7 @@ var texts = h => {
     queuedRemove: "Remover mensagem da fila",
     queuedRemoved: "Removida",
     queuedEdit: "Editar mensagem",
+    queuedDraftConflict: "A seleção é diferente. Envie ou apague primeiro o rascunho e a citação.",
     queueOff: "Desativar a fila",
     queuedFailedTip: "Não foi possível enviar esta mensagem da fila · Tente novamente, edite ou remova a mensagem para continuar a fila",
     clearQueueAsk: n => `Enviar mensagem? Está prestes a enviar uma mensagem. Pretende limpar ${plural(n, "mensagem", "mensagens")} que já ${word(n, "estava", "estavam")} na fila?`,
@@ -288,6 +290,7 @@ var texts = h => {
     citePage: p => `Página ${p}`,
     pageRef: p => `p.\u00a0${p}`,
     locate: "Localizar ↗",
+    citationStale: "Não foi possível verificar o PDF original. A ligação não foi aberta.",
     imageOpen: label => `${label} (clique para ampliar)`,
     imageMissing: label => `[Imagem não apresentada: ${label}]`,
     imageInNote: label => `[Imagem: ${label}]`,

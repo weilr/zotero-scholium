@@ -15,6 +15,8 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="Node.js is required for pl
 CAPTIONS = {
     "Fig. 1 | Overview": "figure 1", "Extended Data Fig. 2 | More.": "figure E2", "Extended Data Table 1 | Data.": "table E1",
     "Supplementary Figure 3. Ablation.": "figure S3", "Supplementary Table S2: Data.": "table S2", "Figure 2-3. Title": "figure 2-3",
+    "补充图1：结构": "figure S1", "補充材料表 2：數據": "table S2", "补充 图 S2：消融": "figure S2",
+    "扩展数据图 3：误差": "figure E3", "擴展數據 表1：精度": "table E1", "补充图1 所示为输入": None,
     "Abb. 3: Aufbau.": "figure 3", "Tabelle 2: Werte.": "table 2", "Figura 2. Esquema.": "figure 2", "Tableau 1 – Données.": "table 1",
     "Рис. 1. Схема.": "figure 1", "Таблица 2. Данные": "table 2", "그림 3. 구조": "figure 3", "표 2. 결과": "table 2", "図3 構成": "figure 3",
     "圖 4 架構": "figure 4", "表 3-2 参数": "table 3-2", "图2-3系统结构图": "figure 2-3", "图 2–3 系统结构": "figure 2-3", "表 2 与其他方法的比较": "table 2",
@@ -120,6 +122,34 @@ const SPATH = '/data/scholium/papers/ATT1/sentences.json';
 
   await scenario('captions', async () => { const h = harness({}); return CAPTIONS.map(s => [s, h.runner.captionKey(s)]); });
 
+  await scenario('targets', async () => {
+    const figure = (number, page) => ({ kind: 'figure', number, page, rect: [1, 2, 3, 4] });
+    const sentences = sentenceCache({ sentences: [
+      { id: 1, page: 2, text: 'Figure 2: Original.', rotated: true },
+      { id: 2, page: 9, text: 'Figure 2: Appendix.' }],
+      figures: [figure('1', 1), figure('S1', 5), figure('E1', 6), figure('2', 9)] });
+    const text = 'Supplementary **Fig. 1** and Fig. 1, **Supplementary** Fig. 1, Extended Data *Fig. 1*, 补充**图 1**。补充图1，補充材料圖1，擴展數據圖1，填充图1。Fig. 2.';
+    const h = harness({ scripts: [reply(text)], logs: { [SPATH]: sentences } });
+    const { answer } = await ask(h, text);
+    const refs = all(answer).filter(n => n.className === 'scholium-figref');
+    refs.at(-1).click(); await settle(30);
+    h.runner.stop();
+    return { pages: refs.map(n => n.getAttribute('data-page')), opened: h.log.readerOpened.at(-1).location };
+  });
+
+  await scenario('long', async () => {
+    const h = harness(), r = h.runner, doc = h.paneDoc;
+    const paragraph = doc.createElement('p'), text = 'See **Supplementary** Fig. 1 and Fig. 1. '.repeat(250);
+    const get = Object.getOwnPropertyDescriptor(El.prototype, 'textContent').get;
+    let chars = 0;
+    Object.defineProperty(paragraph, 'textContent', { get() { const s = get.call(this); chars += s.length; return s; } });
+    const figures = new Map([['figure 1', { page: 1 }], ['figure S1', { page: 2 }]]);
+    r.citations.set('ATT1', { map: new Map(), figures });
+    r.withCites('ATT1', () => r.inlineMarkdown(doc, paragraph, text));
+    const refs = all(paragraph).filter(n => n.className === 'scholium-figref');
+    return { chars, length: text.length, count: refs.length, right: refs.every((n, i) => Number(n.getAttribute('data-page')) === (i%2 ? 1 : 2)) };
+  });
+
   // the names of figures in answers in other languages, of those that belong to a supplement, and of a thesis (图 2-3)
   await scenario('names', async () => {
     const at = { page: 5, rect: [1, 2, 3, 4] }, f = (kind, number) => ({ kind, number, ...at });
@@ -149,6 +179,20 @@ def test_the_script_and_the_plugin_tell_captions_alike(facts):
     for text, key in CAPTIONS.items():
         m = cli.CAPTION_RE.match(text)
         assert (" ".join(cli.named_figure(m)) if m else None) == key, text
+
+
+def test_a_rotated_page_caption_precedes_an_appendix_figure_of_the_same_number(facts):
+    assert facts["targets"]["opened"] == {"pageIndex": 1}
+
+
+def test_supplement_and_extended_data_labels_survive_emphasis(facts):
+    assert facts["targets"]["pages"] == ["5", "1", "5", "6", "5", "5", "5", "6", "2"]
+
+
+def test_figure_links_do_not_read_the_whole_paragraph_at_each_label(facts):
+    f = facts["long"]
+    assert f["count"] == 500 and f["right"]
+    assert f["chars"] <= 2 * f["length"]
 
 
 def test_figures_are_named_in_other_languages_and_of_a_supplement(facts):

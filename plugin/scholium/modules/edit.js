@@ -71,8 +71,11 @@ Object.assign(ScholiumRunner, {
       const e = view.editing;
       this.stopEdit(view);
       if (say === String(prompt.text).trim() && quote === (prompt.quote || null)) return;
-      this.editTurn(view, prompt, say, quote).catch(err => { this.log("edit failed: " + err); return false; })
-        .then(sent => { if (!sent) this.editBack(view, e, say, quote); });
+      const submission = { id: e.id, was: e.text, draft: e.draft, text: say, quote };
+      this.submittingEdits.add(submission);
+      this.editTurn(view, prompt, say, quote, submission).catch(err => { this.log("edit failed: " + err); return false; })
+        .then(sent => { if (!sent && !this.stopped) this.editBack(view, e, say, quote); })
+        .finally(() => this.submittingEdits.delete(submission));
     };
     const tools = doc.createElement("div");
     tools.className = "scholium-edit-tools";
@@ -96,6 +99,7 @@ Object.assign(ScholiumRunner, {
   },
 
   edits: new Map(),   // the questions being edited, by the body of their section and then by editId: { was, text, quote }
+  submittingEdits: new Set(),   // the editor closed, but the message has not reached the queue
 
   keepEdit(body, id, edit) {
     if (!body) return;
@@ -188,7 +192,7 @@ Object.assign(ScholiumRunner, {
   // an earlier question of the chat asked again with new words, answered by the agent chosen: the turns from it on leave the
   // log, and the agents go on from the conversation before it (Claude Code: that point of the session as a new session;
   // Codex: a fork of the thread through the turn before); Undo brings the old log back for a few seconds
-  async editTurn(view, prompt, say, quote = null) {
+  async editTurn(view, prompt, say, quote = null, editor = null) {
     const pane = view.pane, key = view.shownKey, conv = view.shownConv;
     say = String(say || "").trim();
     if (!pane || !key || !conv || !say || this.busy(key, "chat", conv) || !this.localApiReady()) return false;
@@ -209,18 +213,17 @@ Object.assign(ScholiumRunner, {
       return false;
     }
     const previous = this.replaced.get(id);
-    if (previous && (previous.restoring || previous.failed)) return false;
+    if (previous && (previous.restoring || previous.failed || previous.cut !== undefined)) return false;
     if (previous) this.endReplaced(id);   // the edit before: its old text goes now
     const agent = this.agent();   // the agent chosen now answers the edited question
     const index = await this.index(key);
+    if (this.stopped || this.busy(key, "chat", conv) || this.replaced.has(id)) return false;
     const at = log.turns.indexOf(turn);
-    const r = { key, conv, path, text: old, note: this.notes.get(`${key}/chat`) || null,
+    const r = { key, conv, path, text: old, editor, submitting: true, note: this.notes.get(`${key}/chat`) || null,
                 title: index.titles[conv], retitled: false, timer: null, turn: prompt.turn };
-    // the first question names the conversation, unless it was renamed
+    // Delay the title change too. A queued edit can be cancelled before it ever writes a line.
     if (at === 0 && index.titles[conv] === this.cut(String(prompt.text).split("\n")[0], 64)) {
-      index.titles[conv] = this.cut(say.split("\n")[0], 64);
-      r.retitled = true;
-      await this.saveIndex(key);
+      r.newTitle = this.cut(say.split("\n")[0], 64);
     }
     // an agent with a session at the question's start goes back to its point before it (one without a point, to a new
     // session given the conversation before it) when it answers the edit or its session moved on since: it saw the question
@@ -249,24 +252,21 @@ Object.assign(ScholiumRunner, {
       }
     }
     const marker = at === 0 ? "" : JSON.stringify(Object.assign({ type: "scholium", subtype: "rewind", points }, Object.keys(homes).length ? { homes } : {})) + "\n";
-    try { await IOUtils.writeUTF8(path, kept.reverse().join("\n") + marker, { tmpPath: path + ".tmp" }); }
-    catch (e) {
-      this.log("conversation not cut: " + e);
-      if (r.retitled) { index.titles[conv] = r.title; await this.saveIndex(key); }
-      this.sayUnderBox(pane, this.text("editNotSent"));
-      return false;
-    }
+    // While waiting for a free slot, only readLog sees the cut. The saved log stays intact until the new run starts.
+    r.cut = kept.reverse().join("\n") + marker;
+    this.lastEntries.delete(path);
     this.replaced.set(id, r);
     await this.chooseConv(key, conv);
     const att = this.attOf(pane.item.libraryID, key);
     let sent = false;
     try {
-      sent = await this.send(att || pane.item, say, { kind: "chat", conv, agent, quote, papers: turn.papers,
+      sent = await this.send(att || pane.item, say, { kind: "chat", conv, agent, quote, papers: turn.papers, replacement: r,
                                                       rewind: this.pointOf(points[agent]), edited: true, from: view });
     } catch (e) { this.log("edit not sent: " + e); }
+    if (this.replaced.get(id) !== r || r.restoring) return true;   // already undone or stopped during lookup
     if (!sent) { await this.undoReplace(id); return false; }
     for (const p of this.panes.values()) {
-      if (p.shownPath !== path) continue;
+      if (p.shownPath !== path || this.hasChatDraft(p)) continue;
       p.others = turn.papers.slice();
       this.paintPapers(p);
     }
@@ -297,6 +297,7 @@ Object.assign(ScholiumRunner, {
     if (!r || r.restoring) return;
     clearTimeout(r.timer);
     r.restoring = true;
+    this.submittingEdits.delete(r.editor);
     r.failed = false;
     let pending = null;
     try {
@@ -324,7 +325,7 @@ Object.assign(ScholiumRunner, {
       try { now = await IOUtils.readUTF8(r.path); } catch (e) {}
       const kept = this.codexThreads(r.text);
       const gone = [...this.codexThreads(now)].filter(([thread]) => !kept.has(thread));
-      await IOUtils.writeUTF8(r.path, r.text, { tmpPath: r.path + ".tmp" });
+      if (r.cut === undefined) await IOUtils.writeUTF8(r.path, r.text, { tmpPath: r.path + ".tmp" });
       pending.unlogged.splice(0);
       this.parsedLogs.delete(r.path);
       this.lastEntries.delete(r.path);   // the conversation as its log has it again
@@ -343,7 +344,7 @@ Object.assign(ScholiumRunner, {
       for (const pane of [...this.panes.values()]) {
         if (!pane.keys.includes(r.key)) continue;
         pane.live = false;   // the run it showed as it went left the conversation: all of it is drawn anew
-        if (pane.shownPath === r.path) pane.othersFor = undefined;   // reload the restored conversation's papers
+        if (pane.shownPath === r.path && !this.hasChatDraft(pane)) pane.othersFor = undefined;
         await this.showConversation(pane).catch(e => this.log("restored conversation not shown: " + e));
       }
     } catch (e) {
@@ -368,7 +369,7 @@ Object.assign(ScholiumRunner, {
     const r = this.replaced.get(id);
     if (!r) return;
     if (r.restoring || r.failed) return;
-    if (this.queue.some(j => j.edited && `${this.keyOf(j.att)}/${j.conv}` === id && !this.started(j))) r.timer = setTimeout(() => this.undoTimeUp(id), this.UNDO_MS);
+    if (r.cut !== undefined && [...this.queue, ...this.active].some(j => j.edited && `${this.keyOf(j.att)}/${j.conv}` === id)) r.timer = setTimeout(() => this.undoTimeUp(id), this.UNDO_MS);
     else this.endReplaced(id);
   },
 
@@ -385,6 +386,7 @@ Object.assign(ScholiumRunner, {
 
   // the Codex threads only the replaced text of an edit used are archived
   archiveReplaced(r) {
+    if (r.cut !== undefined) return;   // the original log still owns all its threads
     IOUtils.readUTF8(r.path).then(now => {
       const kept = this.codexThreads(now);
       for (const [thread, home] of this.codexThreads(r.text)) if (!kept.has(thread)) this.queueArchive(thread, home);

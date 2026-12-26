@@ -35,7 +35,7 @@ Object.assign(ScholiumRunner, {
   // answer what it wrote; read again when its log changed. With them how they are searched (searchable)
   async chatText(c) {
     const had = this.chatTexts.get(c.path);
-    if (had && had.at === c.at) return had.text;
+    if (had && had.at === c.at && had.size === c.size) return had.text;
     const parts = [];
     let raw = "", left = [];   // left: what a run wrote since its last step, before its result
     try { raw = await IOUtils.readUTF8(c.path); } catch (e) { return ""; }
@@ -68,7 +68,7 @@ Object.assign(ScholiumRunner, {
       }
     }
     const text = parts.concat(left).join("\n");
-    this.chatTexts.set(c.path, { at: c.at, text, folded: this.searchable(text) });
+    this.chatTexts.set(c.path, { at: c.at, size: c.size, text, folded: this.searchable(text) });
     return text;
   },
 
@@ -81,7 +81,10 @@ Object.assign(ScholiumRunner, {
   },
 
   // what the words are looked for in: the text as it is written and as it is shown
-  searchable(text) { return this.fold(text) + "\n" + this.fold(this.shownWords(text)); },
+  searchable(text) {
+    const folded = this.fold(text), shown = this.shownWords(text);
+    return shown === text ? folded : folded + "\n" + this.fold(shown);
+  },
 
   // where words are found in a conversation: "title", "text", or null when it does not have them all
   found(words, title, folded) {
@@ -94,13 +97,13 @@ Object.assign(ScholiumRunner, {
   excerpt(words, text) {
     const flat = this.shownWords(text).replace(/\s+/g, " ").normalize("NFC"), folded = this.fold(flat), word = words.find(w => folded.includes(w));
     const at = word ? folded.indexOf(word) : 0;
-    // the place in the text as it stands: folding makes some characters longer (… ½ ﬁ) and others shorter. By pieces, then
-    // by characters
+    // Folding makes some characters longer (… ½ ﬁ) and others shorter. Narrow the hit to a small piece before folding
+    // individual characters.
     let from = 0, n = 0;
-    for (const size of [2048, 1]) {
+    for (const size of [2048, 64, 1]) {
       while (n < at && from < flat.length) {
         let to = Math.min(flat.length, from + size);
-        if (/[\uDC00-\uDFFF]/.test(flat.charAt(to))) to += 1;   // not half a character
+        while (/[\uDC00-\uDFFF\p{Grapheme_Extend}]/u.test(flat.charAt(to))) to++;   // keep pairs and combining marks together
         const more = this.fold(flat.slice(from, to)).length;
         if (size > 1 && n + more > at) break;
         n += more;
@@ -117,19 +120,27 @@ Object.assign(ScholiumRunner, {
   // the conversations that have all the words, of the paper shown (own) and of the others, newest first: { key, id, path, at,
   // title, near, paper }; more: how many of the others are left out. null once going() says that the search is over
   async searchChats(typed, own, going = () => true) {
+    if (!going()) return null;
     const words = this.searchWords(typed), mine = [], others = [];
     const keys = [...new Set(own.concat((await this.children(PathUtils.join(this.root(), "papers"))).map(p => PathUtils.filename ? PathUtils.filename(p) : p.split(/[\\/]/).pop())))];
     await this.loadLibraries(keys);
     let since = Date.now();
     for (const key of keys) {
+      if (!going()) return null;
       const att = this.attOfKey(key);
       if (!att || this.discarded(att)) continue;
       for (const c of await this.conversations(key)) try {
         if (Date.now() - since > this.SEARCH_SLICE_MS) { await Zotero.Promise.delay(0); since = Date.now(); }   // the window goes on meanwhile
         if (!going()) return null;
-        const title = await this.convTitle(key, c.id), text = await this.chatText(c), kept = this.chatTexts.get(c.path);
-        const where = this.found(words, title, kept ? kept.folded : "");
-        if (where) (own.includes(key) ? mine : others).push(Object.assign(c, { title, text: where === "text" ? text : "", att }));
+        const title = await this.convTitle(key, c.id);
+        let text = "";
+        if (!this.found(words, title, "")) {   // a match in the title alone needs no excerpt
+          if (!going()) return null;
+          text = await this.chatText(c);
+          const kept = this.chatTexts.get(c.path);
+          if (!text || !kept || !this.found(words, title, kept.folded)) continue;
+        }
+        (own.includes(key) ? mine : others).push(Object.assign(c, { title, text, att }));
       } catch (e) { this.log(`conversation ${c.path} not searched: ` + e); }
     }
     if (!going()) return null;

@@ -2,7 +2,7 @@
 
 Object.assign(ScholiumRunner, {
   // a run's transcript as it goes on, on the tab of its kind
-  showLive(pane, run) {
+  showLive(pane, run, checkedHash = null) {
     const view = this.viewOf(pane, run.kind);
     const before = this.unsentKey(pane);
     const key = run.key, conv = run.conv || null;
@@ -16,7 +16,7 @@ Object.assign(ScholiumRunner, {
     } catch (e) {}
     // the sentences the answers cite, read now: drawn again with their chips
     const had = this.citations.get(key);
-    this.loadCitations(key, run.libraryID).then(() => {
+    this.loadCitations(key, run.libraryID, checkedHash ? run.source.path : null, checkedHash).then(() => {
       if (this.citations.get(key) === had || !view.live || this.runOfView(view) !== run) return;
       view.draft = null;   // the redraw detaches the draft's node
       this.renderTranscript(view, run.entries, true);
@@ -39,8 +39,23 @@ Object.assign(ScholiumRunner, {
       if (view.entries) view.drawn = view.shownPath;   // its list shows this conversation already: drawn again it stays where it is read
       if (view === pane && pane.othersFor === null) pane.othersFor = view.shownPath;   // its other papers stay its own
       const text = this.unsent.get(before);
-      if (text) { this.unsent.delete(before); this.unsent.set(this.unsentKey(pane, view), text); this.draftsLater(); }
+      if (text) { this.forgetUnsent(before); this.unsent.set(this.unsentKey(pane, view), text); this.draftsLater(); }
     }
+  },
+
+  // The display limit can cut through an answer. Carry just its citation context across the cut,
+  // including a previous cut, without changing the log or an entry shared with another view.
+  trimEntries(entries) {
+    const count = entries.length - this.MAX_ENTRIES;
+    if (count <= 0) return;
+    let { pdfHash, multi } = entries[0].clipped || {};
+    for (let i = 0; i < count; i++) {
+      const e = entries[i];
+      if (e.kind === "run" && !e.compact) pdfHash = e.pdfHash || (e.continues ? pdfHash : undefined);
+      if (e.kind === "prompt" && e.multi !== undefined) multi = e.multi;
+    }
+    entries.splice(0, count);
+    if (entries.length && (pdfHash || multi)) entries[0] = { ...entries[0], clipped: { pdfHash, multi } };
   },
 
   // a transcript as runs: what each run of the agent showed, from its start line (or, in an earlier version's log, from
@@ -49,11 +64,12 @@ Object.assign(ScholiumRunner, {
   // first step or answer, the others after. turn: the words the run answers, its own or, for a run that goes on with the
   // turn before (a second try, a continuation), those of the run before, which is then continued
   runsOf(entries) {
-    const runs = [];
-    let run = null, bare = false, multi = false;   // bare: the run has nothing yet but its start line
-    const open = (at, continues = false) => {
+    const runs = [], clipped = entries[0]?.clipped;
+    let run = null, previous = null, bare = false, multi = !!clipped?.multi;   // bare: the run has nothing yet but its start line
+    const open = (at, continues = false, pdfHash = null) => {
       // a compaction is no turn: the run that goes on goes on with the last turn's run
-      const before = continues ? runs.filter(r => !r.compact).pop() : null;
+      if (run && !run.compact) previous = run;
+      const before = continues ? previous : null;
       if (before) {
         before.continued = true;
         // a try whose connection failed says nothing any more once the next one began, nor what it had begun to answer
@@ -64,17 +80,26 @@ Object.assign(ScholiumRunner, {
         }
       }
       run = { start: at, end: 0, prompt: null, turn: before ? before.turn : null, lead: [], steps: [], answer: [], other: [], model: "", home: "", multi };
+      run.pdfHash = pdfHash || (before ? before.pdfHash : continues ? clipped?.pdfHash : undefined);
       runs.push(run);
     };
     for (const e of entries) {
       if (e.kind === "run") {
         // a compaction tried again stands for the try whose connection failed
         if (e.compact && run && run.compact && run.lead.concat(run.other).some(x => x.retry)) runs.pop();
-        open(e.at, !!e.continues); run.compact = !!e.compact; run.home = e.home || ""; bare = true; continue;
+        open(e.at, !!e.continues, e.pdfHash); run.compact = !!e.compact; run.home = e.home || ""; bare = true; continue;
       }
       // words steered into the turn under way start a segment that goes on with the turn
-      if (e.kind === "prompt" && e.steer && run) { const home = run.home; open(0, true); Object.assign(run, { prompt: e, last: e, home }); bare = false; continue; }
-      if (!run || (e.kind === "prompt" && !bare)) open(0);
+      if (e.kind === "prompt" && e.steer && run) {
+        const home = run.home;
+        open(0, true);
+        Object.assign(run, { prompt: e, last: e, home });
+        // Retry and handover use the latest wishes. Keep the original prompt unchanged for every redraw.
+        if (run.turn?.annotate) run.turn = { ...run.turn, extra: [run.turn.extra, e.text].filter(Boolean).join("\n\n") };
+        bare = false;
+        continue;
+      }
+      if (!run || (e.kind === "prompt" && !bare)) open(0, false, !run && clipped?.pdfHash);
       bare = false;
       run.last = e;
       // a run's end line gives how long it ran, for a run whose log has no time line after it (an interrupted one)
@@ -98,7 +123,7 @@ Object.assign(ScholiumRunner, {
   // one run: the user's words; the lines before its steps; a line for its steps (what it does now while it runs, else how
   // long it worked; a click opens the steps); the answer; its other lines; then the model and the time with a copy button
   renderRun(view, run, index, live) {
-    const node = this.withCites(view.shownKey, () => this.drawRun(view, run, index, live), this.shownFolder(view), run.multi);
+    const node = this.withCites(view.shownKey, () => this.drawRun(view, run, index, live), this.shownFolder(view), run.multi, run.pdfHash);
     if (run.failedTry && !node.children.length) node.hidden = true;   // nothing is left of it, not its room either
     return node;
   },
@@ -157,7 +182,8 @@ Object.assign(ScholiumRunner, {
     else if (run.failedTry) {}   // how long a failed try took says nothing
     else if (run.start > 0 && run.end >= run.start) node.append(this.workedNode(view, run));
     for (const e of run.lead) if (stopped(e)) node.append(line(e));
-    for (const e of run.answer) node.append(this.entryNode(doc, e));
+    if (run.answerNodes) node.append(...run.answerNodes);
+    else for (const e of run.answer) node.append(this.entryNode(doc, e));
     for (const e of run.other) {
       // the agent's own compaction in this run: a line with the sizes; its start has none
       if (e.kind === "compacted") {
@@ -331,7 +357,12 @@ Object.assign(ScholiumRunner, {
     } else {
       head.textContent = this.workedText(run) + (open ? " ⌄" : " ›");
     }
-    head.addEventListener("click", () => { view.foldOpen.set(key, !open); this.refreshRun(view, index); });
+    head.addEventListener("click", () => {
+      // Older rows may have scrolled out of the transcript since this button was drawn.
+      const rows = view.list.children;
+      const at = rows[index]?.contains(node) ? index : [...rows].findIndex(row => row.contains(node));
+      if (at >= 0) { view.foldOpen.set(key, !open); this.refreshRun(view, at); }
+    });
     node.append(head);
     if (open) {
       const body = doc.createElement("div");
@@ -442,18 +473,55 @@ Object.assign(ScholiumRunner, {
     return node;
   },
 
+  HISTORY_SLICE_MS: 16,
+
+  // Typeset the answers of a long chat off screen. Leave the current chat and its editor alone until
+  // the new one is ready, and stop if the reader switches papers or starts another run meanwhile.
+  async prepareHistory(pane, key, log, seq) {
+    const runs = this.runsOf(log.entries), cites = this.citations.get(key), folder = this.workDir(key, log.id);
+    let since = Date.now();
+    for (const run of runs) {
+      if (!run.answer.length) continue;
+      run.answerNodes = this.withCites(key, () => run.answer.map(e => this.entryNode(pane.doc, e)), folder, run.multi, run.pdfHash);
+      if (Date.now() - since >= this.HISTORY_SLICE_MS && run !== runs[runs.length - 1]) {
+        await Zotero.Promise.delay(0);
+        if (this.panes.get(pane.body) !== pane || pane.showing !== seq || this.citations.get(key) !== cites
+            || this.runOfConv(key, "chat", log.id)) return null;
+        since = Date.now();
+      }
+    }
+    return { entries: log.entries, cites, runs };
+  },
+
+  // A normal follow-up adds just its start line. The log may have been parsed again since the last
+  // answer, so compare its display entries, including the prompt, PDF and tool steps, before reusing rows.
+  appendingTurn(view, entries) {
+    const before = view.entries, next = entries[entries.length - 1];
+    return view.kind === "chat" && !view.editing && !this.edits.size && !this.replaced.size
+      && before && entries.length === before.length + 1 && next.kind === "run" && !next.continues && !next.compact
+      && before.every((e, i) => e === entries[i] || JSON.stringify(e) === JSON.stringify(entries[i]));
+  },
+
   // a view's whole transcript; the last run is live while the paper's run goes on
-  renderTranscript(view, entries, live) {
-    const runs = this.runsOf(entries);
+  renderTranscript(view, entries, live, prepared = null) {
+    const cites = this.citations.get(view.shownKey);
+    const runs = prepared && prepared.entries === entries && prepared.cites === cites ? prepared.runs : this.runsOf(entries);
     const stays = !!view.shownPath && view.drawn === view.shownPath;
+    const extend = live && stays && view.drawnCites === cites && view.runCount > 1 && runs.length === view.runCount + 1
+      && view.list.children.length === view.runCount && this.appendingTurn(view, entries);
     const up = stays && !this.atEnd(view.list) ? view.list.scrollTop : undefined;
     view.drawn = view.shownPath;
+    view.drawnCites = cites;
     view.entries = entries;
     view.runCount = runs.length;   // before the runs are drawn: the last one carries the retry
-    this.redraw(view, null, () => view.list.replaceChildren(...runs.map((r, i) => this.renderRun(view, r, i, live && i === runs.length - 1))));
+    if (extend) {
+      // Only the previous last row loses its Retry or Answer again button.
+      const i = runs.length - 2;
+      view.list.lastChild.replaceWith(this.renderRun(view, runs[i], i, false));
+      view.list.append(this.renderRun(view, runs[i + 1], i + 1, true));
+    } else this.redraw(view, null, () => view.list.replaceChildren(...runs.map((r, i) => this.renderRun(view, r, i, live && i === runs.length - 1))));
     // an edited question that waits for its run: Undo after the conversation
     if (this.replaced.size && this.undoAt(view) === runs.length) view.list.append(this.undoNode(view));
-    view.runCount = runs.length;
     view.head = this.headOf(runs);
     // the list goes to its end, unless a box being edited kept its place in it, or the reader is further up: drawn again it
     // stays there, and a conversation left there comes back there (places). The user's own message goes to the end
@@ -489,8 +557,18 @@ Object.assign(ScholiumRunner, {
     if (this.atEnd(list)) return null;
     const place = { top: list.scrollTop };
     try {
-      const edge = list.getBoundingClientRect().top;
-      const run = [...list.children].findIndex(c => c.getBoundingClientRect().bottom > edge + 1), r = run < 0 ? null : list.children[run].getBoundingClientRect();
+      const edge = list.getBoundingClientRect().top, rows = list.children;
+      // The rows form a column. Skip hidden failed tries, whose rectangles have no place in that order.
+      let run, r;
+      for (let lo = 0, hi = rows.length; lo < hi;) {
+        const mid = Math.floor((lo + hi) / 2);
+        let i = mid;
+        while (i < hi && rows[i].hidden) i++;
+        if (i === hi) { hi = mid; continue; }
+        const rect = rows[i].getBoundingClientRect();
+        if (rect.bottom > edge + 1) { run = i; r = rect; hi = mid; }
+        else lo = i + 1;
+      }
       if (r && r.height > 0) Object.assign(place, { run, into: (edge - r.top) / r.height });
     } catch (e) {}
     return place;
@@ -586,11 +664,28 @@ Object.assign(ScholiumRunner, {
     return !!view.live && view.shownKey === run.key && (view.kind || "chat") === run.kind && (view.shownConv || null) === (run.conv || null);
   },
 
+  // Keep the middle rows when a long chat rolls past the display limit. A continuation or a comparison
+  // may inherit its question or PDF from the part that just went away. Redraw those if their context changed.
+  trimRows(view, before, runs) {
+    const lost = before.length - runs.length;
+    if (lost < 0 || before.length !== view.runCount || this.headOf(before) !== view.head
+        || view.list.children.length !== view.runCount || view.editing || this.replaced.size) return false;
+    for (let i = 1; i < runs.length - 1; i++) {
+      const a = before[i + lost], b = runs[i];
+      if ((lost && !b.start) || a.last !== b.last || a.turn !== b.turn || a.multi !== b.multi || a.pdfHash !== b.pdfHash) return false;
+    }
+    for (let i = 0; i < lost; i++) view.list.children[0].remove();
+    view.runCount = runs.length;
+    view.head = this.headOf(runs);
+    return true;
+  },
+
   // entries of a run's transcript: the views that show it draw its last run again, or all of it once another run begins
   appendEntries(run, entries) {
     const added = this.addEntries(run.entries, entries);
     if (!added.length) return;
-    if (run.entries.length > this.MAX_ENTRIES) run.entries.splice(0, run.entries.length - this.MAX_ENTRIES);
+    const before = run.entries.length > this.MAX_ENTRIES ? this.runsOf(run.entries) : null;
+    if (before) this.trimEntries(run.entries);
     for (const pane of this.panes.values()) {
       const view = this.viewOf(pane, run.kind);
       if (!this.showingRun(view, run)) continue;
@@ -599,10 +694,15 @@ Object.assign(ScholiumRunner, {
         const atBottom = view.toEnd || list.scrollHeight - list.scrollTop - list.clientHeight < 40;
         view.toEnd = false;
         const runs = this.runsOf(run.entries), live = this.alive(run);
-        if (runs.length !== view.runCount || this.headOf(runs) !== view.head) this.renderTranscript(view, run.entries, live);
+        const kept = before ? this.trimRows(view, before, runs) : runs.length === view.runCount && this.headOf(runs) === view.head;
+        if (!kept) this.renderTranscript(view, run.entries, live);
         else {
-          const old = list.children[runs.length - 1];
-          this.redraw(view, old, () => old.replaceWith(this.renderRun(view, runs[runs.length - 1], runs.length - 1, live)));
+          const replace = i => {
+            const old = list.children[i];
+            this.redraw(view, old, () => old.replaceWith(this.renderRun(view, runs[i], i, live && i === runs.length - 1)));
+          };
+          if (before && runs.length > 1) replace(0);   // part of the first row may have gone, even if its last line stays
+          replace(runs.length - 1);
         }
         if (view.draft) list.lastChild.append(view.draft.node);   // the draft stays last
         if (atBottom) list.scrollTop = list.scrollHeight;
@@ -660,20 +760,20 @@ Object.assign(ScholiumRunner, {
         const sel = win && typeof win.getSelection === "function" ? win.getSelection() : null;
         if (sel && !sel.isCollapsed && sel.containsNode(view.draft.node, true)) continue;
         const multi = !!(run.source && run.source.paperFiles && run.source.paperFiles.length);
-        view.draft.content.replaceChildren(...this.withCites(view.shownKey, () => this.renderMarkdown(pane.doc, run.draft.text), this.shownFolder(view), multi));
+        view.draft.content.replaceChildren(...this.withCites(view.shownKey, () => this.renderMarkdown(pane.doc, run.draft.text), this.shownFolder(view), multi, run.source?.pdfHash));
         if (atBottom) list.scrollTop = list.scrollHeight;
       } catch (e) {}
     }
   },
 
   // a run's transcript in the panes of its paper: an annotation's on its tab, a chat's where its conversation is the one shown
-  startPanes(run) {
+  startPanes(run, checkedHash = null) {
     const shows = pane => (pane.shownKey ? pane.shownKey === run.key && (pane.shownConv || null) === (run.conv || null) : this.chosenNow(run.key, run));
     for (const pane of this.panes.values()) if (pane.keys.includes(run.key) && (run.kind === "annotate" || shows(pane))) {
       // the section its words were sent from goes to the end; a run that waited or starts by itself takes no reader away
       const view = this.viewOf(pane, run.kind);
       view.toEnd = !!run.source && run.source.from === view;
-      this.showLive(pane, run);
+      this.showLive(pane, run, checkedHash);
     }
     if (run.source) run.source.from = null;
   },
@@ -832,15 +932,16 @@ Object.assign(ScholiumRunner, {
       this.paintSaved(pane);
       // the annotation tab: extra wishes and Annotate until it shows a session; then words to the session, with Annotate
       // again beside the send button; while its run goes or waits, ■
+      let placeholder;
       if (tab === "annotate") {
         const has = !!pane.annot.shownConv;
-        pane.input.placeholder = this.text(has || pane.busy ? "annotFollowUpHint" : "annotExtraHint");
+        placeholder = this.text(has || pane.busy ? "annotFollowUpHint" : "annotExtraHint");
         // again over the paper's Scholium annotations, of a session here or not
         pane.annotGo.textContent = this.text(has || pane.annot.own > 0 ? "redoTitle" : "annotateThis");
         this.show(pane.annotGo, !pane.busy);
         this.show(pane.send, has || pane.busy);
       } else {
-        pane.input.placeholder = this.text((pane.turns && !pane.question && !running) || (busy && !asking) ? "followPlaceholder" : "askPlaceholder");
+        placeholder = this.text((pane.turns && !pane.question && !running) || (busy && !asking) ? "followPlaceholder" : "askPlaceholder");
         this.show(pane.annotGo, false);
         this.show(pane.send, true);
       }
@@ -849,7 +950,11 @@ Object.assign(ScholiumRunner, {
       this.paintQueue(pane);
       this.paintPapers(pane);
       this.paintQuote(pane);
-      this.fitInput(pane);
+      // Changes to the text, width and font have their own handlers. A progress update needs only the button.
+      if (placeholder !== pane.input.placeholder || !pane.unbox || !parseFloat(pane.input.style.height)) {
+        pane.input.placeholder = placeholder;
+        this.fitBox(pane);
+      } else this.paintSend(pane);
     } catch (e) {}
   },
 

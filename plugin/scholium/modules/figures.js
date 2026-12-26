@@ -11,7 +11,7 @@ Object.assign(ScholiumRunner, {
   FIGURE_NAMES: new RegExp("(?:(?<![\\p{L}\\d])(fig(?:ure|ura)?s?|abb(?:ildung(?:en)?)?|рис(?:ун\\p{L}+)?|tab(?:le|elle|leau|la|ela|ellen|leaux)?s?|табл(?:иц\\p{L}*)?)\\.?"
                            + "|(?<![意试試企])([图圖図]|그림)|(?<![代发發外])(表|표))"
                            + "\\s*((?:[a-z]\\.?)?\\d+(?:\\.\\d+)?|[ivx]{1,5}(?![\\p{L}]))(?:\\s?[a-h](?![\\p{L}]|\\s*\\d))?"
-                           + "((?:\\s*(?:,|、|，|&|~|-|–|and|und|et|or|to|bis|和|与|與|及|至|到|と|и|y|e)\\s*\\d+(?:\\.\\d+)?(?:[a-h](?![\\p{L}]))?)*)", "giu"),
+                           + "((?:\\s*(?:,|、|，|&|~|-|–|and|und|et|or|to|bis|和|与|與|及|至|到|と|и|y|e)\\s*[a-z]?\\d+(?:\\.\\d+)?(?:[a-h](?![\\p{L}]))?)*)", "giu"),
 
   // words that a question about a picture has, also without its number ("I don't understand this figure"). Not 意图, 图像编码
   // or 图神经网络, "figure out", an abbreviation, a risk (риски)
@@ -45,17 +45,25 @@ Object.assign(ScholiumRunner, {
 
   // those of a list that some words name (图 2, fig. 3a, Table II, Figs. 1 and 2, 图 2-4), the first place of each
   figuresNamed(words, list) {
-    const keys = [];
-    for (const m of String(words || "").matchAll(this.FIGURE_NAMES)) {
-      const kind = m[3] || /^(?:tab|табл)/i.test(m[1] || "") ? "table" : "figure", before = String(words).slice(0, m.index);
+    const keys = [], text = String(words || "").replace(/[*_]+/g, " ");
+    for (const m of text.matchAll(this.FIGURE_NAMES)) {
+      const kind = m[3] || /^(?:tab|табл)/i.test(m[1] || "") ? "table" : "figure";
+      const before = text.slice(Math.max(0, m.index - 48), m.index), first = this.moreFigures(before, m[4]);
       // 图 2-3 is a figure of a thesis when the paper has one of that number, else two figures
-      const pair = /^\s*[-–]\s*(\d+)/.exec(m[5] || ""), one = pair && this.figureKey(kind, `${m[4]}-${pair[1]}`);
+      const pair = /^\s*[-–]\s*(\d+)/.exec(m[5] || ""), one = pair && this.figureKey(kind, `${first}-${pair[1]}`);
       if (one && list.some(f => f.key === one)) { keys.push(one); continue; }
-      const numbers = [this.moreFigures(before, m[4])];
-      let last = m[4];
-      for (const n of String(m[5] || "").matchAll(/([^\d.]*?)(\d+(?:\.\d+)?)/g)) {
-        if (/[-–~至到]|\bto\b|\bbis\b/i.test(n[1])) for (let i = Number(last) + 1; i < Number(n[2]) && numbers.length < 10; i++) numbers.push(this.moreFigures(before, String(i)));   // Supplementary Figs. 1 and 2
-        numbers.push(this.moreFigures(before, last = n[2]));
+      const numbers = [first];
+      for (const n of m[5].matchAll(/([^\d.]*?)((?:(?<![a-z])[a-z])?\d+(?:\.\d+)?)/gi)) {
+        let next = this.moreFigures(before, n[2]);
+        if (/[-–~至到]|\bto\b|\bbis\b/i.test(n[1])) {
+          const from = /^([a-z]?)(\d+)$/i.exec(numbers[numbers.length - 1]);
+          const to = /^([a-z]?)(\d+)$/i.exec(next);
+          if (from && to && (!to[1] || from[1].toUpperCase() === to[1].toUpperCase())) {
+            for (let i = Number(from[2]) + 1; i < Number(to[2]) && numbers.length < 10; i++) numbers.push(from[1] + i);
+            next = from[1] + to[2];
+          }
+        }
+        numbers.push(next);
       }
       keys.push(...numbers.map(n => this.figureKey(kind, n)));
     }
@@ -68,21 +76,32 @@ Object.assign(ScholiumRunner, {
   async questionFigures(job, ctx) {
     const key = this.keyOf(job.att), out = this.outDir(key), dir = PathUtils.join(out, "figures");
     try {
+      // The question just verified the text and its index. A paper with no images needs no second PDF read.
+      const checked = this.citations.get(key);
+      if (job.textReady && !job.pre && job.pdfHash && checked?.pdfHash === job.pdfHash && !checked.listed.length) return null;
       const index = await this.loadCitations(key, null, job.path);
       const list = (index && index.listed) || [];
       if (!list.length || !job.scriptRun || !job.scriptRun.command) return null;
       const script = job.skill ? job.skill.script : await this.questionScript(job);
       if (!script || !(await IOUtils.readUTF8(script).then(s => s.includes("def figures_main"), () => false))) return null;
-      const words = [job.quote && job.quote.text, job.say].filter(Boolean).join("\n");
+      const question = job.say + (job.steered || "");
+      const words = [job.quote && job.quote.text, question].filter(Boolean).join("\n");
       const several = (job.paperFiles || []).length > 0;
-      const named = this.figuresNamed(words, list), about = named.length > 0 || this.FIGURE_WORDS.test(job.say) || String(job.say).search(this.FIGURE_NAMES) >= 0;
+      const named = this.figuresNamed(words, list), about = named.length > 0 || this.FIGURE_WORDS.test(question) || question.search(this.FIGURE_NAMES) >= 0;
       const args = ["figures", "--config", this.paperPath(key), "--sentences", PathUtils.join(out, "sentences.json"), "--out", dir];
       const env = await this.agentEnv(job.agent === "codex", job.home);
       // the script knows which images are of this PDF and these places: it is asked also when they are there, unless it drew
       // them all in this session
-      const ready = [], stamp = index.stamp || index.pdfHash, had = this.figuresDrawn.get(key);
-      const add = async () => { for (const f of named) if (await this.exists(PathUtils.join(dir, f.file))) ready.push({ label: f.label, path: PathUtils.join(dir, f.file) }); };
-      if (!several && had && had.done && had.hash === stamp) await add();
+      const ready = [], stamp = index.pdfHash + "|" + (index.stamp || ""), had = this.figuresDrawn.get(key);
+      const add = async () => {
+        const mark = await IOUtils.readUTF8(PathUtils.join(dir, "pdf.sha256")).catch(() => "");
+        if (mark.trim().split(/\s+/, 1)[0] !== index.pdfHash) return;
+        for (const f of named) {
+          const path = PathUtils.join(dir, f.file);
+          if (await this.exists(path)) ready.push({ label: f.label, path });
+        }
+      };
+      if (!several && named.length && had?.done && had.hash === stamp) await add();
       if (named.length > ready.length && !several) {
         ready.length = 0;
         const r = await this.preRunner(job, ctx, script, env)(args.concat(named.flatMap(f => ["--only", f.label])), this.FIGURE_MS, out, { stderr: "stdout" });
@@ -91,7 +110,7 @@ Object.assign(ScholiumRunner, {
         else await add();
       }
       this.drawFigures(key, stamp, { command: job.scriptRun.command, arguments: job.scriptRun.prefix.concat([script], args), workdir: out }, env);
-      return { dir, list, about, ready, several };
+      return { dir, list, about, ready, several, unavailable: !several && named.length > ready.length };
     } catch (e) {
       this.log("figures not prepared: " + e);
       return null;
@@ -121,6 +140,9 @@ Object.assign(ScholiumRunner, {
   figureLines(job, first = true) {
     const f = job.figures;
     if (!f || !f.list || (!first && !f.about)) return [];
+    if (f.unavailable) return [this.zh()
+      ? "未能核对这篇论文的图和表的图片。请直接查看当前 PDF，不要读取或贴出缓存的图片。无法查看时说明限制，不要猜测图中数据。"
+      : "Images of the figures and tables could not be verified. Check the current PDF directly. Do not read or embed cached images. If you cannot see the figure, say so and do not guess at its data."];
     const zh = this.zh(), codex = job.agent === "codex", names = f.ready.map(r => r.label).join(zh ? "、" : ", ");
     const list = f.list.slice(0, this.FIGURES_LISTED).map(x => (zh ? `${x.label}（p.${x.page}${x.unsure ? `；p.${x.unsure} 的那张没有图片` : ""}）${x.file}`
                                                                   : `${x.label} (p.${x.page}${x.unsure ? `; the one on p.${x.unsure} has no image` : ""}) ${x.file}`)).join(zh ? "；" : "; ");

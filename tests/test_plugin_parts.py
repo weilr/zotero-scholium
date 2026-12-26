@@ -134,6 +134,16 @@ const failed = h => Object.entries(h.log.writes).filter(([f]) => /conversations.
   facts.once = await goes([init, ...end], [init, ...end]);
   facts.wrote = await goes([init, finish, answer('{"applied": true}', false, 'z1'), ...end], [init, ...end]);
   facts.wish = await goes([init, ...end], [init, ...end], { extra: '这篇讲什么？' });
+  {
+    const { h, p } = await start(['WAIT'], { agent: 'codex' });
+    const pane = p.pane();
+    pane.input.type('只回答问题，不用批注'); h.runner.sendFromPane(pane, true); await settle(150);
+    const proc = h.log.codexProcs.find(o => o.sent.some(m => m.method === 'turn/start'));
+    proc.emit([coItem('completed', { type: 'agentMessage', id: 'm1', text: '这是回答。' }), turnDone({ id: 'U1', status: 'completed' })]);
+    await settle(1200);
+    facts.steered = { turns: h.log.codexTurns, steers: h.log.steers.length };
+    h.runner.stop();
+  }
   // an agent that ends before its own write again and again, with parts in the PDF: no finished annotation, but a failed one
   const logged = h => Object.entries(h.log.writes).filter(([f]) => /conversations.*\.jsonl$/.test(f)).flatMap(([, s]) => String(s).split('\n')).filter(l => l.includes('"scholium"')).map(l => JSON.parse(l))
     .filter(m => !['run', 'prompt', 'time'].includes(m.subtype)).map(m => [m.subtype, m.outcome || m.reason || m.count || null].filter(x => x !== null));
@@ -263,6 +273,10 @@ def test_an_annotation_that_ends_before_it_wrote_goes_on_once(facts):
     assert any("批注还没写完，自动继续" in s for s in g["said"])
     assert facts["once"]["runs"] == 2, "not again and again"
     assert facts["wrote"]["runs"] == 1 and facts["wish"]["runs"] == 1, "one that wrote, and one whose extra words may be a question"
+
+
+def test_a_steered_annotation_is_no_longer_an_unqualified_request_to_write(facts):
+    assert facts["steered"] == {"turns": 1, "steers": 1}
 
 
 def test_a_half_written_annotation_is_not_reported_as_finished(facts):

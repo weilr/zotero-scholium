@@ -238,7 +238,7 @@ Object.assign(ScholiumRunner, {
       const turn = log && log.turns[log.turns.length - 1];
       if (!turn) return false;
       if (turn.annotate) {
-        const said = log.entries.filter(e => e.kind === "prompt" && e.annotate).pop();
+        const said = this.runsOf(log.entries).filter(r => r.turn?.annotate).pop()?.turn;
         Object.assign(next, { annotate: true, say: "", extra: (said && said.extra) || "", conv: null, logged: false, turnAt: null, annotationQueue: null });
       } else Object.assign(next, { say: turn.user, quote: turn.quote || null, logged: true, retry: true });
     }
@@ -299,6 +299,9 @@ Object.assign(ScholiumRunner, {
   // record the end of one paper: its section keeps the outcome in short, the transcript has the rest
   finish(job, ok, summary, outcome, detail, answered = false) {
     this.endRun(this.runOfJob(job));
+    // A failed edit that never wrote its first line must not leave a truncated preview in the section.
+    const preview = job.edited && job.conv && !job.logPath;
+    if (preview) this.lastEntries.delete(this.convPath(this.keyOf(job.att), job.conv));
     const title = this.text(ok && job.compact ? "compactedTitle" : answered ? "answered" : ok ? "finished" : this.asking(job) ? "failedAsk" : "failedLine", job.title);
     // a chat's outcome is its state line's; an annotation's is its card, and a deletion's note before it goes
     if ((job.kind || "chat") === "chat") {
@@ -310,7 +313,7 @@ Object.assign(ScholiumRunner, {
     if (!this.focused() && !job.undone) this.notify(title, ok && !answered ? this.brief(summary) : summary || "", job);
     this.refresh();
     // the sections of the paper take what its log now says of the conversation; without a log, they draw the run ended
-    if (job.logPath && !job.logPending) {
+    if ((job.logPath || preview) && !job.logPending) {
       for (const pane of [...this.panes.values()]) {
         // a section that shows another conversation of the paper stays as it is
         if (!pane.keys.includes(this.keyOf(job.att))) continue;

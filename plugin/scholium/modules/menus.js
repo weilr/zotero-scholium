@@ -126,6 +126,7 @@ Object.assign(ScholiumRunner, {
   // the other papers of the next question go above the section's box, on the Chat tab; the conversation shown next keeps
   // them (showConversation)
   takePapers(pane, papers, key) {
+    if (pane.shownPath) this.showSelection(pane, null, []);
     Object.assign(pane, { others: papers.slice(), othersFor: "pending", preferKey: key, tab: "chat" });
     this.paintPane(pane);
   },

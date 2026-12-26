@@ -8,12 +8,12 @@ Object.assign(ScholiumRunner, {
     // /compact compacts the conversation shown, on whichever tab; it is no wish for an annotation
     const compact = typed ? /^\/compact(?:\s+([\s\S]*))?$/.exec(String(pane.input.value || "").trim()) : null;
     if (compact && pane.item) {
-      const view = this.viewOf(pane, pane.tab);
+      const view = this.viewOf(pane, tab), key = this.unsentKey(pane);
       this.compactFromPane(pane, (compact[1] || "").trim()).then(ok => {
-        if (ok) this.clearInput(pane);
+        if (ok) this.clearSent(pane, tab, compact[0], key);
         // nothing the agent could compact yet (no session of it there), while the paper is free: a word under the box says
         // so, the words stay
-        else if (!this.viewBusy(view)) this.sayUnderBox(pane, this.text("nothingToCompact"));
+        else if (this.unsentKey(pane) === key && !this.viewBusy(view)) this.sayUnderBox(pane, this.text("nothingToCompact"));
       }).catch(e => this.log("compact failed: " + e));
       return;
     }
@@ -38,7 +38,7 @@ Object.assign(ScholiumRunner, {
             if (!(await this.send(att, say, { kind: tab, conv: shownConv, quote, papers, steerTarget, from: view }))) return;
           }
           if (typed) this.clearSent(pane, tab, say, key);
-          if (quote && pane.quote === quote) this.setQuote(pane, null);
+          if (quote) this.sentQuote(quote);
         })
         .catch(e => this.log("steer failed: " + e))
         .finally(() => { if (pane.sending === say) pane.sending = null; });
@@ -56,7 +56,9 @@ Object.assign(ScholiumRunner, {
         }],
         [this.text("sendMessage"), "small", () => {
           if (!words()) return;
-          this.queueFromPane(pane, words(), { before: waiting[0], typed }).then(() => this.releaseQueue(waiting[0])).catch(e => this.log("message failed: " + e));
+          this.queueFromPane(pane, words(), { before: waiting[0], typed }).then(sent => {
+            if (sent) this.releaseQueue(waiting[0]);
+          }).catch(e => this.log("message failed: " + e));
         }]]);
       return;
     }
@@ -77,7 +79,7 @@ Object.assign(ScholiumRunner, {
       .then(sent => {
         if (!sent) return false;
         if (typed) this.clearSent(pane, tab, say, key);
-        if (quote && pane.quote === quote) this.setQuote(pane, null);
+        if (quote) this.sentQuote(quote);
         return true;
       })
       .finally(() => { if (pane.sending === say) pane.sending = null; });
@@ -127,11 +129,15 @@ Object.assign(ScholiumRunner, {
 
   // a question above the box in place of a dialog: its line and its buttons, each of which closes it first
   askInPlace(pane, line, choices) {
-    const doc = pane.doc, row = pane.confirmRow;
+    const doc = pane.doc, row = pane.confirmRow, key = this.unsentKey(pane);
     const text = doc.createElement("span");
     text.className = "scholium-confirm-text";
     text.textContent = line;
-    row.replaceChildren(text, ...choices.map(([label, cls, fn]) => this.paneButton(doc, label, () => { this.show(row, false); fn(); }, cls)));
+    row.replaceChildren(text, ...choices.map(([label, cls, fn]) => this.paneButton(doc, label, () => {
+      if (row.hidden || row.children[0] !== text || this.panes.get(pane.body) !== pane || this.unsentKey(pane) !== key) return;
+      this.show(row, false);
+      fn();
+    }, cls)));
     this.show(row, true);
   },
 
@@ -198,14 +204,16 @@ Object.assign(ScholiumRunner, {
     return `${pane.item.libraryID}/${pane.item.key}/${view.kind}/${agent}/${view.shownConv || ""}`;
   },
 
-  // the passage that goes with the next question of a section, null for none; it stays with the item when the section shows
-  // another one meanwhile
+  // The passage that goes with the next question, null for none.
   setQuote(pane, quote) {
-    const key = this.itemKey(pane);
-    if (key && quote) this.unsentQuotes.set(key, quote);
-    else this.unsentQuotes.delete(key);
     pane.quote = quote || null;
     this.paintQuote(pane);
+  },
+
+  // A send can finish after the box was closed or its conversation opened elsewhere.
+  sentQuote(quote) {
+    for (const [key, q] of this.unsentQuotes) if (q === quote) this.unsentQuotes.delete(key);
+    for (const p of this.panes.values()) if (p.quote === quote) this.setQuote(p, null);
   },
 
   // a section's item where it is shown: the library's item pane, or the side pane of a reader's tab, which is a place of
@@ -216,11 +224,29 @@ Object.assign(ScholiumRunner, {
     return pane.item ? `${pane.item.libraryID}/${pane.item.key}@${tab}` : "";
   },
 
-  // the other papers chosen for the next question, when a section goes on to another item or is closed
+  // A reader and the library may show the same chat. Each keeps its own selection when it goes elsewhere.
+  selectionKey(pane, path) { return this.itemKey(pane) + "/" + (path || ""); },
+  hasChatDraft(pane) { return !!pane.quote || this.unsent.has(this.unsentKey(pane, pane)); },
+
   keepPapers(pane) {
-    const key = this.itemKey(pane);
-    if (key && (pane.others || []).length) this.unsentPapers.set(key, { others: pane.others, othersFor: pane.othersFor });
-    else this.unsentPapers.delete(key);
+    if (!pane.item || pane.othersFor === undefined) return;
+    const key = this.selectionKey(pane, pane.othersFor === "pending" ? null : pane.othersFor);
+    if (pane.quote) this.unsentQuotes.set(key, pane.quote);
+    // After a comparison, [] means the user removed the last chip.
+    if (pane.others && (pane.others.length || this.hasChatDraft(pane) || (pane.entries || []).some(e => e.multi))) this.unsentPapers.set(key, pane.others);
+  },
+
+  showSelection(pane, path, papers) {
+    if (pane.othersFor === path) return;
+    if (pane.othersFor === "pending") { pane.othersFor = path; return; }
+    this.keepPapers(pane);
+    const key = this.selectionKey(pane, path);
+    // A reader selection made before this section opened takes precedence.
+    pane.quote = (pane.othersFor === undefined && pane.quote) || this.unsentQuotes.get(key) || null;
+    pane.others = (this.unsentPapers.get(key) || papers || []).slice();
+    pane.othersFor = path;
+    this.unsentQuotes.delete(key);
+    this.unsentPapers.delete(key);
   },
 
   keepUnsent(pane) {
@@ -233,7 +259,7 @@ Object.assign(ScholiumRunner, {
   setUnsent(key, words, from = null) {
     const had = this.unsent.get(key) || "";
     if (words) this.unsent.set(key, words);
-    else this.unsent.delete(key);
+    else this.forgetUnsent(key);
     for (const p of this.panes.values()) {
       if (p === from || p.input.value === words || this.unsentKey(p) !== key || p.input.value !== had) continue;
       p.input.value = words;
@@ -243,7 +269,7 @@ Object.assign(ScholiumRunner, {
     if (twin) {
       this.draftTwins.delete(key);
       this.draftTwins.delete(twin.other);
-      if (this.unsent.get(twin.other) === twin.text) this.unsent.delete(twin.other);
+      if (this.unsent.get(twin.other) === twin.text) this.forgetUnsent(twin.other);
     }
     this.draftsLater();
   },
@@ -258,6 +284,7 @@ Object.assign(ScholiumRunner, {
   swapUnsent(pane, before) {
     const after = this.unsentKey(pane);
     if (after === before) return;
+    this.show(pane.confirmRow, false);
     pane.input.value = this.unsent.get(after) || "";
     this.fitInput(pane);
   },

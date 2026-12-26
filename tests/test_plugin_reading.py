@@ -351,6 +351,14 @@ SCENARIOS = r"""
     const p = await h.pane(h.item1); await settle(40);
     h.selection(PASSAGE, 3, '4')[0].click(); await settle(30);
     facts.reveal.bare = p.pane().quote.page;
+    // An already visible pane has no scroll start for Zotero 7's smooth scroll helper to observe.
+    facts.scrollModes = {};
+    for (const version of ['7.0.7', '10.0.11']) {
+      await run((reader, details) => {
+        reader.zotero.version = version;
+        details.scrollToPane = async (id, behavior = 'smooth') => { facts.scrollModes[version] = behavior; };
+      });
+    }
   }
   // [#id] in an answer: a chip with the page, when sentences.json has the sentence; a card on hover with the page, Locate
   // and the sentence; an id it does not have stays text
@@ -758,6 +766,10 @@ def test_revealing_the_section(facts):
         assert r[k]["open"] is True and r[k]["quote"] == "4"
     assert r["scrollThrows"]["steps"] == [] and r["noScroll"]["steps"] == []
     assert r["bare"] == "4"
+
+
+def test_zotero_7_does_not_wait_for_a_scroll_that_may_never_start(facts):
+    assert facts["scrollModes"] == {"7.0.7": "instant", "10.0.11": "smooth"}
 
 
 def test_a_queued_row_steered_tells_the_agent_the_passage(facts):

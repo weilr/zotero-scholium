@@ -151,11 +151,14 @@ was shown; when it ends so again with parts in the PDF, its card says that it is
 For a question, the plugin checks the PDF and the full text against
 the SHA-256 hashes in `sentences.json`. It extracts missing text for a new session and refreshes stale text for
 both new questions and follow-ups. Extraction starts with the paper shown and has a total budget of 180 seconds.
-The prompt identifies scans so the agent can answer from the record and notes. The agent runs `status` as needed.
+If a PDF changes while the plugin prepares it, the question discards the old text or scan result and retries within
+the same time budget. The prompt identifies scans so the agent can answer from the record and notes. The agent runs
+`status` as needed.
 When a paper has figures or tables that `extract` found, a session's first question lists their images in `<out
 dir>/figures/`. Those that a question or its quoted passage names (three at most) are written before the agent starts, within
 15 s, by the skill's `figures`; Codex gets them with the message (`localImage`), Claude Code is told to open them. All others
-are drawn once a session while the agent works. A later question is told of them again when it is about a picture
+are drawn once a session while the agent works. If the plugin cannot verify a requested image against the current PDF,
+it asks the agent to check the PDF directly. A later question is told of the images again when it is about a picture
 (`FIGURE_WORDS`). With a copy of the skill of before `figures` nothing of this happens.
 A question is told to read the paper with the skill's `status` and `extract` and to write to Zotero only when it asks for that. A session
 that has not seen the paper's annotations of the tool is told how many there are and, when the plugin saw them
@@ -279,10 +282,10 @@ history and the annotation sessions are those of that PDF.
   into a box in place, with its words and its quote; ✓ or the send shortcut asks again, ✕ or Esc cancels, as does ✓ on
   words and a quote left as they were. The box keeps its words and quote when the conversation is drawn again, and
   closes when the question is gone or another conversation is shown.
-- The question and everything after it are replaced. **Undo** under the new question brings them back for six seconds,
-  until another message of the conversation starts, with the conversation's title, and stops the new answer without a
-  notice. An edited question that waits in the queue (every **Runs at once** taken) keeps **Undo** until it starts;
-  **Undo** takes it out of the queue. The Codex threads only the replaced
+- While an edit waits in the queue, the pane previews the change. **Undo** removes it from the queue. If you close
+  Zotero before the edit starts, the original conversation stays intact and the new words return as a draft.
+- Once the new run starts, the question and everything after it are replaced. **Undo** stops the new answer and
+  restores the original conversation and title for six seconds or until another message starts. The Codex threads only the replaced
   part used are archived at the next Codex run after the **Undo** window ends or the plugin stops; **Undo** archives
   those only the new part used, at the next Codex run.
 - The agent chosen answers. Each agent whose session went past the question goes back to its point before it: Claude
@@ -304,11 +307,15 @@ history and the annotation sessions are those of that PDF.
   briefly; a sentence without a position in `sentences.json` opens its page. A number that `sentences.json` does
   not have stays as written. When a paper is extracted again and its sentences differ, the new ones are numbered after the
   earlier ones, which stay in the file (`earlier`), so that earlier answers cite the same sentences.
+  New answers record the PDF's SHA-256 in the local conversation log. After you replace the PDF, their old sentence
+  and figure references stay as text, including in newly saved notes. A click on a link still on screen checks the file
+  again. Older logs without a hash continue to use the attachment's current index.
 - Figures and tables: words in an answer that name one of the paper's figures or tables (`Fig. 3`, `Figure 3a`,
   `Table II`, `图 3`, `表 2`) are underlined and work as a citation chip does: a card with the page, **Locate ↗** and the
   caption, and a click opens the reader at the figure. The place is where `extract` found it (`figures` in
-  `sentences.json`, the first place of a label), else its caption among the sentences; a label the paper does not
-  have, 示意图 2 or 代表 2 stay text. In a question about several papers, figure numbers stay plain text because
+  `sentences.json`), or the first matching caption if it occurs earlier or the image is missing. A label the paper does not
+  have, 示意图 2 or 代表 2 stay text. `补充图1` means Figure S1 and `扩展数据图1` means Figure E1, even when the paper
+  also has a Figure 1. In a question about several papers, figure numbers stay plain text because
   the same number can occur in more than one paper. Sentence citations still refer to the first paper.
 - Pictures: a Markdown image in an answer (`![text](path)`, the path in `<…>` when it has spaces) shows a local
   picture file (PNG, JPEG, GIF, WebP, BMP, SVG, AVIF) by an absolute path, a `file:///` address or a path relative to
@@ -317,7 +324,8 @@ history and the annotation sessions are those of that PDF.
   leaves its text; a web image is not loaded (its address stays a link), nor a file of a shared folder (`\\server\…`).
   A saved note gets the pictures too (up to 20, each up to 15 MB), as Zotero keeps those pasted into a note; one that
   cannot be read, or in a group library whose files you cannot edit, is there by its name; so is, in a group library, one
-  from outside `<data dir>/scholium/`.
+  from outside `<data dir>/scholium/`. When a new PDF's index replaces the original, the old answers keep the names of
+  extracted figures and tables in place of the new file's pictures.
 
 **Annotations tab**
 
@@ -353,15 +361,18 @@ history and the annotation sessions are those of that PDF.
   once ("Press Esc again to stop") and stops on a second press within three seconds on the same run; with a layer
   open, Esc closes the layer first. The line under the box names the send shortcut. Words typed and not sent are
   kept for each tab and conversation, for 60 days also when Zotero is closed (`scholium/drafts.json` in the data
-  directory); the words of a message whose agent is not found go back to the box.
+  directory). The plugin retries a failed draft save once. When a plugin update finishes, the last save from the
+  previous version can refresh untouched drafts. Words you have changed or cleared stay as you left them.
+  The words of a message whose agent is not found go back to the box.
 - A message sent while the agent answers is queued or steers the answer under way, as the follow-up behavior on
   the settings page says; the opposite shortcut does the other for one message: Ctrl+Enter when Enter sends,
   else Ctrl+Shift+Enter. A steered message joins the answer under way without stopping it (Codex's
   `turn/steer`); Claude Code does not support steering, and its follow-ups always queue.
 - Queued messages are listed at the top of the box, one line each, at most three tenths of the pane high: ⠿ drags one
   to another place, a click on its text shows it whole, ↪ (**Steer**) sends it into the answer under way, 🗑
-  (**Delete**) deletes it (**Undo** for five seconds), and ⋯ offers **Edit message** (back to the box) and **Turn off
-  queueing** (the setting becomes Steer). When an answer ends, the first queued message is sent, marked "Sending".
+  (**Delete**) deletes it (**Undo** for five seconds), and ⋯ offers **Edit message** and **Turn off queueing**.
+  Editing returns the message, its selected papers and its quote to the box. If the draft in the box uses a different
+  selection, both messages stay in place. When an answer ends, the first queued message is sent, marked "Sending".
   After a stop the queue is held: "Queue paused because you interrupted" with ▶ (**Resume**), and each row offers ▶
   (**Send**); a new message sent meanwhile asks whether to **Clear queue** or **Send message** first. A queued message
   that could not be sent is marked ⚠ with ↻ (**Retry**), and the queue waits until it is retried, edited or deleted;
@@ -374,9 +385,8 @@ history and the annotation sessions are those of that PDF.
   closed, with the passage and its page quoted above the box, and clears the selection, with the cursor in the box; the
   icon ✕ removes the quote. It appears in PDF readers only, not in EPUB or snapshot readers. The message tells the
   agent that the user quotes that passage of page N, counted in the PDF as in `sentences.txt` and the citation chips,
-  with the page's label where it differs; the box and the transcript show the label, the transcript above the user's
-  words. The section drawn for another item has no quote; back at the first one, the quote not sent yet is there again, as
-  are the words and the other papers of a question.
+  with the page's label where it differs. The box and the transcript show the label. While Zotero is open, switching
+  items or chats keeps the quoted passage and selected papers with the draft in that conversation.
 - Asking about an annotation: the context menu of one highlight or underline offers **Ask Scholium** about its text, that of
   an area (Zotero's *Select area* tool) about its picture. Zotero's image of the area is copied to `<out dir>/figures/`
   (drawn first when there is none), shown small above the box and in the transcript, attached to the message for Codex and
@@ -458,7 +468,8 @@ Once a check has ended, **Copy** puts its lines on the clipboard as plain text, 
 Scholium and Zotero and the operating system. **Report a problem** runs the check when none was run, copies the same with
 the last five failures of the last 14 days (from the runs' logs: the time, the agent and the error) and opens the bug
 report's form on GitHub with the three versions filled in; the rest is pasted by hand. In both texts home folders are
-`~` and the data directory `<Zotero data>`, and PDF file names, mail addresses and keys are left out.
+`~`, the data directory `<Zotero data>` and configured agent folders `<config>`. The plugin also masks PDF names,
+mail addresses, common credentials, cookies and URL query values. Review the text before posting it.
 
 While Zotero is in front, a notice in the corner of the window appears when a paper starts and when it
 ends, and closes by itself; while Zotero is in the background, a system notification reports the end
@@ -470,8 +481,9 @@ When a run fails on the connection to the agent's service (a timeout, a lost con
 overloaded or failing server) before the agent has used any tool, the paper is tried again after 10, 30 and 60
 seconds, which the state line counts down (**Try now** ends the wait), and the failed try's line goes once the next one
 begins; it waits at the head of the queue meanwhile (its conversation's later messages behind it), and ■ ends the
-wait. The transcript
-and the log keep the failed try.
+wait. The transcript and the log keep the failed try. A retry includes any follow-up instructions and quoted text
+that Codex accepted during the turn. If the plugin receives a tool result, even without the corresponding start
+event, it leaves the decision to retry to you.
 
 When the agent reports that the usage limit is reached, that agent's runs with that configuration wait, and with them a message queued
 behind the interrupted run in its conversation; the other agent's runs go on. The interrupted paper stays

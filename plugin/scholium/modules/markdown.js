@@ -24,9 +24,9 @@ Object.assign(ScholiumRunner, {
         code.textContent = body.join("\n");
         pre.append(code);
         out.push(pre);
-      } else if ((m = /^\s{0,3}(#{1,6})\s+(.*?)(\s+#+)?\s*$/.exec(line))) {
+      } else if ((m = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(line))) {
         const h = doc.createElement("h" + m[1].length);
-        this.inlineMarkdown(doc, h, m[2]);
+        this.inlineMarkdown(doc, h, m[2].replace(/\s#+\s*$/, "").trimEnd());
         out.push(h);
         i++;
       } else if (this.markdownRule(line)) {
@@ -268,7 +268,7 @@ Object.assign(ScholiumRunner, {
   // <sup>…</sup> as subscript and superscript (other tags stay text). A link shows its text with the address as tooltip; the
   // transcript and the profile preview open web and zotero: addresses on a click (followLinks). A $ opens a formula before a
   // non-space and closes one after a non-space that no digit follows, so that prices stay text.
-  inlineMarkdown(doc, parent, text, inLink = false) {
+  inlineMarkdown(doc, parent, text, inLink = false, block = parent) {
     const re = new RegExp([
       "`([^`\\n]+)`",                                  // 1 code
       "\\$\\$([^$]+?)\\$\\$",                          // 2 formula set apart
@@ -292,7 +292,7 @@ Object.assign(ScholiumRunner, {
     while ((m = re.exec(text))) {
       // stars and underscores that mark nothing stay in the text around them
       const marked = m[7] !== undefined ? this.emphasis(text, m.index, m[7], ends) : null;
-      if (m[8] !== undefined || (m[7] !== undefined && !marked)) continue;
+      if (m[8] !== undefined || (m[7] !== undefined && !marked) || (m[19] !== undefined && (inLink || !this.cites?.figures?.size))) continue;
       let before = m.index > at ? text.slice(at, m.index) : "", open = "";
       // an opening bracket right before citations stays with them
       if (m[12] !== undefined && this.cites) {
@@ -306,11 +306,12 @@ Object.assign(ScholiumRunner, {
         continue;
       }
       if (m[19] !== undefined) {
-        const word = m[17] || m[18], number = this.moreFigures(text.slice(0, m.index), m[19]);
-        let f = !inLink && this.paperFigure(word, number), shown = m[0];
+        // The prefix and label may be in different elements: Supplementary **Fig. 1**.
+        const word = m[17] || m[18], number = this.moreFigures(this.figurePrefix(block), m[19]);
+        let f = this.paperFigure(word, number), shown = m[0];
         const dash = m[19].search(/[-–]/);
         if (!f && dash > 0) {   // figures 2-4: the first one
-          f = !inLink && this.paperFigure(word, number.replace(/[-–].*$/, ""));
+          f = this.paperFigure(word, number.replace(/[-–].*$/, ""));
           shown = m[0].slice(0, m[0].lastIndexOf(m[19]) + dash);
         }
         at = re.lastIndex = m.index + shown.length;
@@ -332,8 +333,8 @@ Object.assign(ScholiumRunner, {
       at = re.lastIndex;
       if (m[13] !== undefined) {
         const el = doc.createElement(m[13]);
-        this.inlineMarkdown(doc, el, m[14], inLink);
         parent.append(el);
+        this.inlineMarkdown(doc, el, m[14], inLink, block);
         continue;
       }
       if (m[12] !== undefined) {
@@ -363,7 +364,7 @@ Object.assign(ScholiumRunner, {
       if (marked) {
         let into = parent;
         for (const tag of marked.tags) { const el = doc.createElement(tag); into.append(el); into = el; }
-        this.inlineMarkdown(doc, into, text.slice(m.index + marked.mark.length, marked.end), inLink);
+        this.inlineMarkdown(doc, into, text.slice(m.index + marked.mark.length, marked.end), inLink, block);
         at = re.lastIndex = marked.end + marked.mark.length;
         continue;
       }
@@ -449,15 +450,24 @@ Object.assign(ScholiumRunner, {
 
   // Keep the last 20 indexes. Redraws check the files' timestamps and sizes; a question about to reuse text
   // passes the PDF path and verifies the contents even if a replacement kept its timestamp.
-  async loadCitations(key, libraryID = Zotero.Libraries.userLibraryID, pdf = null) {
+  async loadCitations(key, libraryID = Zotero.Libraries.userLibraryID, pdf = null, checkedHash = null) {
     if (!key) return;
     const path = PathUtils.join(this.outDir(key), "sentences.json");
+    const reads = this.citationReads.get(key) || { started: 0, shown: 0 };
+    this.citationReads.set(key, reads);
+    const order = ++reads.started;
+    let verified;
     try {
       const stat = await IOUtils.stat(path);
       const file = pdf || await this.attOf(libraryID, key).getFilePathAsync();
       const source = await IOUtils.stat(file);
       const stamp = [file, source.lastModified, source.size, stat.lastModified, stat.size].join("|");
       let entry = this.citations.get(key);
+      // Sync can replace both the PDF and its index without changing either file's size or timestamps.
+      if (pdf && entry?.pdfHash && entry.stamp === stamp) {
+        checkedHash = checkedHash || await this.fileHash(file);
+        if (entry.pdfHash !== checkedHash) entry = null;
+      }
       if (!entry || entry.stamp !== stamp) {
         const raw = await IOUtils.readUTF8(path);
         let data;
@@ -471,17 +481,20 @@ Object.assign(ScholiumRunner, {
           entry = { stamp, map, figures: this.paperFigures(data.figures, map), listed: this.figureList(data.figures, map), pdfHash: data.pdf_sha256, textHash: data.text_sha256, rules: data.rules || 0 };
         } else entry = { stamp, map };   // a malformed index is retried when it changes
       }
-      if (entry.pdfHash && (pdf || entry !== this.citations.get(key)) && entry.pdfHash !== await this.fileHash(file)) {
-        this.citations.delete(key);
-        return;
-      }
-      this.citations.delete(key);
-      this.citations.set(key, entry);
-      if (this.citations.size > 20) this.citations.delete(this.citations.keys().next().value);
+      if (entry.pdfHash && (pdf || entry !== this.citations.get(key)) && entry.pdfHash !== (checkedHash || await this.fileHash(file))) return;
+      verified = entry;
       return entry;
     } catch (e) {
-      this.citations.delete(key);
       if (e.name !== "NotFoundError") this.log("sentences not read: " + e);
+    } finally {
+      // A slow earlier read (including a failure) must not undo a newer result or repopulate a stopped plugin.
+      if (this.citationReads.get(key) === reads && order > reads.shown) {
+        reads.shown = order;
+        if (order === reads.started) this.citationReads.delete(key);
+        this.citations.delete(key);
+        if (verified) this.citations.set(key, verified);
+        if (this.citations.size > 20) this.citations.delete(this.citations.keys().next().value);
+      }
     }
   },
 
@@ -495,7 +508,8 @@ Object.assign(ScholiumRunner, {
   // an answer for another program: a citation as the pages it names, [p.4], without the ids only this section reads
   citedText(text) {
     const map = this.cites && this.cites.map;
-    return String(text).replace(/([ \t]*)((?:\[#\d{1,6}\][ \t]*)*\[#\d{1,6}\])/g, (all, space, ids) => {
+    // Try a run of spaces only at its start, even when no citation follows a wide column.
+    return String(text).replace(/(?<![ \t])([ \t]*)(\[#\d{1,6}\](?:[ \t]*\[#\d{1,6}\])*)/g, (all, space, ids) => {
       const cited = [...ids.matchAll(/\d+/g)].map(m => map && map.get(Number(m[0]))).filter(Boolean);
       const pages = [...new Set(cited.map(s => s.page))];
       return pages.length ? `${space}[${pages.map(p => this.text("pageRef", p)).join(", ")}]` : "";
@@ -535,11 +549,12 @@ Object.assign(ScholiumRunner, {
 
   // fn with the paper's citations and figures, and `base`: the folder a relative image path in an answer starts from
   // (the conversation's own, where its agent ran)
-  withCites(key, fn, base = null, multi = false) {
+  withCites(key, fn, base = null, multi = false, pdfHash = null) {
     const before = this.cites, beforeBase = this.imageBase;
     const c = key && this.citations.get(key);
     // Sentence ids refer to the primary paper. Bare figure numbers do not identify a paper in a comparison.
-    this.cites = c ? { key, map: c.map, figures: multi ? null : c.figures } : null;
+    this.cites = c && pdfHash && pdfHash !== c.pdfHash ? { key, map: new Map(), stale: true }
+      : c ? { key, map: c.map, figures: multi ? null : c.figures, pdfHash: c.pdfHash } : null;
     this.imageBase = base;
     try { return fn(); } finally { this.cites = before; this.imageBase = beforeBase; }
   },
@@ -558,6 +573,7 @@ Object.assign(ScholiumRunner, {
   // a chip's (or a named figure's) card on hover, and the place in the reader on a click; from the keyboard: the card
   // while it has the focus (not a click's focus, nor the window's coming back to it), Enter or Space locates
   citeTarget(chip, key, s) {
+    if (this.cites?.pdfHash) s = { ...s, pdfHash: this.cites.pdfHash };
     chip.addEventListener("mouseenter", () => this.openCiteCard(chip, key, s));
     chip.addEventListener("mouseleave", () => { const pane = this.paneOf(chip); if (pane) this.citeAway(pane); });
     chip.addEventListener("click", () => { this.locate(key, s).catch(e => this.log("locate failed: " + e)); });
@@ -616,6 +632,13 @@ Object.assign(ScholiumRunner, {
     const pane = [...this.panes.values()].find(p => p.keys.includes(key) && p.item);
     const att = pane && this.attOf(pane.item.libraryID, key);
     if (!att) return;
+    if (s.pdfHash) {
+      const file = await att.getFilePathAsync().catch(() => null);
+      if (!file || s.pdfHash !== await this.fileHash(file).catch(() => null)) {
+        this.sayUnderBox(pane, this.text("citationStale"));
+        return;
+      }
+    }
     const pageIndex = s.page - 1;
     // next: the rest of a sentence that goes on over the page break
     try { await Zotero.Reader.open(att.id, s.rects ? { position: Object.assign({ pageIndex, rects: s.rects }, s.next ? { nextPageRects: s.next } : {}) } : { pageIndex }); }

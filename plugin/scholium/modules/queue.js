@@ -45,6 +45,7 @@ Object.assign(ScholiumRunner, {
     }
     for (const [i, j] of jobs.entries()) {
       Object.assign(j, { own: own[i], extra, agent, annotate: true, asking: false, kind: "annotate", annotationQueue: { rows: queues[i] }, from });
+      if (from?.pane?.item?.key === j.att.key) j.typedAt = j.att.key;   // wishes entered on the PDF's own row
       await this.place(j);
     }
     // another annotation may have been queued for a paper meanwhile
@@ -127,16 +128,23 @@ Object.assign(ScholiumRunner, {
   // from, whose list goes to its end as their run starts, unless they wait)
   async send(item, say, opts = {}) {
     if (!item || (!say && !opts.compact)) return false;
+    // The blank chat is a destination too. If its first turn is starting, its id may arrive during resolve().
+    const fresh = opts.conv === null && opts.from && opts.from.kind === "chat" && opts.from.othersFor !== undefined;
+    const starting = fresh && this.paneRun(opts.from);
     const job = await this.resolve(item);
     if (!job) {
       Services.prompt.alert(Zotero.getMainWindow(), this.text("headline"), this.text(this.pdfAttachments([item]).length ? "noFile" : "noPdf"));
       return false;
     }
     const kind = opts.kind === "annotate" ? "annotate" : "chat", confirmation = opts.confirmation || null;
+    const validEdit = () => {
+      const edit = opts.conv && this.replaced.get(`${this.keyOf(job.att)}/${opts.conv}`);
+      return !this.stopped && (opts.replacement ? edit === opts.replacement && !edit.restoring : !edit?.submitting);
+    };
     const validConfirmation = () => !confirmation || (this.heldConfirmationCurrent(confirmation)
       && confirmation.held.confirmation === confirmation && !confirmation.job && confirmation.key === this.keyOf(job.att)
       && confirmation.conv === opts.conv && confirmation.kind === kind);
-    if (!validConfirmation() || (opts.steerTarget && !opts.steerTarget())) return false;
+    if (!validEdit() || !validConfirmation() || (opts.steerTarget && !opts.steerTarget())) return false;
     // words to the annotation tab write annotations, which a group's library the user cannot edit does not take; a
     // question there is answered
     if (kind === "annotate" && !opts.compact && !this.writable(job.att)) {
@@ -146,7 +154,7 @@ Object.assign(ScholiumRunner, {
     if (!opts.compact && !this.localApiReady()) return false;
     // the run of another conversation of the paper, and that of the other tab, leave it free; a compaction, a retry or an
     // edited question is no message to queue
-    const conv = kind !== "chat" ? undefined : opts.conv || await this.currentConv(this.keyOf(job.att));
+    const conv = kind !== "chat" ? undefined : fresh ? (starting && starting.conv) || null : opts.conv || await this.currentConv(this.keyOf(job.att));
     const busy = this.busy(this.keyOf(job.att), kind, conv), pane = opts.from && opts.from.pane;
     if (pane && pane.item) job.typedAt = pane.item.key;   // the item of the section they were typed in: the paper or its PDF
     if (busy && (opts.compact || opts.retry || opts.edited)) return false;
@@ -178,13 +186,17 @@ Object.assign(ScholiumRunner, {
     if (opts.compact) Object.assign(job, { conv: opts.conv, agent: kind === "annotate" ? this.convAgent(opts.conv) : job.agent });
     await this.place(job);
     if (opts.steerTarget && (!opts.steerTarget() || job.conv !== opts.conv)) return false;
-    if (!validConfirmation() || (confirmation && job.conv !== confirmation.conv)) return false;
+    if (!validEdit() || !validConfirmation() || (confirmation && job.conv !== confirmation.conv)) return false;
     if (job.compact && !job.resume) return false;
     if (this.busy(this.keyOf(job.att), kind, kind === "chat" ? job.conv : undefined)) return false;
     // ahead of a held queue it is sent past (Send message), else where a conversation's message goes
     const ahead = opts.before ? this.queue.indexOf(opts.before) : -1;
     if (confirmation) confirmation.job = job;   // accepted: later view changes do not revoke this job's exact report
     else if (!opts.retry && !opts.compact && job.conv) this.heldBack.delete(`${this.keyOf(job.att)}/${job.conv}`);
+    if (opts.replacement) {
+      opts.replacement.submitting = false;
+      this.submittingEdits.delete(opts.replacement.editor);
+    }
     this.enqueue([job], ahead >= 0 ? ahead : this.conversationAt());
     if (!this.active.has(job)) job.from = null;   // it waits for a free place: the user may read on meanwhile
     return true;
@@ -217,7 +229,7 @@ Object.assign(ScholiumRunner, {
     for (const item of [att.parentItemKey, att.key].filter(Boolean)) {
       const k = conv => `${att.libraryID}/${item}/chat//${conv}`, text = this.unsent.get(k(from));
       if (!text) continue;
-      this.unsent.delete(k(from));
+      this.forgetUnsent(k(from));
       if (!this.unsent.get(k(to))) this.unsent.set(k(to), text);
       this.draftsLater();
     }
@@ -226,6 +238,23 @@ Object.assign(ScholiumRunner, {
   // a job that did not start: its words go back to its box; an annotation's wishes, with the words queued for its session
   // to come, to its tab, drawn again unless what ended the job stays on it
   handBack(job, redraw = true) {
+    if (job.edited && !job.logPath) {
+      const id = `${this.keyOf(job.att)}/${job.conv}`, r = this.replaced.get(id);
+      if (this.queue.some(q => q.qid && this.queueKey(q) === this.queueKey(job))) this.heldQueues.add(this.queueKey(job));
+      this.endReplaced(id);
+      if (r && r.writeFailed && r.editor) {
+        const pane = [...this.panes.values()].find(p => p.shownPath === r.path && p.item.key === job.typedAt);
+        if (pane) {
+          this.keepEdit(pane.body, r.editor.id, r.editor);
+          this.sayUnderBox(pane, this.text("editNotSent"));
+          return;
+        }
+      }
+      if (r && r.editor && r.editor.draft) {
+        this.addDraft(r.editor.draft, job.say);
+        return;
+      }
+    }
     if (!job.annotate) return this.giveBack(job);
     const queued = job.conv ? [] : this.queue.filter(j => j.qid && (j.kind || "chat") === "annotate" && !j.conv && this.keyOf(j.att) === this.keyOf(job.att));
     this.queue = this.queue.filter(j => !queued.includes(j));
@@ -423,8 +452,19 @@ Object.assign(ScholiumRunner, {
   editQueued(pane, qid) {
     const i = this.queuedAt(qid);
     if (i < 0) return;
-    const [job] = this.queue.splice(i, 1);
-    const typed = String(pane.input.value || "").trim();
+    const job = this.queue[i], typed = String(pane.input.value || "").trim();
+    if (!this.shownQueued(pane, job)) return;
+    if (pane.tab === "chat") {
+      // One box has one selection. Never merge two messages about different papers or passages.
+      const papers = job.papers || pane.others || [];
+      if ((typed || pane.quote) && (!this.samePapers(papers, pane.others || [])
+          || JSON.stringify(this.quoteOf(job.quote)) !== JSON.stringify(this.quoteOf(pane.quote)))) {
+        this.sayUnderBox(pane, this.text("queuedDraftConflict"));
+        return;
+      }
+      pane.others = papers.slice();
+    }
+    this.queue.splice(i, 1);
     pane.input.value = typed ? job.say + "\n\n" + typed : job.say;
     if (job.quote && !pane.quote) this.setQuote(pane, job.quote);
     this.keepUnsent(pane);
@@ -534,7 +574,7 @@ Object.assign(ScholiumRunner, {
       made.typed = [];
       for (const [k, text] of [...this.unsent]) {
         if (!k.endsWith("/" + made.conv)) continue;
-        this.unsent.delete(k);
+        this.forgetUnsent(k);
         if (!made.typed.includes(text)) made.typed.push(text);
       }
     }

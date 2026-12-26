@@ -29,7 +29,7 @@ Object.assign(ScholiumRunner, {
       if (await this.textThere(key, index, txt) === "current") return false;
       const agent = this.agent(), home = this.configDir(agent);
       const configured = this.pathTyped(this.getPref(agent + "Path"));
-      if (configured ? !(await this.exists(configured)) : agent === "claude" && !(await this.autoClaude())) return false;   // Codex's copies are not asked for their versions for this
+      if (configured ? !(await this.programFile(configured)) : agent === "claude" && !(await this.autoClaude())) return false;   // Codex's copies are not asked for their versions for this
       const runner = await this.scriptProgram(), skill = runner && runner.command ? await this.skillFor(agent, home) : null;
       if (!skill || mine.stopped) return false;
       made = !(await this.exists(out));

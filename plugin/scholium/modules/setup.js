@@ -34,6 +34,10 @@ Object.assign(ScholiumRunner, {
   // after the first one's result
   canSteer(agent) { return agent === "codex"; },
 
+  samePapers(a, b) {
+    return a.length === b.length && a.every((p, i) => p.key === b[i].key && p.library === b[i].library);
+  },
+
   // whether the box or a queued message can go into the turn the tab shows
   steerable(pane, job = null) {
     const run = this.paneRun(pane);
@@ -45,7 +49,7 @@ Object.assign(ScholiumRunner, {
     // A steer carries words only. A change of papers (including their order) needs its own turn.
     if (run.kind === "chat") {
       const papers = run.source.papers || [], next = job ? job.papers || papers : pane.others || [];
-      if (papers.length !== next.length || papers.some((p, i) => p.key !== next[i].key || p.library !== next[i].library)) return false;
+      if (!this.samePapers(papers, next)) return false;
     }
     // a turn being stopped takes no more words
     const current = run.current;
@@ -58,6 +62,8 @@ Object.assign(ScholiumRunner, {
     const running = this.paneRun(pane);
     try { await running.current.steer(this.said({ say, quote })); }
     catch (e) { this.log("steer refused: " + e); return false; }
+    // An extra instruction may have changed an annotation into a question.
+    if (running.annotation) running.source.whole = false;
     const mark = Object.assign({ type: "scholium", subtype: "steer", text: say }, quote ? { quote } : {});
     if (running.log) await this.appendLog({ logPath: running.log }, [JSON.stringify(mark)]);
     if (this.alive(running)) {
@@ -209,18 +215,24 @@ Object.assign(ScholiumRunner, {
     if (view.pane) this.sayUnderBox(view.pane, this.text(outcome));
   },
 
+  // The agents run without a shell. A folder or npm's Windows launcher cannot be used as the program.
+  async programFile(path) {
+    if (Services.appinfo.OS === "WINNT" && /\.(cmd|bat|ps1)$/i.test(path)) return false;
+    return (await this.exists(path)) && !(await this.isFolder(path));
+  },
+
   // claude.exe directly (the npm shim is a .cmd file, which cannot be started without a shell): the one set on the
   // settings page, else the one found
   async findClaude() {
     const configured = this.pathTyped(this.getPref("claudePath"));
-    if (configured) return (await this.exists(configured)) ? configured : null;
+    if (configured) return (await this.programFile(configured)) ? configured : null;
     return this.autoClaude();
   },
 
   // an agent's program for a run (last: where it was a moment ago), or null. A Codex that is being replaced is not given up
   // for an older copy, which may not read its config.toml
   async programNow(agent, last = null) {
-    const path = last && (await this.exists(last)) ? last : agent === "codex" ? await this.findCodex() : await this.findClaude();
+    const path = last && (await this.programFile(last)) ? last : agent === "codex" ? await this.findCodex() : await this.findClaude();
     if (!path || (await this.placeholder(path))) return null;
     const was = this.programsSeen.get(agent), found = this.codexFound;
     const version = agent === "codex" && found && found.path === path ? found.version : null;
@@ -296,7 +308,9 @@ Object.assign(ScholiumRunner, {
   // what the setup check says of a program that is not there
   async programMissing(say, agent) {
     if (await this.beingReplaced(agent)) return say(agent, "unknown", this.text("checkUpdating"));
-    return say(agent, "bad", this.text(this.getPref(agent + "Path") ? "checkProgramGone" : "checkNoProgram", agent));
+    const path = this.pathTyped(this.getPref(agent + "Path"));
+    if (path && (await this.exists(path))) return say(agent, "bad", this.text("checkProgramFile", agent + (Services.appinfo.OS === "WINNT" ? ".exe" : "")));
+    return say(agent, "bad", this.text(path ? "checkProgramGone" : "checkNoProgram", agent));
   },
 
   // claude.exe where it is usually installed, or on the agent's PATH (agentPath)
@@ -309,7 +323,7 @@ Object.assign(ScholiumRunner, {
     if (win && appData) candidates.push(PathUtils.join(appData, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", exe));
     if (home) candidates.push(PathUtils.join(home, ".local", "bin", exe), PathUtils.join(home, ".claude", "local", exe));
     if (!win) candidates.push("/opt/homebrew/bin/claude", "/usr/local/bin/claude", "/usr/bin/claude");
-    for (const c of candidates) if ((await this.exists(c)) && !(await this.placeholder(c))) return c;
+    for (const c of candidates) if ((await this.programFile(c)) && !(await this.placeholder(c))) return c;
     return this.onPath([exe]);
   },
 
@@ -325,7 +339,7 @@ Object.assign(ScholiumRunner, {
   // the codex executable: the one set on the settings page, else the one found
   async findCodex() {
     const configured = this.pathTyped(this.getPref("codexPath"));
-    if (configured) return (await this.exists(configured)) ? configured : null;
+    if (configured) return (await this.programFile(configured)) ? configured : null;
     return this.autoCodex();
   },
 
@@ -354,7 +368,7 @@ Object.assign(ScholiumRunner, {
     if (onPath) candidates.push(onPath);
     let best = null;
     for (const path of new Set(candidates)) {
-      if (!(await this.exists(path))) continue;
+      if (!(await this.programFile(path))) continue;
       const version = await this.codexVersion(path);
       if (version && (!best || this.newer(version, best.version))) best = { path, version };
     }
@@ -384,7 +398,8 @@ Object.assign(ScholiumRunner, {
   async setupCheck(onLine) {
     const lines = [];
     const say = (id, state, text, action = null) => {
-      const line = { id, state, label: this.text("checkLabel", id), text };
+      // The configuration may be renamed or removed before the user copies the displayed result.
+      const line = { id, state, label: this.text("checkLabel", id), text, reportText: this.redacted(text) };
       if (action) line.action = Object.assign({ label: this.text(action.kind === "localApi" ? "checkTurnOn" : action.repair ? "checkRepair" : "checkInstall") }, action);
       lines.push(line);
       try { if (onLine) onLine(line); } catch (e) { this.log("setup check line not shown: " + e); }
@@ -407,7 +422,7 @@ Object.assign(ScholiumRunner, {
   async setupReport(lines) {
     const marks = { ok: "✓", bad: "✗", unknown: "–" };
     return [`Scholium ${this.version} · Zotero ${Zotero.version} · ${await this.osName()}`]
-      .concat((lines || []).map(l => `${marks[l.state] || marks.unknown} ${l.label}: ${this.redacted(l.text)}`)).join("\n");
+      .concat((lines || []).map(l => `${marks[l.state] || marks.unknown} ${l.label}: ${l.reportText ?? this.redacted(l.text)}`)).join("\n");
   },
 
   // the operating system and its version
@@ -682,7 +697,7 @@ Object.assign(ScholiumRunner, {
       for (const dir of dirs) {
         let path;
         try { path = PathUtils.join(dir, name); } catch (e) { continue; }   // a relative folder
-        if (await this.exists(path)) return path;
+        if (await this.programFile(path)) return path;
       }
     }
     return null;

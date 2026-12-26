@@ -18,6 +18,7 @@ Object.assign(ScholiumRunner, {
       }
       running.current = ctx.current = { key, proc, cancelled: false };
       try { return await this.readOutput(proc, ms); }
+      catch (e) { if (!ctx.current.cancelled) throw e; return null; }   // a closed pipe on Stop is no reason to start the agent
       finally { running.current = null; }
     };
   },
@@ -114,24 +115,28 @@ Object.assign(ScholiumRunner, {
                            main ? { main: [Number(main[1]), Number(main[2])] } : {}, parts ? { parts } : {});
     };
     const other = this.extracting.get(k);
+    // An in-place replacement can keep the path, date and size. A foreground job already checked its own PDF.
+    const hash = pdf && ((ctx.job?.path === pdf && ctx.job.pdfHash) || this.fileHash(pdf).catch(() => null));
     if (other) {
       other.waited = true;
       // ■, which finds no process of this run to kill, or the time this run has ends the wait
       const running = ctx.running || {};
-      let timer = null;
+      let timer = null, changed = pdf && other.pdf && other.pdf !== pdf;
       const waited = await Promise.race([
-        other.catch(() => null),
+        Promise.all([other, other.hash, hash]).then(([result, before, now]) => {
+          if (pdf && other.pdf && (!before || before !== now)) changed = true;
+          return result;
+        }, () => null),
         new Promise(resolve => { running.onStopAsked = () => resolve("stopped"); if (running.stopAsked) resolve("stopped"); }),
         new Promise(resolve => { timer = setTimeout(() => resolve("late"), ms); })]);
       clearTimeout(timer);
       running.onStopAsked = null;
       if (waited === "stopped") return { cancelled: true };
       // An earlier text can survive a failed extract. Share the result, not whatever file was left behind.
-      const relinked = pdf && other.pdf && other.pdf !== pdf;
-      if (waited && waited !== "late" && !waited.cancelled && !relinked) return waited;
+      if (waited && waited !== "late" && !waited.cancelled && !changed) return waited;
       // Retry a failed prefetch or an extraction of another file within the original time limit.
       const left = ms - (Date.now() - began);
-      if ((other.ahead || relinked) && !ctx.ahead && waited !== "late" && !other.late && left > 1000) {
+      if ((other.ahead || changed) && !ctx.ahead && waited !== "late" && !other.late && left > 1000) {
         if (this.extracting.get(k) === other) this.extracting.delete(k);
         return this.preExtract(run, ctx, k, left, pdf);
       }
@@ -156,6 +161,7 @@ Object.assign(ScholiumRunner, {
     })();
     mine.ahead = !!ctx.ahead;
     mine.pdf = pdf;
+    mine.hash = hash;
     this.extracting.set(k, mine);
     try { return await mine; }
     finally { if (this.extracting.get(k) === mine) this.extracting.delete(k); }
@@ -303,10 +309,10 @@ Object.assign(ScholiumRunner, {
       const exists = await this.exists(txt);
       const under = this.extracting.get(k);
       // a session that goes on without a text extracts none, unless the PDF that could not be read is another file now
-      const changed = !f && !!job.unread && job.unread !== (await this.pdfStamp(job.path));
+      const changed = !f && (job.pdfChanged || (!!job.unread && job.unread !== (await this.pdfStamp(job.path))));
       if (job.resume && !exists && !changed && !(under && !under.ahead)) continue;
       if (exists) {   // also while it is made anew: when that fails, the one that is there serves
-        const index = await this.loadCitations(k, null, f ? f.pdf : job.path);
+        const index = await this.loadCitations(k, null, f ? f.pdf : job.path, f ? null : job.pdfHash);
         const there = await this.textThere(k, index, txt);
         if (there) {   // an older one serves when it cannot be made anew
           if (f) f.sentences = true;

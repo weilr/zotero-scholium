@@ -73,6 +73,12 @@ const chat = h => Object.entries(h.log.writes).filter(([f]) => /conversations\/c
     await ask(p); replace(h, runs); runs.extract = ['boom', 1]; await ask(p, '再看');
     return { extracts: extracts(h), two: seen(h, 1), prompt: h.log.stdin[1] };
   });
+  await scenario('same stamp', async () => {
+    const { h, p, runs } = await make();
+    h.log.writes[PDF] = 'old'; await ask(p);
+    h.log.writes[PDF] = 'new'; runs.extract = ['boom', 1]; await ask(p, '再看');
+    return { extracts: extracts(h), two: seen(h, 1), prompt: h.log.stdin[1] };
+  });
   // a scan (exit 3) that got a text layer, the box clicked as a user does
   await scenario('ocr', async () => {
     const { h, p, runs } = await make(); runs.extract = ['{"error": "no text layer"}', 3];
@@ -107,3 +113,9 @@ def test_it_is_told_once(facts):
     assert not facts["third"]["three"]["told"] and facts["third"]["unread"] == 2
     assert facts["direct"]["extracts"] == facts["focus"]["extracts"] == 2, "extracted again only for the new file"
     assert facts["focus"]["ready"] == 2 and "sentences.txt，直接读它" in facts["focus"]["prompt"] and "运行 extract 读取正文" in facts["extract fails"]["prompt"]
+
+
+def test_a_changed_pdf_with_the_same_size_and_date_gets_a_second_try(facts):
+    attempt = facts["same stamp"]
+    assert attempt["extracts"] == 2 and attempt["two"]["told"]
+    assert "运行 extract 读取正文" in attempt["prompt"]

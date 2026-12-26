@@ -408,6 +408,44 @@ const answered = (session, text = '新回答') => [ev({ type: 'system', subtype:
                          runs: runs(), replaced: h.runner.replaced.size, other: h.runner.job && h.runner.job.key, calls: h.log.calls.length };
     h.runner.cancel(); await settle(300);
   }
+  // An edit waiting for a free slot has a preview, but the saved conversation still contains every turn.
+  for (const how of ['quitFirst', 'quitLater', 'update', 'changed', 'begin']) {
+    const conv = 'claude-20261001-120000', dir = '/data/scholium/drafts.json';
+    const logs = { [CLAUDE_CONV]: CLAUDE3, [INDEX]: JSON.stringify({chat:conv, titles:{[conv]:'问题1'}}) };
+    const h = harness({ logs, scripts: [['HOLD', ...answered('Busy')], answered('Edited')] });
+    const r = h.runner;
+    r.start('x');
+    await r.send(h.item2, 'Busy', { kind:'chat' }); await settle(250);
+    const pane = (await h.pane(h.item1)).pane(); await settle(100);
+    const at = how === 'quitLater' || how === 'update' ? 1 : 0;
+    await r.editTurn(pane, r.runsOf(pane.entries)[at].prompt, 'Revised', null);
+    await settle(150);
+    const f = { waiting: r.queue.some(j => j.edited), intact: h.log.writes[CLAUDE_CONV] === CLAUDE3,
+                preview: (await r.readLog('ATT1', conv)).turns.map(t => t.user) };
+    if (how === 'changed' || how === 'begin') {
+      const extended = CLAUDE3 + claudeTurn(4, 'u4');
+      if (how === 'changed') h.log.writes[CLAUDE_CONV] = extended;
+      h.log.release(); await settle(800);
+      f.extended = h.log.writes[CLAUDE_CONV] === extended;
+      f.sent = h.log.stdin.length;
+      f.turns = (await r.readLog('ATT1', conv)).turns.map(t => t.user);
+      f.draft = pane.input.value;
+      r.stop();
+    } else {
+      r.stop(how === 'update'); await settle(200);
+      f.after = h.log.writes[CLAUDE_CONV] === CLAUDE3;
+      f.title = JSON.parse(h.log.writes[INDEX]).titles[conv];
+      const next = harness({ logs: { ...ours(h), [dir]: h.log.writes[dir] || '{}' }, prefs: Object.fromEntries(h.store),
+                             scripts: [answered('New'), answered('Edited')] });
+      next.zotero.ScholiumPendingEdits = h.zotero.ScholiumPendingEdits;
+      next.runner.start('x', how === 'update'); await settle(900);
+      const back = (await next.pane(next.item1)).pane(); await settle(150);
+      f.draft = back.input.value;
+      f.turns = (await next.runner.readLog('ATT1', conv)).turns.map(t => t.user);
+      next.runner.stop();
+    }
+    facts[how] = f;
+  }
   // ✓ once the conversation has started a run meanwhile: the box stays with its words, ✓ off while it runs
   {
     const h = harness({ logs: { [CLAUDE_CONV]: CLAUDE3 }, scripts: [['WAIT']] });
@@ -523,7 +561,7 @@ const answered = (session, text = '新回答') => [ev({ type: 'system', subtype:
   // a cut that cannot be written leaves the conversation's title as it was
   {
     const h = harness({ logs: { [CLAUDE_CONV]: CLAUDE3, [INDEX]: JSON.stringify({ current: {}, titles: { 'claude-20261001-120000': '问题1' }, annotation: {} }) },
-                        failLogWrites: (path, text, o) => !(o && o.mode) && text === '' });
+                        failLogWrites: (path, text, o) => !(o && o.mode) && text.includes('第一问改了') });
     h.runner.start('x');
     const p = await h.pane(h.item1);
     await settle(60);
@@ -531,7 +569,7 @@ const answered = (session, text = '新回答') => [ev({ type: 'system', subtype:
     const view = h.runner.viewOf(pane, 'chat');
     const sent = await h.runner.editTurn(view, h.runner.runsOf(view.entries)[0].prompt, '第一问改了', null);
     await settle(100);
-    facts.cutFails = { sent, title: (await h.runner.index('ATT1')).titles['claude-20261001-120000'],
+    facts.cutFails = { queued: sent, draft: pane.input.value, title: (await h.runner.index('ATT1')).titles['claude-20261001-120000'],
                        saved: JSON.parse(h.log.writes[INDEX]).titles['claude-20261001-120000'], same: h.log.writes[CLAUDE_CONV] === CLAUDE3,
                        replaced: h.runner.replaced.size, calls: h.log.calls.length };
   }
@@ -682,12 +720,12 @@ const answered = (session, text = '新回答') => [ev({ type: 'system', subtype:
     const view = h.runner.viewOf(pane, 'chat');
     const log = await h.runner.readLog('ATT1', 'claude-20261001-120000');
     const starts = log.turns.map(t => t.start);
-    h.runner.send = async () => true;
     await h.runner.editTurn(view, h.runner.runsOf(view.entries)[1].prompt, '新问题二', null);
-    await settle(100);
+    await settle(500);
     const written = h.log.writes[CLAUDE_CONV] || '';
     const lines = written.split('\n').filter(Boolean).map(l => JSON.parse(l));
-    facts.oldRunLine = { starts, first: old(1).length, runs: lines.filter(l => l.subtype === 'run').length, last: lines.at(-1).subtype,
+    const at = lines.findIndex(l => l.subtype === 'run' && l.user === '新问题二');
+    facts.oldRunLine = { starts, first: old(1).length, runs: lines.slice(0, at).filter(l => l.subtype === 'run').length, last: lines[at - 1]?.subtype,
                          kept: written.startsWith(old(1)) };
   }
   // a box being edited stays, with its words and its cursor, when its conversation is drawn again: an annotation of the
@@ -917,7 +955,28 @@ def test_a_turn_is_the_questions_only_with_its_own_words(facts):
 
 
 def test_a_cut_that_fails_keeps_the_title(facts):
-    assert facts["cutFails"] == {"sent": False, "title": "问题1", "saved": "问题1", "same": True, "replaced": 0, "calls": 0}
+    assert facts["cutFails"] == {"queued": True, "draft": "第一问改了", "title": "问题1", "saved": "问题1", "same": True, "replaced": 0, "calls": 0}
+
+
+@pytest.mark.parametrize("case", ["quitFirst", "quitLater"])
+def test_quitting_with_an_edit_waiting_keeps_the_history_and_returns_the_draft(facts, case):
+    f = facts[case]
+    assert f["waiting"] and f["intact"] and f["after"] and f["title"] == "问题1"
+    assert f["preview"] == ([] if case == "quitFirst" else ["问题1"])
+    assert f["turns"] == ["问题1", "问题2", "问题3"] and f["draft"] == "Revised"
+
+
+def test_an_update_hands_an_edit_over_without_truncating_the_file_first(facts):
+    f = facts["update"]
+    assert f["waiting"] and f["intact"] and f["after"]
+    assert f["turns"] == ["问题1", "Revised"] and f["draft"] == ""
+
+
+def test_a_waiting_edit_applies_only_to_the_conversation_it_read(facts):
+    f = facts["begin"]
+    assert f["intact"] and f["sent"] == 2 and f["turns"] == ["Revised"]
+    f = facts["changed"]
+    assert f["extended"] and f["sent"] == 1 and f["draft"] == "Revised"
 
 
 def test_editing_the_first_question_starts_a_new_session(facts):

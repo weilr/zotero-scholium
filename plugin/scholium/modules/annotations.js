@@ -112,8 +112,8 @@ Object.assign(ScholiumRunner, {
   // which tells a reader nothing; the words before it end with a full stop
   withoutNone(text) {
     const s = String(text), own = [this.text("warningsLabel"), this.text("warningsNone")].map(w => String(w || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    const m = new RegExp(`([，,；;]?)\\s*(?:剩[余餘]警告|remaining warnings${own[0] ? "|" + own[0] : ""})\\s*[:：]\\s*(?:无|無|none${own[1] ? "|" + own[1] : ""})\\s*[。.]?\\s*$`, "i").exec(s);
-    const before = m ? s.slice(0, m.index).trimEnd() : "";
+    const m = new RegExp(`(?:剩[余餘]警告|remaining warnings${own[0] ? "|" + own[0] : ""})\\s*[:：]\\s*(?:无|無|none${own[1] ? "|" + own[1] : ""})\\s*[。.]?$`, "i").exec(s.trimEnd());
+    const before = m ? s.slice(0, m.index).trimEnd().replace(/[，,；;]$/, "").trimEnd() : "";
     if (!before) return s;
     return /[\p{L}\p{N}\])）”"]$/u.test(before) ? before + (/[\u3040-\u30ff\u3400-\u9fff]/.test(before.slice(-12)) ? "。" : ".") : before;
   },

@@ -63,10 +63,11 @@ Object.assign(ScholiumRunner, {
       }
     } catch (e) {}
     try { if (section) section.open = true; } catch (e) {}
-    // Zotero 7's scrollToPane may not settle: a second at most
+    // Zotero 7's smooth scroll keeps polling animation frames after its timeout if the pane is already at the top.
     try {
       if (details && typeof details.scrollToPane === "function") {
-        await Promise.race([details.scrollToPane(this.paneID), Zotero.Promise.delay(1000)]);
+        const behavior = parseInt(Zotero.version, 10) === 7 ? "instant" : undefined;
+        await Promise.race([details.scrollToPane(this.paneID, behavior), Zotero.Promise.delay(1000)]);
       }
     } catch (e) {}
   },
@@ -182,6 +183,13 @@ Object.assign(ScholiumRunner, {
     try { p.off(); } catch (e) {}
     try { p.node.remove(); } catch (e) {}
     pane.popover = null;
+    if (p.name === "history" && this.chatTexts.size && !this.stopped) {
+      // Keep searches warm across a quick return, without holding the whole library's chat text until Zotero quits.
+      clearTimeout(this.searchIdle);
+      this.searchIdle = setTimeout(() => {
+        if (![...this.panes.values()].some(other => other.popover?.name === "history")) this.chatTexts.clear();
+      }, 60000);
+    }
     if (inside && p.anchor) { try { p.anchor.focus({ preventScroll: true }); } catch (e) {} }
     return true;
   },
@@ -690,14 +698,13 @@ Object.assign(ScholiumRunner, {
     pane.foldOpen = new Map();
     pane.tab = old ? old.tab : "chat";
     const pending = this.pendingQuote(pane, keys);
-    if (pending) { this.unsentQuotes.set(this.itemKey(pane), pending); pane.tab = "chat"; }
-    pane.quote = this.unsentQuotes.get(this.itemKey(pane)) || null;   // a quote is of the item it was chosen for (setQuote)
+    if (pending) pane.tab = "chat";
+    pane.quote = pending || null;
     // the other papers of a question about several: those Ask Scholium (N papers) chose, else the ones the item had, for
     // the conversation they were chosen for (showConversation)
-    const papers = this.pendingPapersOf(keys), kept = this.unsentPapers.get(this.itemKey(pane));
+    const papers = this.pendingPapersOf(keys);
     if (papers) Object.assign(pane, { others: papers.papers.slice(), othersFor: "pending", preferKey: papers.key, tab: "chat" });
-    else Object.assign(pane, kept ? { others: kept.others.slice(), othersFor: kept.othersFor }
-                                  : { others: [], othersFor: old && old.item === item ? old.othersFor : undefined });
+    else pane.others = [];
     // below the transcript, a message box as in a chat: a question or extra instructions for a new run, or a
     // follow-up; it grows with the text
     // the saved prompts above the chat's box (paintSaved)
@@ -760,7 +767,7 @@ Object.assign(ScholiumRunner, {
     this.watchFit(pane);
     this.watchOpen(pane);
     // the running paper's transcript at once; another conversation once its log is read (loadHistory)
-    for (const k of keys) for (const r of this.paperRuns(k)) if (r.kind === "annotate" || this.chosenNow(k, r)) this.showLive(pane, r);
+    for (const k of keys) for (const r of this.paperRuns(k)) if (r.entries?.length && (r.kind === "annotate" || this.chosenNow(k, r))) this.showLive(pane, r);
     this.paintPane(pane);
     if (old && old.savedEdit) this.editSaved(pane, old.savedEdit.at, old.savedEdit.draft());   // a saved prompt being edited stays, with its words
     // a passage or papers asked about before the section was drawn: the words to them go in the box

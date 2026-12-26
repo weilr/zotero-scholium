@@ -17,10 +17,11 @@ const make = async (extra = {}) => {
   // the script leaves the index that says of which PDF and text it is
   const S = h.runner.subprocess(), call = S.call; h.gate = null;
   S.call = async o => {
+    const version = sha256(h.log.writes['D:/Zotero/storage/ATT1/paper.pdf'] || 'PDF');
     const ran = await call.call(S, o);
     if (o.arguments.includes('extract') && h.gate) await h.gate;
     if (o.arguments.includes('extract') && h.log.writes[OUT + '/sentences.txt']) {
-      h.log.writes[OUT + '/sentences.json'] = sentenceCache({ sentences: [{ id: 1, page: 1, text: 'The bound holds.' }], text_sha256: sha256(h.log.writes[OUT + '/sentences.txt']) });
+      h.log.writes[OUT + '/sentences.json'] = sentenceCache({ pdf_sha256: version, sentences: [{ id: 1, page: 1, text: 'The bound holds.' }], text_sha256: sha256(h.log.writes[OUT + '/sentences.txt']) });
     }
     return ran;
   };
@@ -64,6 +65,19 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     const log = Object.entries(h.log.writes).filter(([f]) => /conversations\/chat.*jsonl$/.test(f)).map(([, s]) => s).join('');
     facts.fails = { extracts: extracts(h), agents: h.log.calls.length, said: log.includes('"said":"boom"'), other: log.includes("another run's") };
     p.pane().input.fire('focus'); await settle(100); facts.fails.after = extracts(h);
+    h.runner.stop();
+  }
+  for (const first of [0, 3]) {   // the file was replaced in place while the earlier result was being returned
+    const pdf = 'D:/Zotero/storage/ATT1/paper.pdf', runs = { extract: ['x', first], text: TEXT };
+    const { h, p } = await make({ logs: { [pdf]: 'PDF' }, scriptRuns: runs });
+    let release; h.gate = new Promise(r => { release = r; });
+    p.pane().input.fire('focus'); await settle(120);
+    h.log.writes[pdf] = 'new';
+    runs.extract = ['x', 0]; runs.text = TEXT.replace('The bound holds.', 'New conclusion.');
+    await ask(p);
+    const waited = h.runner.extracting.get('ATT1')?.waited;
+    release(); await settle(700);
+    facts['inPlace' + first] = { waited, extracts: extracts(h), prompt: h.log.stdin[0] };
     h.runner.stop();
   }
   for (const [name, extra, before] of [['tab', {}, async p => { p.pane().tabAnnotate.click(); await settle(20); }], ['noAgent', { claudeExists: false }, null],
@@ -136,6 +150,13 @@ def test_the_box_with_the_focus_gets_the_text_ready(facts):
     assert f["agents"] == 0 and f["logs"] == 0 and f["run"] is False, "no agent and no conversation"
     assert f["again"] == 1, "once"
     assert facts["asked"] == {"extracts": 1, "agents": 1, "text": True}, "the question has it"
+
+
+@pytest.mark.parametrize("first", [0, 3])
+def test_a_replacement_during_preparation_never_reuses_the_old_text_or_scan(facts, first):
+    f = facts["inPlace" + str(first)]
+    assert f["waited"] and f["extracts"] == 2
+    assert "New conclusion." in f["prompt"] and "The bound holds." not in f["prompt"] and "扫描件" not in f["prompt"]
 
 
 def test_a_question_sent_meanwhile_waits_for_it(facts):

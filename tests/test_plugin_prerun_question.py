@@ -47,6 +47,22 @@ const askBoth = async (h, popup) => {
   const facts = {};
   const valid = { [OUT + '/sentences.txt']: 'a\n', [OUT + '/sentences.json']: sentenceCache({
     sentences: [{ id: 1, page: 15, text: 'Figure 1: old' }], text_sha256: sha256('a\n') }) };
+  {
+    const h = harness(base({ logs: valid, scripts: [[init, ...ending('A [#1]')], [init, ...ending('B [#1]')]] }));
+    const digest = h.io.computeHexDigest;
+    let reads = 0;
+    h.io.computeHexDigest = async (path, algo) => {
+      if (path.endsWith('/paper.pdf')) reads++;
+      return digest(path, algo);
+    };
+    h.runner.start('x');
+    const p = await ask(h); await settle(600);
+    const first = reads;
+    p.pane().input.type('再说说'); p.pane().send.click(); await settle(600);
+    const chip = find(p.pane().list, 'scholium-cite');
+    facts.reads = { first, later: reads - first, page: chip?.getAttribute('data-page') };
+    h.runner.stop();
+  }
   for (const [name, runs, locale, logs] of [['ok', { extract: ['412 sentences\n', 0] }, 'zh-CN', {}],
                                             ['okEnglish', { extract: ['412 sentences\n', 0] }, 'en-US', {}],
                                             ['there', { extract: ['412 sentences\n', 0] }, 'zh-CN', valid],
@@ -348,6 +364,10 @@ def test_questions_only_reuse_complete_matching_files(facts):
 def test_a_waiter_never_uses_an_old_text_after_a_failed_extract(facts):
     assert facts["wait1"] == [None, None]
     assert facts["wait3"] == [{"scanned": True}] * 2
+
+
+def test_a_cached_paper_without_images_is_hashed_once_per_question(facts):
+    assert facts["reads"] == {"first": 1, "later": 1, "page": "15"}
 
 
 def test_a_follow_up_revalidates_the_pdf_even_at_the_same_timestamp(facts):

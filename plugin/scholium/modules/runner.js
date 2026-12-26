@@ -129,6 +129,7 @@ var ScholiumRunner = {
   maxRunsObserver: null,    // of the settings' runs at once
   paneID: null,
   citations: new Map(),     // attachment key -> the last 20 papers' verified sentence and figure indexes
+  citationReads: new Map(), // pending reads of the same attachment, in request order
   ownSkillReady: null,      // the promise of the plugin's own copy of the skill, looked at once a session (ownSkill)
   UNREAD: ["noTextLayer", "pdfPassword", "pdfDamaged"],   // why a PDF's text cannot be read, each a text of its own
   UPDATE_WAIT_S: 120,       // the longest a run waits for a program that is being replaced
@@ -143,11 +144,12 @@ var ScholiumRunner = {
   codexMcp: new Map(),      // a configuration's folder -> the names of its MCP servers to switch off in a Codex thread (codexServerNames)
   codexListed: new Set(),   // the folders whose servers Codex listed in this session, or for which the list after a run was tried
   codexRefresh: null,       // the Codex server listing them after a run
-  chatTexts: new Map(),     // the words of the conversations a search read: path -> { at, text }
+  chatTexts: new Map(),     // the words a search read: path -> { at, size, text, folded }
+  searchIdle: null,         // releases the search cache after history has stayed closed
   places: new Map(),        // where a conversation left while it was scrolled up was read: placeKey -> placeOf
   fontObserver: null,       // of Zotero's font size
-  unsentQuotes: new Map(),  // the passage that goes with the next question about an item, until it is sent (setQuote)
-  unsentPapers: new Map(),  // the other papers above the box of an item left meanwhile: { others, othersFor }
+  unsentQuotes: new Map(),  // the passage above the box of a conversation left meanwhile
+  unsentPapers: new Map(),  // the other papers of that box, including an explicit empty list
   codexRefused: new Set(),  // the names a thread refused as servers of config.toml, in this session, by folder (configKey)
   CODEX_LIST_MS: 10000,     // the longest a run waits for the servers' list, when Codex never listed them
   CHECK_MS: 10000,          // the longest the setup check waits for a program's answer
@@ -310,6 +312,7 @@ var ScholiumRunner = {
       checkNoProgram: agent => zh ? `未找到：安装 ${this.agentName(agent)}，或在上方指定它的程序。` : `Not found: install ${this.agentName(agent)}, or set its program above.`,
       checkUpdating: zh ? "正在更新，稍后再检查一次。" : "Being updated: check again in a moment.",
       checkProgramGone: zh ? "上方指定的程序不存在：改正路径，或清空以自动查找。" : "The program set above does not exist: correct the path, or clear it to find the program automatically.",
+      checkProgramFile: file => zh ? `请指定可执行文件 ${file}，或清空以自动查找。` : `Choose the ${file} executable, or clear the field to detect it automatically.`,
       checkSignedIn: zh ? "已登录。" : "Signed in.",
       checkSignedOut: agent => agent === "codex"
         ? (zh ? "还没有登录：在终端运行 codex login。" : "Not signed in: run codex login in a terminal.")
@@ -474,6 +477,7 @@ var ScholiumRunner = {
       queuedRemove: zh ? "删除" : "Delete queued message",
       queuedRemoved: zh ? "已删除" : "Deleted",
       queuedEdit: zh ? "编辑消息" : "Edit message",
+      queuedDraftConflict: zh ? "所选论文或引用不同，请先发送或清空当前草稿和引用。" : "Different papers or quote. Send or clear the current draft and quote first.",
       queueOff: zh ? "关闭排队" : "Turn off queueing",
       queuedFailedTip: zh ? "这条排队中的消息未能发送 · 重试、编辑或删除该消息以继续发送排队的消息"
                           : "This queued message could not be sent · Retry, edit, or delete it to continue the queue",
@@ -588,6 +592,7 @@ var ScholiumRunner = {
       // a page as a citation gives it: the quoted passage's and a cited sentence's chip
       pageRef: p => `p.${p}`,
       locate: zh ? "定位 ↗" : "Locate ↗",
+      citationStale: zh ? "无法核对原 PDF，已取消跳转。" : "Could not verify the original PDF. The link was not opened.",
       imageOpen: label => zh ? `${label}（点击放大）` : `${label} (click to enlarge)`,
       imageMissing: label => zh ? `〔图片无法显示：${label}〕` : `[Image not shown: ${label}]`,
       imageInNote: label => zh ? `〔图片：${label}〕` : `[Image: ${label}]`,

@@ -58,6 +58,13 @@ SCENARIOS = r"""
   }
   facts.english = (await run(good({ locale: 'en-US' }))).lines;
 
+  // A selected npm shim or installation folder exists, but cannot be launched directly as a program.
+  for (const [name, a, b] of [['shims', 'D:/bin/Claude.CMD', 'D:/bin/codex.ps1'], ['folders', 'D:/Claude', 'D:/Codex']]) {
+    const r = await run(good({ prefs: { 'extensions.scholium.claudePath': a, 'extensions.scholium.codexPath': b },
+                               present: name === 'shims' ? [a, b] : [], logs: { 'D:/Claude/claude.exe': '', 'D:/Codex/codex.exe': '' } }));
+    facts[name] = { lines: of(r, 'claude', 'codex'), auth: r.h.log.authCalls.length, servers: r.h.log.codexCalls.length };
+  }
+
   // the local API: off, with its button; the button turns it on
   {
     const h = setupHarness(good({ prefs: { 'httpServer.localAPI.enabled': false } }));
@@ -378,6 +385,14 @@ def test_codex_not_found(facts):
     assert facts["codexMissing"]["lines"] == [["codex", "bad", "Codex", "未找到：安装 Codex，或在上方指定它的程序。"]]
     assert facts["codexMissing"]["servers"] == 0
     assert facts["codexGone"]["lines"] == [["codex", "bad", "Codex", "上方指定的程序不存在：改正路径，或清空以自动查找。"]]
+
+
+@pytest.mark.parametrize("case", ["shims", "folders"])
+def test_the_setup_check_identifies_an_unusable_program_before_testing_sign_in(facts, case):
+    row = facts[case]
+    assert not row["auth"] and not row["servers"]
+    assert [line[:2] for line in row["lines"]] == [["claude", "bad"], ["codex", "bad"]]
+    assert all(line[0] + ".exe" in line[3] for line in row["lines"])
 
 
 def test_a_codex_server_that_does_not_answer_is_closed(facts):

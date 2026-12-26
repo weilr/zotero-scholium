@@ -48,6 +48,7 @@ var texts = h => {
     checkNoProgram: agent => `찾을 수 없음: ${h.name(agent)}를 설치하거나 위에서 프로그램을 지정하세요.`,
     checkUpdating: "업데이트 중입니다. 잠시 후 다시 확인하세요.",
     checkProgramGone: "위에서 지정한 프로그램이 없습니다. 경로를 고치거나, 비워 두어 프로그램을 자동으로 찾게 하세요.",
+    checkProgramFile: file => `실행 파일 ${file}을(를) 지정하거나 자동으로 찾도록 빈칸으로 두세요.`,
     checkSignedIn: "로그인됨.",
     checkSignedOut: agent => agent === "codex"
       ? "로그인되지 않음: 터미널에서 codex login을 실행하세요."
@@ -189,6 +190,7 @@ var texts = h => {
     queuedRemove: "대기열에 있는 메시지 삭제",
     queuedRemoved: "삭제됨",
     queuedEdit: "메시지 편집",
+    queuedDraftConflict: "선택한 논문이나 인용문이 다릅니다. 먼저 초안과 인용문을 보내거나 지우세요.",
     queueOff: "대기열 끄기",
     queuedFailedTip: "대기열에 있던 이 메시지를 보낼 수 없습니다 · 대기열을 계속 진행하려면 다시 시도하거나, 수정하거나, 삭제하세요",
     clearQueueAsk: n => `메시지를 보내시겠어요? 메시지를 보내려고 합니다. 이전에 대기열에 있는 메시지 ${n}개를 지울까요?`,
@@ -282,6 +284,7 @@ var texts = h => {
     citePage: p => `${p}페이지`,
     pageRef: p => `${p}쪽`,
     locate: "위치로 이동 ↗",
+    citationStale: "원본 PDF를 확인할 수 없어 링크를 열지 않았습니다.",
     imageOpen: label => `${label} (클릭하여 확대)`,
     imageMissing: label => `[이미지를 표시할 수 없음: ${label}]`,
     imageInNote: label => `[이미지: ${label}]`,

@@ -80,7 +80,16 @@ const runAt = p => { let k = 0; while (runTop(p, k + 1) <= place(p).top) k++; re
   for (const reopened of [false, true]) await scenario(reopened ? 'queuedReopened' : 'queuedNew', async () => {
     const { h, p } = await start({ scripts: [held(long(80), 'S1'), held('two', 'S1')] });
     await say(p, 'first'); await say(p, 'second', 60);
-    if (reopened) { await h.runner.openConv(p.pane(), { key: 'ATT1', id: p.pane().shownConv }); await settle(40); }
+    if (reopened) {
+      await h.runner.openConv(p.pane(), { key: 'ATT1', id: p.pane().shownConv }); await settle(40);
+      // Force a redraw while the next run is still checking the file and has no transcript yet.
+      const hash = h.runner.fileHash;
+      h.runner.fileHash = async function (path) {
+        this.fileHash = hash;
+        await this.showConversation(p.pane());
+        return hash.call(this, path);
+      };
+    }
     const go = h.runner.startPanes; let before = null;   // the reader goes up as soon as the answer is there
     h.runner.startPanes = function (run) { scroll(p, 300); before = place(p).top; return go.call(this, run); };
     h.log.release(); await settle(600);
@@ -100,6 +109,22 @@ const runAt = p => { let k = 0; while (runTop(p, k + 1) <= place(p).top) k++; re
     await open(h, p, A); await open(h, q, A); scroll(p, 500); scroll(q, 700);
     await say(p, 'my question');
     const a = place(p), b = place(q); h.runner.stop(); return { end: a.top === a.end, other: b.top };
+  });
+  await scenario('followUps', async () => {
+    const { h, p } = await start({ logs: two, scripts: [ok('first', 'S'), ok('second', 'S'), ok('third', 'S')] });
+    await open(h, p, A);
+    const pane = p.pane(), rows = () => pane.list.children, original = rows().slice();
+    const kept = () => original.filter((row, i) => row === rows()[i]).length;
+    const again = () => rows().map((row, i) => find(row, 'again') ? i : -1).filter(i => i >= 0);
+    await say(p, 'more');   // the open log
+    const first = [kept(), again()];
+    await say(p, 'go on');   // the same history parsed again, including the previous answer
+    const second = [kept(), again()];
+    const path = pane.shownPath;
+    h.log.writes[path] = h.log.writes[path].replaceAll('question 6', 'updated question');
+    await say(p, 'last');
+    const updated = textOf(rows()[6]).includes('updated question');
+    h.runner.stop(); return { first, second, updated, count: rows().length };
   });
   await scenario('secondTry', async () => {
     const lost = [init('S'), 'HOLD', ev({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'API Error: Connection error.', session_id: 'S' }), 'EXIT:1'];
@@ -122,6 +147,48 @@ const runAt = p => { let k = 0; while (runTop(p, k + 1) <= place(p).top) k++; re
     const { h, p } = await start({ logs: two });
     await open(h, p, A); scroll(p, runTop(p, 4) + 60); const left = runAt(p);
     await open(h, p, C); L.W = 600; await open(h, p, A); const r = { left, back: runAt(p) }; L.W = 300; h.runner.stop(); return r;
+  });
+  await scenario('longScroll', async () => {
+    const { h, p } = await start({ logs: { [CONVS + A + '.jsonl']: mklog('q', 'a').repeat(128) } });
+    const rows = p.pane().list.children;
+    rows[64].hidden = true;   // a failed try hidden by the next one
+    let reads = 0;
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect;
+      row.getBoundingClientRect = () => { reads++; return row.hidden ? { bottom: 0, height: 0 } : rect.call(row); };
+    }
+    const places = [63, 65, 110].map(i => {
+      reads = 0; scroll(p, runTop(p, i) + heightOf(rows[i]) / 2);
+      return { ...p.pane().place.place, reads };
+    });
+    h.runner.stop(); return places;
+  });
+  await scenario('switchWhileDrawing', async () => {
+    const { h, p } = await start();
+    const r = h.runner, make = r.entryNode;
+    h.log.writes[CONVS + A + '.jsonl'] = mklog('earlier', 'a lengthy answer').repeat(90);
+    h.log.writes[CONVS + C + '.jsonl'] = mklog('latest', 'just this one');
+    let drawn = 0, resume, pauseAt = 0;
+    r.entryNode = function (doc, entry) {
+      if (entry.text === 'a lengthy answer') drawn++;
+      return make.call(this, doc, entry);
+    };
+    r.HISTORY_SLICE_MS = 0;
+    h.zotero.Promise.delay = async ms => {
+      if (!ms && drawn && !resume) {
+        pauseAt = drawn;
+        await new Promise(resolve => { resume = resolve; });
+      }
+    };
+    const pending = open(h, p, A); await settle(200);
+    await open(h, p, C);
+    if (resume) resume();
+    await pending;
+    const switched = p.pane().shownConv === C && words(p.pane()).length === 1 && words(p.pane())[0].includes('just this one');
+    const cancelledAt = drawn;
+    await open(h, p, A);
+    const rows = words(p.pane()).filter(s => s.includes('a lengthy answer')).length;
+    h.runner.stop(); return { pauseAt, cancelledAt, switched, rows, drawn };
   });
   await scenario('closed', async () => {   // the element is out of the page before the plugin hears of it
     const connected = Object.getOwnPropertyDescriptor(El.prototype, 'isConnected'), closest = El.prototype.closest;
@@ -156,6 +223,13 @@ const runAt = p => { let k = 0; while (runTop(p, k + 1) <= place(p).top) k++; re
       out[k + ' far'] = 'text:' + r.excerpt(['zebra'], s.repeat(3000) + 'the ZEBRA stands here' + ' and more'.repeat(20));
     }
     return out;
+  });
+  await scenario('longExcerpt', async () => {
+    const r = harness().runner, fold = r.fold;
+    let calls = 0;
+    r.fold = function (s) { calls++; return fold.call(this, s); };
+    const near = r.excerpt(['zebra'], '中ﬁ🙂'.repeat(450) + 'ZEBRA');
+    return { near, calls, combined: r.excerpt(['zebra'], 'あｶﾞ'.repeat(900) + 'ZEBRA') };
   });
   await scenario('answers', async () => {
     const J = x => JSON.stringify(x) + '\n', run = { type: 'scholium', subtype: 'run', agent: 'claude', user: 'q', at: 1000 };
@@ -291,12 +365,28 @@ def test_the_users_own_words_go_to_the_end_where_they_were_sent(facts):
     assert facts["own"] == {"end": True, "other": 700}
 
 
+def test_follow_ups_keep_unchanged_rows_and_move_answer_again_to_the_new_tail(facts):
+    assert facts["followUps"] == {"first": [9, [10]], "second": [9, [11]], "updated": True, "count": 13}
+
+
 def test_the_librarys_place_and_a_readers_are_two(facts):
     assert facts["sections"] == {"reader": True, "back": 500}
 
 
 def test_the_place_is_the_run_read_whatever_its_height(facts):
     assert facts["width"] == {"left": 4, "back": 4}
+
+
+def test_scrolling_a_long_conversation_finds_the_visible_run_without_measuring_every_row(facts):
+    places = facts["longScroll"]
+    assert [(p["run"], p["into"]) for p in places] == [(63, 0.5), (65, 0.5), (110, 0.5)]
+    assert max(p["reads"] for p in places) < 16
+
+
+def test_large_histories_yield_and_stop_when_another_chat_opens(facts):
+    f = facts["switchWhileDrawing"]
+    assert 0 < f["pauseAt"] == f["cancelledAt"] < 90
+    assert f["switched"] and f["rows"] == 90 and f["drawn"] == f["pauseAt"] + 90
 
 
 def test_a_section_taken_out_of_the_page_keeps_its_place(facts):
@@ -315,6 +405,13 @@ def test_words_split_by_formatting_and_citations_are_found(facts):
 def test_the_excerpt_shows_the_words_found(facts):
     for name, near in facts["near"].items():
         assert "ZEBRA stands here" in near and near.startswith("text:…"), (name, near)
+
+
+def test_a_distant_hit_preserves_the_context_without_folding_every_character(facts):
+    hit = facts["longExcerpt"]
+    assert hit["near"] == "…" + "中ﬁ🙂" * 6 + "ZEBRA"
+    assert hit["combined"] == "…" + "あｶﾞ" * 8 + "ZEBRA"
+    assert hit["calls"] < 100
 
 
 def test_what_a_conversation_shows_is_searched(facts):

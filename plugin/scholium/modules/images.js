@@ -9,12 +9,12 @@ Object.assign(ScholiumRunner, {
   // number (19) and a panel's letter (20). Groups of inlineMarkdown's pattern
   // and 図 3, 圖 3, 그림 3, Abb. 3, Tabelle 2, Figura 3, Tableau 2, Рис. 3 in answers in other languages
   FIGURE_REF: "(?:(?<![A-Za-zА-Яа-я])([Ff]ig(?:ure|ura)?s?\\.?|FIG(?:URE)?S?\\.?|[Tt]ab(?:le|elle|ellen|leau|leaux|la|ela)s?|[Tt]abs?\\.|TABLES?|Abb(?:ildung(?:en)?|\\.)|[Рр]ис(?:ун[а-я]+|\\.)|[Тт]абл(?:иц[а-я]*|\\.))"
-              + "|(?:(?<![\\u4e00-\\u9fff])|(?<=[如见在从由与和及的中据照比较即参看見從與據參过過对對到于於以]))(图|圖|図|表|(?<![가-힣])(?:표|그림)))"
+              + "|(?:(?<![\\u4e00-\\u9fff])|(?<=[如见在从由与和及的中据照比较即参看見從與據參过過对對到于於以])|(?<=[补補]充(?:材料)?))(图|圖|図|表|(?<![가-힣])(?:표|그림)))"
               + "\\s*([A-Z]?\\d+(?:[.\\-–]\\d+)?|[A-Z]\\.\\d+|[IVX]{1,6}(?![A-Za-z]))(?!\\.?\\d)([a-z](?![A-Za-z]))?",
 
   // a caption's label at the start of a sentence: "Figure 3: …", "FIG. 3. …", "Table II. …", "图 3 …"; "Figure 3 shows …"
   // is none, nor is "图 3 所示 …" (CAPTION_RE of the script)
-  CAPTION: new RegExp("^\\s*((?:[Ee]xtended\\s+[Dd]ata|EXTENDED\\s+DATA|[Ss]uppl(?:ementary|emental|\\.)?|SUPPL(?:EMENTARY|EMENTAL|\\.)?)\\s+)?"
+  CAPTION: new RegExp("^\\s*((?:[Ee]xtended\\s+[Dd]ata|EXTENDED\\s+DATA|[Ss]uppl(?:ementary|emental|\\.)?|SUPPL(?:EMENTARY|EMENTAL|\\.)?)\\s+|(?:[补補]充(?:材料)?|扩展数据|擴展數據)\\s*)?"
                       + "(TABLEAU|TABELLE|TABELA|TABLA|ABB(?:ILDUNG)?\\.?|РИС(?:УНОК)?\\.?|ТАБЛ(?:ИЦА)?\\.?|[Ff][Ii][Gg](?:[Uu][Rr][EeAa])?[Ss]?\\.?|[Aa]bb(?:ildung)?\\.?|[Tt][Aa][Bb](?:[Ll][Ee]|elle|leau|la|ela)?\\.?|[Рр]ис(?:унок)?\\.?|[Тт]абл(?:ица)?\\.?|[图圖図表표]|그림)"
                       + "\\s*([A-Z]?\\d+(?:[.\\-–]\\d+)?|[A-Z]\\.\\d+|[IVX]{1,6}(?![A-Za-z]))(?![.\\-–]?\\d)"
                       + "(?!\\s*(?:所[示展]|给出|給出|列出|展示|显示|顯示|表明|说明了|說明了|描述了|比较了|比較了|对比了|對比了|汇总了|匯總了|总结了|總結了|反映[了出]|描绘了|描繪了|绘制了|繪製了|可以|可知|则|則|(?:分别|分別|进一步|進一步)(?:为|為|是|给出|給出|显示|顯示|展示|表示|对应|對應|列出|描述|说明|說明|比较|比較|表明)|(?:[左右上下][侧側图圖半边邊方]|中间|中間)(?:部分)?(?:为|為|是|给出|給出|显示|顯示|展示|表示|所示)|可见|可見|中(?![国國文心间間])|是|为|為|的|[和与與及]\\s*(?:[图圖表]|\\d)|は|に|の|を|が|と|から|에|은|는|을|의|과|와))"
@@ -30,6 +30,17 @@ Object.assign(ScholiumRunner, {
     return (/^(?:t|табл|表|표)/i.test(String(word)) ? "table " : "figure ") + String(number).replace(/–/g, "-").toUpperCase();
   },
 
+  // Only the last few words can qualify a figure. Read across emphasis without flattening the whole paragraph.
+  figurePrefix(node, limit = 48) {
+    const children = node.childNodes || node.children;
+    if (!children?.length) return (node.textContent || "").slice(-limit);
+    let text = "";
+    for (let i = children.length - 1; i >= 0 && text.length < limit; i--) {
+      text = this.figurePrefix(children[i], limit - text.length) + text;
+    }
+    return text;
+  },
+
   // the number of a figure behind the words that make it another one than the paper's own of that number: S4 of Supplementary
   // Fig. 4, E2 of Extended Data Fig. 2. before: the text up to its name
   moreFigures(before, number) {
@@ -38,7 +49,7 @@ Object.assign(ScholiumRunner, {
   },
 
   // the paper's figures and tables by label ("figure 3", "table II"): { page, rects, text (its caption) }. Where extract
-  // found them (sentences.json's figures, the first place of a label), else at their caption among the sentences
+  // found them, unless an earlier caption (e.g. on a rotated page) comes before that image of the same number
   paperFigures(list, sentences) {
     const out = new Map();
     for (const f of Array.isArray(list) ? list : []) {
@@ -50,7 +61,7 @@ Object.assign(ScholiumRunner, {
       const key = this.captionKey(s.text);
       if (!key) continue;
       const had = out.get(key);
-      if (!had) out.set(key, { page: s.page, rects: s.rects, text: s.text });
+      if (!had || s.page < had.page) out.set(key, { page: s.page, rects: s.rects, text: s.text });
       else if (!had.text && had.page === s.page) had.text = s.text;
     }
     return out;
@@ -94,7 +105,12 @@ Object.assign(ScholiumRunner, {
       try { path = PathUtils.join(this.imageBase, ...parts); } catch (e) { return null; }
     }
     if (!path || !this.IMAGE_TYPES.test(path)) return null;
-    try { return { path, url: PathUtils.toFileURI(path) }; } catch (e) { return null; }
+    // The reader caches a picture by URL. A replacement PDF reuses the filename, even for a different picture.
+    const crop = this.cites && /[\\/](?:figure|table)-[^\\/]+\.png$/i.test(path)
+      && this.inside(PathUtils.join(this.outDir(this.cites.key), "figures"), path);
+    if (crop && this.cites.stale) return null;
+    const version = crop && this.cites.pdfHash ? "?v=" + this.cites.pdfHash : "";
+    try { return { path, url: PathUtils.toFileURI(path) + version }; } catch (e) { return null; }
   },
 
   // ![text](address): a local image file as a picture that opens larger on a click (openImageViewer), its text and name

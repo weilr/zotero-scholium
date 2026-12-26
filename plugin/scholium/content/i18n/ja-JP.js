@@ -48,6 +48,7 @@ var texts = h => {
     checkNoProgram: agent => `見つかりません。${h.name(agent)} をインストールするか、上でプログラムを指定してください。`,
     checkUpdating: "更新中です。しばらくしてからもう一度確認してください。",
     checkProgramGone: "上で指定したプログラムが存在しません。パスを修正するか、空欄にして自動で検索してください。",
+    checkProgramFile: file => `実行ファイル ${file} を指定するか、空欄にして自動検索してください。`,
     checkSignedIn: "ログイン済み。",
     checkSignedOut: agent => agent === "codex"
       ? "ログインしていません。ターミナルで codex login を実行してください。"
@@ -186,6 +187,7 @@ var texts = h => {
     queuedRemove: "キューのメッセージを削除",
     queuedRemoved: "削除しました",
     queuedEdit: "メッセージを編集",
+    queuedDraftConflict: "論文または引用が異なります。先に下書きと引用を送信するか、削除してください。",
     queueOff: "キューをオフにする",
     queuedFailedTip: "キュー内のこのメッセージを送信できませんでした · 再試行、編集、または削除すると、キューの送信を続行します",
     clearQueueAsk: n => `メッセージを送信しますか？これからメッセージを送信します。キューに入っている ${n} 件のメッセージを消去しますか？`,
@@ -280,6 +282,7 @@ var texts = h => {
     citePage: p => `${p} ページ`,
     pageRef: p => `p.${p}`,
     locate: "該当箇所へ ↗",
+    citationStale: "元の PDF を確認できないため、リンクを開きませんでした。",
     imageOpen: label => `${label}（クリックで拡大）`,
     imageMissing: label => `〔画像を表示できません：${label}〕`,
     imageInNote: label => `〔画像：${label}〕`,

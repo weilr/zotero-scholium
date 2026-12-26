@@ -51,6 +51,7 @@ var texts = h => {
     checkNoProgram: agent => `Nicht gefunden: Installieren Sie ${h.name(agent)} oder legen Sie oben das Programm fest.`,
     checkUpdating: "Wird gerade aktualisiert: Prüfen Sie es gleich noch einmal.",
     checkProgramGone: "Das oben festgelegte Programm existiert nicht: Korrigieren Sie den Pfad oder leeren Sie das Feld, damit das Programm automatisch gesucht wird.",
+    checkProgramFile: file => `Geben Sie den Pfad zur ausführbaren Datei ${file} an oder lassen Sie das Feld für die automatische Suche leer.`,
     checkSignedIn: "Angemeldet.",
     checkSignedOut: agent => agent === "codex"
       ? "Nicht angemeldet: Führen Sie codex login in einem Terminal aus."
@@ -196,6 +197,7 @@ var texts = h => {
     queuedRemove: "Eingereihte Nachricht löschen",
     queuedRemoved: "Gelöscht",
     queuedEdit: "Nachricht bearbeiten",
+    queuedDraftConflict: "Andere Auswahl. Senden oder entfernen Sie zuerst den Entwurf und das Zitat.",
     queueOff: "Warteschlange ausschalten",
     queuedFailedTip: "Diese eingereihte Nachricht konnte nicht gesendet werden · Wiederholen, bearbeiten oder löschen Sie sie, um die Warteschlange fortzusetzen",
     clearQueueAsk: n => `Nachricht senden? Sie sind dabei, eine Nachricht zu senden. Möchten Sie ${n === 1 ? "die zuvor eingereihte Nachricht" : `die ${n} zuvor eingereihten Nachrichten`} verwerfen?`,
@@ -289,6 +291,7 @@ var texts = h => {
     citePage: p => `Seite ${p}`,
     pageRef: p => `S.\u00a0${p}`,
     locate: "Zur Stelle ↗",
+    citationStale: "Das ursprüngliche PDF konnte nicht bestätigt werden. Der Link wurde nicht geöffnet.",
     imageOpen: label => `${label} (zum Vergrößern klicken)`,
     imageMissing: label => `[Bild nicht angezeigt: ${label}]`,
     imageInNote: label => `[Bild: ${label}]`,

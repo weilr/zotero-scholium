@@ -31,8 +31,39 @@ SCENARIOS = r"""
     'cannot open Doe, J. and Roe, K. - 2025 - SECRET title (draft).pdf', "Error: 'SECRET title: a subtitle, part 2.pdf' is damaged", "Failed to open file '/mnt/papers/SECRET: a study.pdf'", 'failed for SECRET; title.pdf',
     '/run/media/Jane/disk/x', '/Volumes/Jane Doe/x', '\\\\server\\Jane.D\\x', 'x-api-key S3cret0123', '--api-key S3cret0123'];
   facts.kept = SAID.map(s => [s, h.runner.redacted(s)]).filter(([, out]) => /S3cret|SECRET|Jane|Doe/.test(out));
+  const errors = [
+    'HTTP 401 Cookie: locale=en; sessionid=PRIVATE_13579; sid=faketokenABC',
+    'Set-Cookie: locale=en; sessionid=PRIVATE_13579; Path=/',
+    'bad key: "two words PRIVATE_13579"',
+    '{"api_key":"escaped \\"quote\\" PRIVATE_13579","code":401}',
+    '{\\"api_key\\":\\"PRIVATE_13579\\"}',
+    'api-key: invalid-PRIVATE_13579',
+    'https://test.invalid/v1?lang=en&sig=PRIVATE_13579#access_token=faketokenABC',
+    'https://test.invalid/v1?X-Amz-Signature=PRIVATE_13579',
+    'Authorization: Token PRIVATE_13579',
+    'Auth failure --token PRIVATE_ALPHA',
+    'Rejecting --api-key "PRIVATE with spaces"',
+    'x-api-key PRIVATE_ALPHA',
+    'bearer PRIVATE_ALPHA',
+    'Token PRIVATE_ALPHA',
+    'AUTHORIZATION: Basic cGFzcw==',
+    'Error: bearer privateletters',
+    'Set-Cookie: lang=zh; sid=PRIVATE_13579\r\nHTTP 401',
+  ];
+  facts.sensitive = errors.map(s => h.runner.redacted(s));
+  const dir = 'D:/Teams/PRIVATE_13579', pref = 'extensions.scholium.';
+  const check = harness({ prefs: { [pref + 'configs']: JSON.stringify({ claude: [{ id: '1', name: 'PRIVATE LAB', dir }] }),
+                                   [pref + 'claudeConfig']: '1' }, codex: { exitOn: 'initialize', stderr: errors[0] + '\n' } });
+  check.runner.start('x');
+  const diagnostics = await check.runner.setupCheck();
+  facts.local = diagnostics.find(l => l.id === 'claude').text;
+  facts.setup = await check.runner.setupReport(diagnostics);
+  check.runner.setPref('configs', '{}');   // the old result is still on screen after removing the broken configuration
+  facts.shared = await check.runner.problemReport(diagnostics);
+  check.runner.stop();
   // text that takes a careless pattern for ever: runs of slashes, a path escaped twice, long words
-  facts.slow = ['a comment ' + '/'.repeat(5000), 'OSError: E:' + '\\\\\\\\folder'.repeat(300), 'x'.repeat(200000), ("'a " + '/b ').repeat(2000), 'key '.repeat(2000), '://'.repeat(2000), "'".repeat(8000)]
+  facts.slow = ['a comment ' + '/'.repeat(5000), 'OSError: E:' + '\\\\\\\\folder'.repeat(300), 'x'.repeat(200000), ("'a " + '/b ').repeat(2000), 'key '.repeat(2000), '://'.repeat(2000), "'".repeat(8000),
+    'token="' + 'a\\"'.repeat(3000), 'Cookie: locale=en; '.repeat(500), 'https://example.invalid/?' + 'sig=xxx&'.repeat(1000)]
     .map(s => { const t = Date.now(); h.runner.redacted(s); return Date.now() - t; });
   facts.linked = h.runner.redacted("no such file: 'E:\\Papers\\Reviews for ICML\\Doe and Roe - 2024 - A SECRET Title.pdf'", ['A SECRET Title', 'Doe and Roe - 2024 - A SECRET Title.pdf']);
   facts.keys = ['Incorrect API key provided: sk-proj-ab*******xyz9.', 'API key provided: 0123456789abcdefABCD', 'gsk_abcdefghijk1234', 'hf_abcdefghij12', 'glpat-abcdefgh12', 'AKIAABCDEFGHIJKLMNOP', 'Zotero key P9NiFoyLeZu2bZNvvuQPDWsd'].map(s => h.runner.redacted(s));
@@ -113,6 +144,16 @@ def test_the_report_has_the_versions_the_check_and_the_last_failures(facts):
         "chat, claude: " + "z" * 330 + " ~/Zotero/storage/K/<PDF>"]
     for word in ("SECRET", "TRIED AGAIN", "ANSWER", "LONG AGO", "MONTHS AGO", "stopped", facts["home"]):
         assert word not in facts["text"], word
+
+
+def test_copied_diagnostics_keep_error_details_but_omit_credentials_and_configuration(facts):
+    assert "PRIVATE LAB" in facts["local"] and "D:/Teams/" in facts["local"]
+    for report in [*facts["sensitive"], facts["setup"], facts["shared"]]:
+        assert not any(word in report for word in ("PRIVATE", "faketoken", "D:/Teams", "cGFzcw", "privateletters")), report
+    assert "HTTP 401" in facts["setup"] and "HTTP 401" in facts["shared"]
+    assert '"code":401' in facts["sensitive"][3]
+    assert "https://test.invalid/v1" in facts["sensitive"][7]
+    assert facts["sensitive"][-1].endswith("HTTP 401")
 
 
 def test_the_form_is_opened_with_the_versions_alone(facts):

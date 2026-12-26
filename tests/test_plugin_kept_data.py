@@ -197,6 +197,19 @@ SCENARIOS = r"""
     // an update hands the queue over itself: only what is typed is a draft
     const d = await next({}, { gateFirst: true }); d.pane.input.type('first'); d.pane.send.click(); await settle(60); d.pane.input.type('second'); d.pane.send.click(); await settle(30);
     d.pane.input.type('typed since'); d.h.runner.stop(true); await settle(20); facts.drafts.update = Object.values(JSON.parse(d.h.log.writes[FILE])).map(x => x.text);
+    // A PDF's chat and annotation wait behind another paper through an update, then Zotero closes.
+    const busy = await next({}, { gateFirst: true }); busy.pane.input.type('busy'); busy.pane.send.click(); await settle(60);
+    const pdf = (await busy.h.pane(busy.h.att2)).pane(); await settle(40);
+    for (const w of ['first', 'second', 'other']) { pdf.input.type(w); pdf.send.click(); await settle(30); }
+    pdf.input.type('typed'); pdf.tabAnnotate.click(); pdf.input.type('extra'); pdf.annotGo.click(); await settle(40);
+    pdf.input.type('followup'); pdf.send.click(); await settle(30); busy.h.runner.stop(true); await settle(20);
+    const pref = 'extensions.scholium.carryOver', carried = JSON.parse(busy.h.store.get(pref));
+    carried.jobs.find(j => j.say === 'other').typedAt = 'ITEM1';   // an unrelated key cannot redirect a draft
+    const updated = await next(files(busy.h), { gateFirst: true, update: true, prefs: { [pref]: JSON.stringify(carried) } });
+    updated.h.runner.stop(); await settle(20);
+    const opened = await next(files(updated.h)), row2 = (await opened.h.pane(opened.h.att2)).pane(); await settle(40);
+    const chat = row2.input.value; row2.tabAnnotate.click(); await settle(20);
+    facts.drafts.pdfUpdate = [chat, row2.input.value, (await opened.h.pane(opened.h.item2)).pane().input.value]; opened.h.runner.stop();
     // an old one, a damaged file, and a file that was not read before the stop
     const old = JSON.stringify({ '1/PARENT1/chat//': { text: 'long ago', at: Date.now() - 90 * 86400000 } });
     const e = await next({ [FILE]: old }), f = await next({ [FILE]: '{"half' }); f.pane.input.type('new'); f.h.runner.stop(); await settle(10);
@@ -356,6 +369,10 @@ def test_words_not_sent_are_there_after_zotero_was_closed(facts):
     assert d["queued"] == 2 and d["fromQueue"] == "second\n\nthird\n\ntyped since" and d["fromPdfRow"] == "second"
     assert d["update"] == ["typed since"]
     assert d["odd"] == ["", ["new"], True]
+
+
+def test_the_pdf_keeps_its_queued_chat_and_annotation_after_an_update_and_quit(facts):
+    assert facts["drafts"]["pdfUpdate"] == ["first\n\nsecond\n\ntyped", "extra\n\nfollowup", "other"]
 
 
 def test_an_edit_outlives_its_box(facts):

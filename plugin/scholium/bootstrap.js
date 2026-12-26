@@ -146,9 +146,17 @@ async function startup({ id, version, rootURI }, reason) {
 }
 
 function shutdown(data, reason) {
+  // On Zotero 7 unregisterSection starts a refresh transaction and returns immediately. Zotero
+  // closes its database once shutdown returns. Only wait for the refresh we started on application exit.
+  let db;
+  try {
+    if (reason === (typeof APP_SHUTDOWN === "number" ? APP_SHUTDOWN : 2) && parseInt(Zotero.version, 10) === 7
+        && ScholiumRunner.paneID && !Zotero.DB.inTransaction()) db = Zotero.DB;
+  } catch (e) {}
   try { ScholiumRunner.stop(replacing(reason)); } catch (e) {}
   try { ScholiumToggle.stop(); } catch (e) {}
   try { ScholiumEndpoints.unregister(); } catch (e) {}
   try { if (chromeHandle) chromeHandle.destruct(); } catch (e) {}
   chromeHandle = null;
+  if (db && db.inTransaction()) return db.waitForTransaction().timeout(1000).catch(e => Zotero.debug("[scholium] pane refresh: " + e));
 }

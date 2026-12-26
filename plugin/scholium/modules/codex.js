@@ -419,13 +419,17 @@ Object.assign(ScholiumRunner, {
     let ended;
     const over = new Promise(resolve => { ended = resolve; });
     const counts = ["inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens"];
+    const action = item => item && !["userMessage", "agentMessage", "reasoning", "plan", "hookPrompt"].includes(item.type);
     let failure = "";
     const rpc = await this.codexServer(codex, cwd, async messages => {
       const lines = messages.filter(([msg]) => !this.codexNoise(msg)).map(([, raw]) => raw);
       if (lines.length) await this.appendLog(ctx, lines);
+      const display = [];
       for (const [msg] of messages) {
         const p = msg.params || {};
         const item = p.item || {};
+        // A completion can be the only evidence that an action already ran. Never replay it on a disconnect.
+        if ((msg.method === "item/started" || msg.method === "item/completed") && action(item)) ctx.acted = true;
         if (msg.method === "item/completed" && item.type === "agentMessage" && String(item.text || "").trim()) state.text = String(item.text).trim();
         if (msg.method === "thread/tokenUsage/updated" && p.tokenUsage && p.tokenUsage.total) {
           const { total, last } = p.tokenUsage;
@@ -450,7 +454,12 @@ Object.assign(ScholiumRunner, {
             await this.noteApplied(key, config, "codex", job.conv, item.cwd || cwd);
           }
         }
-        if (msg.method === "turn/completed" && p.turn && (!state.turn || p.turn.id === state.turn)) { state.done = p.turn; delete ctx.current.steer; ended(); }
+        if (msg.method === "turn/completed" && p.turn && (!state.turn || p.turn.id === state.turn)) {
+          if (Array.isArray(p.turn.items) && p.turn.items.some(action)) ctx.acted = true;
+          state.done = p.turn;
+          delete ctx.current.steer;
+          ended();
+        }
         // "Reconnecting... 2/5"
         if (msg.method === "error" && p.willRetry) {
           const n = /(\d+)\s*\/\s*(\d+)/.exec(String((p.error && p.error.message) || ""));
@@ -460,10 +469,10 @@ Object.assign(ScholiumRunner, {
         // the message as it is written, until the whole message replaces it
         if (msg.method === "item/agentMessage/delta") this.growDraft(ctx.running, String(p.delta || ""), p.itemId);
         if (msg.method === "item/completed" && item.type === "agentMessage") this.dropDraft(ctx.running);
-        this.appendEntries(ctx.running, this.entries(msg));
-        if (msg.method === "item/started" && !["userMessage", "agentMessage", "reasoning", "plan", "hookPrompt"].includes(item.type)) ctx.acted = true;
+        display.push(...this.entries(msg));
         this.advance(ctx, this.codexStep(msg));
       }
+      if (display.length) this.appendEntries(ctx.running, display);
     }, this.runEnv(ctx), home);
     if (!this.alive(ctx.running) || ctx.running.stopAsked) {   // the plugin stopped, or ■, while the server was being started
       rpc.close();

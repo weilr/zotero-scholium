@@ -51,7 +51,7 @@ Object.assign(ScholiumRunner, {
     } catch (e) { this.log("conversation index not saved: " + e); }
   },
 
-  // the paper's conversations that hold something, newest first: [{ key, id, path, at }]; one deleted a moment ago is
+  // the paper's conversations that hold something, newest first: [{ key, id, path, at, size }]; one deleted a moment ago is
   // left out
   async conversations(key) {
     await this.settled();
@@ -59,7 +59,7 @@ Object.assign(ScholiumRunner, {
       if (this.deleting.has(path)) return null;
       try {
         const stat = await IOUtils.stat(path);
-        return stat.size > 0 ? { key, id, path, at: stat.lastModified || 0 } : null;
+        return stat.size > 0 ? { key, id, path, at: stat.lastModified || 0, size: stat.size } : null;
       } catch (e) { return null; }
     };
     const logs = Object.values(this.LEGACY).map(id => [id, this.convPath(key, id)]);
@@ -149,9 +149,10 @@ Object.assign(ScholiumRunner, {
     try { stat = await IOUtils.stat(path); } catch (e) { return null; }
     // a conversation that goes on appends to its log, so an unchanged one (same time and size) is not parsed again; the
     // sections that ask for it at once share one reading
+    const preview = this.replaced.get(`${key}/${id}`)?.cut;
     let cached = this.parsedLogs.get(path);
-    if (!cached || cached.at !== stat.lastModified || cached.size !== stat.size || cached.tail !== tail) {
-      cached = { at: stat.lastModified, size: stat.size, tail, log: this.parseLog(path, this.convAgent(id), tail) };
+    if (!cached || cached.at !== stat.lastModified || cached.size !== stat.size || cached.tail !== tail || cached.preview !== preview) {
+      cached = { at: stat.lastModified, size: stat.size, tail, preview, log: this.parseLog(path, this.convAgent(id), tail, preview) };
       this.parsedLogs.delete(path);
       this.parsedLogs.set(path, cached);
       if (this.parsedLogs.size > 20) this.parsedLogs.delete(this.parsedLogs.keys().next().value);   // the oldest
@@ -195,9 +196,10 @@ Object.assign(ScholiumRunner, {
 
   // what readLog gives of a log, read once; null when it cannot be read. agent: whose the runs of a log without run
   // lines are (a log of an earlier version)
-  async parseLog(path, agent = "claude", tail = "") {
-    let text;
-    try { text = await IOUtils.readUTF8(path); } catch (e) { return null; }
+  async parseLog(path, agent = "claude", tail = "", text = undefined) {
+    if (text === undefined) {
+      try { text = await IOUtils.readUTF8(path); } catch (e) { return null; }
+    }
     text += tail;
     const entries = [], turns = [];
     const own = a => (a === "claude" || a === "codex" ? a : null);
@@ -223,7 +225,7 @@ Object.assign(ScholiumRunner, {
     let by = own(agent) || "claude";   // the agent of the run read
     // a log of an earlier version starts with an annotation unless the user's words come first; a run's session, and its
     // turn, count once the message reached the agent
-    let pending = null, result = null, question = false, opened = false, reached = false, runAt = 0, runMine = false, timed = false;
+    let pending = null, result = null, question = false, opened = false, reached = false, runAt = 0, runMine = false, timed = false, pdfHash = null;
     let compacting = false;   // the run is a compaction: its result is no turn's
     let over = true;          // the run read has its end in the log
     let papers = [];          // the other papers of a question about several, as its latest message named them
@@ -239,7 +241,7 @@ Object.assign(ScholiumRunner, {
     // an agent without its session, or without a point to go back to: a new session of it goes on with the conversation,
     // and the point of the old one names a message or turn the new one does not have
     const anew = a => {
-      Object.assign(agents[a], { session: null, through: -1, point: null, rewind: null, stale: Infinity, unread: null });
+      Object.assign(agents[a], { session: null, through: -1, point: null, rewind: null, stale: Infinity, unread: null, pdfHash: null });
       if (agents[a].context) agents[a].context = Object.assign({}, agents[a].context, { used: 0, parts: null });
     };
     for (const line of text.split("\n")) {
@@ -272,6 +274,7 @@ Object.assign(ScholiumRunner, {
         if (event.rewind) agents[by].rewind = { point: event.rewind, from: agents[by].session };
         reached = false;
         pending = told = null;
+        pdfHash = event.pdfHash || null;
         runAt = event.at > 0 && !event.compact ? event.at : 0;   // counts once the run reached the agent
         runMine = timed = false;
         this.addEntries(entries, this.entries(event));
@@ -338,6 +341,7 @@ Object.assign(ScholiumRunner, {
         reached = true;
         if (pending) me.session = pending;
         if (told) me.unread = told.pdf;
+        if (pdfHash && !compacting) me.pdfHash = pdfHash;
         if (runAt) { me.lastAt = runAt; runMine = true; }   // since the session's last run that did its work
         if (turns.length) {
           turns[turns.length - 1].reached = true;
@@ -389,9 +393,10 @@ Object.assign(ScholiumRunner, {
     // stale: null when no turn it saw was answered again by another agent
     const out = a => ({ session: a.session, through: a.through, point: a.point, rewind: a.rewind ? a.rewind.point : null,
                         context: a.context, lastAt: a.lastAt, lastEnd: a.lastEnd, stale: a.stale === Infinity ? null : a.stale, unread: a.unread,
-                        cwd: (a.session && cwds[a.session]) || null });
+                        pdfHash: a.pdfHash, cwd: (a.session && cwds[a.session]) || null });
     const states = Object.fromEntries(this.AGENTS.map(a => [a, Object.fromEntries([[homes[a], agents[a]], ...others[a]].map(([home, s]) => [home, out(s)]))]));
-    return { entries: entries.slice(-this.MAX_ENTRIES), turns, result, question, states, papers, cwds, cut: !over };
+    this.trimEntries(entries);
+    return { entries, turns, result, question, states, papers, cwds, cut: !over };
   },
 
   // the error lines of the latest run, which a new session took over: they leave the entries
@@ -589,15 +594,21 @@ Object.assign(ScholiumRunner, {
     // a chat run of the paper: the one of the conversation its messages go to
     const liveRun = async () => {
       for (const k of pane.keys) {
+        if (!this.busy(k, "chat")) continue;   // include a queued chat that is just starting
         const id = await this.currentConv(k), run = this.runOfConv(k, "chat", id);
-        if (run) return run;
+        // The next queued run may still be resolving its PDF. Keep the previous answer and scroll position until it is ready.
+        if (run?.entries?.length) return run;
       }
       return null;
     };
     const showRun = async run => {
+      // Save the selection while the previous chat's entries still describe it.
+      const said = run.source.papers;
+      const log = !Array.isArray(said) && run.conv ? await this.readLog(run.key, run.conv) : null;
+      if (this.panes.get(pane.body) !== pane || pane.showing !== seq) return;
+      this.showSelection(pane, run.path, Array.isArray(said) ? said : log && log.papers);
       this.showLive(pane, run);
       this.paintPane(pane);
-      await this.livePapers(pane, run, seq);
       await this.showAnnotation(pane);
     };
     let live = await liveRun();
@@ -612,6 +623,8 @@ Object.assign(ScholiumRunner, {
     }
     const log = shown ? await this.readLog(shown.key, shown.id) : null;
     if (shown) await this.loadCitations(shown.key, pane.item.libraryID);
+    const prepared = log && log.entries.length > 100 && !this.lastEntries.has(log.path) && pane.showing === seq
+      && this.panes.get(pane.body) === pane ? await this.prepareHistory(pane, shown.key, log, seq) : null;
     live = await liveRun();
     if (this.panes.get(pane.body) !== pane || pane.showing !== seq) return;   // rendered or shown anew meanwhile
     if (live) { await showRun(live); return; }   // a run started meanwhile
@@ -621,12 +634,10 @@ Object.assign(ScholiumRunner, {
     // showed the run as it went has it already
     const finished = path ? this.lastEntries.get(path) : null;
     const memory = !!finished;
-    const kept = memory && pane.live && pane.shownPath === path && finished.length > 0;
+    const kept = memory && pane.live && pane.shownPath === path && pane.entries === finished && finished.length > 0
+      && pane.drawnCites === this.citations.get(shown.key);
     if (pane.shownPath !== path) { pane.foldOpen = new Map(); this.keepPlace(pane); }   // the steps a reader opened are of the conversation shown
-    // the other papers: those Ask Scholium (N papers) chose stay for the conversation shown first; another conversation
-    // has those its log records, a new one none
-    if (pane.othersFor === "pending") pane.othersFor = path;
-    else if (pane.othersFor !== path) Object.assign(pane, { others: log && Array.isArray(log.papers) ? log.papers.slice() : [], othersFor: path });
+    this.showSelection(pane, path, log && log.papers);
     Object.assign(pane, { shownKey: shown ? shown.key : null, shownConv: shown ? shown.id : null, shownAgent: agent, shownPath: path, live: memory,
                           history: !!log && !memory, turns: log ? log.turns.length : 0, question: !!(log && log.question),
                           context: log ? log.agents[agent].context : null, draft: null });
@@ -635,22 +646,11 @@ Object.assign(ScholiumRunner, {
     const entries = memory ? finished : log ? log.entries : [];
     // the run shown as it went is drawn again as finished; anything else anew, at the latest, so that what follows is followed
     if (kept) this.refreshRun(pane, pane.runCount - 1);
-    else if (entries.length) this.renderTranscript(pane, entries, false);
-    else this.renderTranscript(pane, [], false);
+    else this.renderTranscript(pane, entries, false, prepared);
     this.swapUnsent(pane, before);
     this.paintPane(pane);
     if (pane.popover && pane.popover.name === "history") await this.renderHistory(pane);
     await this.showAnnotation(pane);
-  },
-
-  // the other papers above the box, of the conversation of a run shown as it goes: those its message went with, else those
-  // its log names; the ones chosen for the next question stay (othersFor)
-  async livePapers(pane, run, seq) {
-    if (pane.othersFor === "pending" || pane.othersFor === run.path) return;
-    const said = run.source.papers, log = !Array.isArray(said) && run.conv ? await this.readLog(run.key, run.conv) : null;
-    if (this.panes.get(pane.body) !== pane || pane.showing !== seq) return;
-    Object.assign(pane, { others: (Array.isArray(said) ? said : (log && log.papers) || []).slice(), othersFor: run.path });
-    this.paintPapers(pane);
   },
 
   // what the annotation tab shows: the paper's annotation session as it runs, else the session of an annotation waiting to
@@ -668,7 +668,7 @@ Object.assign(ScholiumRunner, {
     if (view.showing !== seq) return;   // shown anew meanwhile
     // the paper's annotation runs, or started meanwhile
     const annotating = key ? this.paperRuns(key).find(r => r.kind === "annotate") : null;
-    if (annotating) { this.showLive(pane, annotating); return; }
+    if (annotating?.entries?.length) { this.showLive(pane, annotating); return; }
     const before = this.unsentKey(pane);
     const path = log ? log.path : null;
     if (view.shownPath !== path) { view.foldOpen = new Map(); this.keepPlace(view); }   // the steps a reader opened are of the session shown

@@ -13,26 +13,28 @@ Object.assign(ScholiumRunner, {
   // for a PDF without a parent item), tagged scholium-chat; then a notice
   async saveAsNote(pane, run = null) {
     const view = this.viewOf(pane, pane.tab);
-    const key = view.shownKey, id = view.shownConv;
-    const att = key && id && view.shownPath && pane.item ? this.attOf(pane.item.libraryID, key) : null;
+    const key = view.shownKey, id = view.shownConv, path = view.shownPath;
+    const att = key && id && path && pane.item ? this.attOf(pane.item.libraryID, key) : null;
     if (!att) return null;
     try {
-      const library = Zotero.Libraries.get(att.libraryID);
+      const libraryID = att.libraryID, library = Zotero.Libraries.get(libraryID);
       if (library && library.editable === false) { this.sayUnderBox(pane, this.text("noteReadOnly")); return null; }
-      const log = await this.readLog(key, id);
-      if (!log) throw new Error(view.shownPath);
+      // Another chat may open or the PDF may move while the log and citations are read.
       const parent = att.parentID ? Zotero.Items.get(att.parentID) : null;
-      await this.loadCitations(key, att.libraryID);
+      const title = (parent || att).getDisplayTitle(), pdf = this.pdfAddress(att), folder = this.shownFolder(view);
+      const log = await this.readLog(key, id);
+      if (!log) throw new Error(path);
+      await this.loadCitations(key, libraryID, await att.getFilePathAsync().catch(() => null));
       const images = [];
-      const html = this.withCites(key, () => this.noteHtml(pane.doc, (parent || att).getDisplayTitle(), log.entries, { run, pdf: this.pdfAddress(att), images }), this.shownFolder(view));
+      const html = this.withCites(key, () => this.noteHtml(pane.doc, title, log.entries, { run, pdf, images }), folder);
       const note = new Zotero.Item("note");
-      note.libraryID = att.libraryID;
+      note.libraryID = libraryID;
       if (parent) note.parentID = parent.id;
       note.setNote(this.noteWithImages(html, images));
       note.setTags([{ tag: this.NOTE_TAG }]);
       await note.saveTx();
       // a group's members get the note: only pictures of the plugin's own folder go into it, others stay by their names
-      const own = this.groupOf(att.libraryID) ? images.filter(i => this.inside(this.root(), i.path)) : images;
+      const own = this.groupOf(libraryID) ? images.filter(i => this.inside(this.root(), i.path)) : images;
       try {
         if (!(library && library.filesEditable === false) && (await this.embedImages(note, own, pane.doc.defaultView))) {
           note.setNote(this.noteWithImages(html, images));
@@ -119,7 +121,7 @@ Object.assign(ScholiumRunner, {
   // question. images: gets the pictures, { path, label }, whose places in the HTML are marked (noteWithImages)
   noteHtml(doc, title, entries, { run = null, pdf = "", images = [] } = {}) {
     const esc = s => this.escapeHtml(s);
-    const runs = run ? [Object.assign({}, run, { prompt: run.turn || run.prompt })] : this.runsOf(entries).filter(r => !r.compact);
+    const runs = run ? [Object.assign({}, run, { prompt: run.prompt || run.turn })] : this.runsOf(entries).filter(r => !r.compact);
     const first = runs.find(r => r.start > 0);
     const d = new Date(first ? first.start : Date.now());
     const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -142,7 +144,7 @@ Object.assign(ScholiumRunner, {
           let nodes;
           try {
             const render = () => this.renderMarkdown(doc, e.text);
-            nodes = r.multi && this.cites ? this.withCites(this.cites.key, render, this.imageBase, true) : render();
+            nodes = this.cites ? this.withCites(this.cites.key, render, this.imageBase, r.multi, r.pdfHash) : render();
           } catch (err) { nodes = null; }
           out.push(nodes ? nodes.map(n => this.noteMarkup(n)).join("") : `<p>${esc(e.text)}</p>`);
         }

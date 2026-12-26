@@ -32,6 +32,7 @@ Object.assign(ScholiumRunner, {
       // a list read at its end stays there with the taller lines
       const ends = [...this.panes.values()].flatMap(p => this.paneViews(p)).filter(v => v.list.clientHeight > 0 && this.atEnd(v.list));
       for (const win of this.windows()) this.scaleFont(win);
+      for (const pane of this.panes.values()) this.fitBox(pane);
       for (const v of ends) v.list.scrollTop = v.list.scrollHeight;
     }); }
     catch (e) { this.log("font size not observed: " + e); }
@@ -73,7 +74,17 @@ Object.assign(ScholiumRunner, {
   // copy reads when it starts (restoreQueue): the running paper continues its conversation, the others start; a pause
   // for a limit and a wait for a second try go on
   async carryOver(runs) {
-    const plain = j => ({ key: j.att.key, libraryID: j.att.libraryID, agent: j.agent, extra: j.extra || "", say: j.say || "",
+    // Only a flag goes into the preference. The original log and its preview stay in memory across the update.
+    const edits = new Map();
+    const pendingEdit = j => {
+      if (!j.edited) return;
+      const id = `${this.keyOf(j.att)}/${j.conv}`, r = this.replaced.get(id);
+      if (!r || r.cut === undefined || r.restoring) return;
+      edits.set(id, Object.assign({}, r, { timer: null }));
+      return true;
+    };
+    const plain = j => ({ key: j.att.key, libraryID: j.att.libraryID, typedAt: j.typedAt, agent: j.agent, extra: j.extra || "", say: j.say || "",
+                          pendingEdit: pendingEdit(j),
                           resume: j.resume || null, home: j.home || "", asked: !!j.asked, question: !!j.question, annotate: !!j.annotate, own: j.own || 0,
                           interrupted: !!j.interrupted, updated: !!j.updated, fresh: !!j.fresh, conv: j.conv || null, asking: !!j.asking,
                           logged: !!j.logged, throttled: !!j.throttled, retried: !!j.retried, tries: j.tries || 0, retryAt: j.retryAt || 0, kind: j.kind || "chat",
@@ -81,10 +92,21 @@ Object.assign(ScholiumRunner, {
                           turnAt: Number.isInteger(j.turnAt) ? j.turnAt : null, leftAt: this.leftOf(j.leftAt),
                           newConv: !!j.newConv, papers: Array.isArray(j.papers) ? j.papers : null, annotationQueue: j.annotationQueue || null,
                           whole: !!j.whole, partsScript: j.partsScript || null, shown: j.shown || 0, wroteSet: !!j.wroteSet, unfinished: j.unfinished || null });
-    const jobs = [];
+    const jobs = [], writes = [];
     for (const running of [].concat(runs || [])) {
-      if (!running || !running.source) continue;
+      if (!running || !running.source || running.source.undone) continue;
       const j = running.source;
+      if (running.editWrite) {
+        // Snapshot before stop clears the queue. A rejected write leaves the preview for the new copy to retry.
+        const job = plain(j);
+        jobs.push(job);
+        writes.push(running.editWrite.then(() => {
+          job.logged = true;
+          delete job.pendingEdit;
+          edits.delete(`${this.keyOf(j.att)}/${j.conv}`);
+        }));
+        continue;
+      }
       // once the agent has answered to the prompt the conversation holds it, and the paper continues there (a queued
       // message that was sent, too: no row); before that the paper is handed over as it was queued, the user's words with
       // it. A compaction is handed over as one, with its focus: the new copy compacts again. An edited question goes back
@@ -111,9 +133,10 @@ Object.assign(ScholiumRunner, {
       [k, Object.assign({ until: p.until, known: p.known, throttled: !!p.throttled }, p.home ? { agent: p.agent, home: p.home } : {})])) : null;
     const held = [...this.heldQueues];
     // Stop clears the queue immediately. Keep its snapshot until the pending deletions have succeeded or failed.
-    if (deleting.size) await Promise.allSettled([...deleting.values()].map(d => d.finishing));
+    if (deleting.size || writes.length) await Promise.allSettled(writes.concat([...deleting.values()].map(d => d.finishing)));
     const kept = jobs.filter(j => !deleting.get(j)?.deleted);
     if (!kept.length) return;
+    if (edits.size) Zotero.ScholiumPendingEdits = edits;
     Zotero.Prefs.set(this.pref + "carryOver", JSON.stringify({ jobs: kept, paused, held }), true);
     // The new copy may already have checked twice while a deletion was pending.
     const owner = Zotero.ScholiumLogWriter;
@@ -130,6 +153,8 @@ Object.assign(ScholiumRunner, {
     let saved = null;
     try { saved = JSON.parse(raw); } catch (e) { return; }
     const jobs = [];
+    const edits = Zotero.ScholiumPendingEdits;
+    delete Zotero.ScholiumPendingEdits;
     for (const s of (saved && Array.isArray(saved.jobs) && saved.jobs) || []) {
       const att = s && Zotero.Items.getByLibraryAndKey(s.libraryID, s.key);
       const job = att ? await this.resolve(att) : null;
@@ -158,6 +183,18 @@ Object.assign(ScholiumRunner, {
                            whole: !!s.whole, partsScript: typeof s.partsScript === "string" ? s.partsScript : null, shown: Number(s.shown) || 0, wroteSet: !!s.wroteSet,
                            unfinished: s.unfinished && typeof s.unfinished === "object" ? { parts: !!s.unfinished.parts } : null },
                     Array.isArray(s.papers) ? { papers: s.papers.filter(r => r && typeof r.key === "string" && r.key) } : {});
+      if (s.typedAt === job.att.key || s.typedAt === job.att.parentItemKey) job.typedAt = s.typedAt;
+      if (s.pendingEdit) {
+        const id = `${key}/${conv}`, r = edits && edits.get(id);
+        if (!r || r.path !== this.convPath(key, conv)) {
+          this.heldQueues.add(this.queueKey(job));
+          this.giveBack(job);
+          continue;
+        }
+        job.edited = true;
+        this.replaced.set(id, r);
+        r.timer = setTimeout(() => this.undoTimeUp(id), this.UNDO_MS);
+      }
       if (qid) this.qseq = Math.max(this.qseq, Number(qid) || 0);
       // a copy before the paper's conversations hands over its one conversation per agent, which became that agent's
       // first: a paper interrupted there has its turn in that log; an annotation not begun starts a session of its own
@@ -231,6 +268,7 @@ Object.assign(ScholiumRunner, {
       try { Zotero.Prefs.unregisterObserver(this.fontObserver); } catch (e) {}
       this.fontObserver = null;
     }
+    clearTimeout(this.searchIdle);
     this.chatTexts.clear();
     if (this.migrateDone) this.migrateDone();   // what waits for the second try goes on, to find the plugin stopped
     if (this.editor) this.closeProfile(this.editor, false);
@@ -262,6 +300,7 @@ Object.assign(ScholiumRunner, {
     this.i18n = {};
     this.mathCache.clear();
     this.citations.clear();
+    this.citationReads.clear();
     for (const d of this.figuresDrawn.values()) { try { if (d.proc) d.proc.kill(); } catch (e) {} }
     this.figuresDrawn.clear();
     this.stopPreparing();

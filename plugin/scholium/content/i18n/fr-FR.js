@@ -51,6 +51,7 @@ var texts = h => {
     checkNoProgram: agent => `Introuvable : installez ${h.name(agent)}, ou indiquez son programme ci-dessus.`,
     checkUpdating: "Mise à jour en cours : vérifiez à nouveau dans un instant.",
     checkProgramGone: "Le programme indiqué ci-dessus n'existe pas : corrigez le chemin, ou videz le champ pour que le programme soit trouvé automatiquement.",
+    checkProgramFile: file => `Sélectionnez le fichier exécutable ${file} ou laissez le champ vide pour le détecter automatiquement.`,
     checkSignedIn: "Connecté.",
     checkSignedOut: agent => agent === "codex"
       ? "Non connecté : exécutez codex login dans un terminal."
@@ -196,6 +197,7 @@ var texts = h => {
     queuedRemove: "Supprimer le message en attente",
     queuedRemoved: "Supprimé",
     queuedEdit: "Modifier le message",
+    queuedDraftConflict: "La sélection diffère. Envoyez ou effacez d’abord le brouillon et la citation.",
     queueOff: "Désactiver la file d'attente",
     queuedFailedTip: "Ce message en attente n'a pas pu être envoyé · Réessayez, modifiez-le ou supprimez-le pour reprendre la file d'attente",
     clearQueueAsk: n => `Envoyer le message ? Vous êtes sur le point d'envoyer un message. Voulez-vous vider la file d'attente, qui contient ${plural(n, "message", "messages")} ?`,
@@ -289,6 +291,7 @@ var texts = h => {
     citePage: p => `Page ${p}`,
     pageRef: p => `p.\u00a0${p}`,
     locate: "Localiser ↗",
+    citationStale: "Impossible de vérifier le PDF d’origine. Le lien n’a pas été ouvert.",
     imageOpen: label => `${label} (cliquer pour agrandir)`,
     imageMissing: label => `[Image non affichée : ${label}]`,
     imageInNote: label => `[Image : ${label}]`,

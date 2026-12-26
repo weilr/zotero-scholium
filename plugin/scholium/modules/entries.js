@@ -40,6 +40,7 @@ Object.assign(ScholiumRunner, {
     // run of its own
     if (event.type === "scholium" && event.subtype === "run") {
       out.push(Object.assign({ kind: "run", at: event.at || 0, compact: !!event.compact }, event.user === null && !event.compact ? { continues: true } : {},
+                             event.pdfHash ? { pdfHash: event.pdfHash } : {},
                              typeof event.home === "string" && event.home ? { home: event.home } : {}));
     }
     // an annotation's line carries its extra instructions

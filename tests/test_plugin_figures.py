@@ -52,6 +52,37 @@ const ask = async (questions, { agent = 'claude', figures = FIGS, locale = 'zh-C
   facts.codex = await ask(['Figure 2 和表 II 说明什么？'], { agent: 'codex' });
   facts.there = await ask(['图 2 说明什么？', '图 2 的横轴呢？'], { drawn: ['pdf.sha256', 'figure-2.png'] });
   facts.stale = await ask(['图 2 说明什么？'], { drawn: ['pdf.sha256', 'figure-2.png'], runs: { figures: ['boom', 1] }, agent: 'codex' });
+  // A linked PDF and its sentence index can both be replaced without changing their size or time.
+  {
+    const pdf = 'D:/Zotero/storage/ATT1/paper.pdf', file = DIR + '/figure-1.png', stamp = DIR + '/pdf.sha256';
+    const script = SKILL + '/scripts/scholium.py';
+    const h = harness({ scriptRuns: { figures: ['{}', 0] }, logs: { [script]: 'def figures_main(argv):' } });
+    const r = h.runner, files = h.log.writes;
+    const job = { att: h.att1, path: pdf, skill: { script }, scriptRun: { command: 'uv', prefix: [] }, say: '图 1', agent: 'claude' };
+    const put = (text, page) => {
+      files[pdf] = text;
+      files[OUT + '/sentences.json'] = sentenceCache({ pdf_sha256: sha256(text), sentences: [{ id: 1, page, text }],
+                                                      figures: [{ kind: 'figure', number: '1', page, ...at }] });
+    };
+    const draw = () => { files[file] = files[pdf]; files[stamp] = sha256(files[pdf]) + ' coords 2'; };
+    const S = r.subprocess(), call = S.call;
+    S.call = async o => { if (o.arguments.includes('--only')) draw(); return call(o); };
+    const running = { id: 'fig', source: job };
+    const askOne = async () => {
+      const images = await r.questionFigures(job, { running }); await settle(50);
+      return images?.ready.map(i => files[i.path]);
+    };
+    r.start('x'); r.runs.set(running.id, running);
+    put('old', 1);
+    const first = await askOne();
+    put('new', 9);
+    const index = await r.loadCitations('ATT1', null, pdf, sha256('new'));
+    const next = await askOne();
+    files[file] = 'other'; files[stamp] = sha256('other') + ' coords 2';
+    facts.revision = { first, next, page: index?.map.get(1)?.page, restored: await askOne(), reused: await askOne() };
+    r.runs.delete(running.id);
+    r.stop();
+  }
   // names in other words, and words that are not about a picture
   {
     const h = harness(), list = h.runner.figureList(FIGS.concat([{ kind: 'table', number: '1', page: 6, ...at }, { kind: 'figure', number: '3', page: 6, ...at }]));
@@ -60,6 +91,10 @@ const ask = async (questions, { agent = 'claude', figures = FIGS, locale = 'zh-C
       'Figura 2', 'Tableau 1', 'Figs. 1 and 2', '图1和2', '图 1-3', 'Fig. 2(a)', '意图 2', '代表 1', 'table ii'].map(q => [q, named(q)]));
     facts.ordinary = ['What does the abbreviation SGD mean?', 'How did they figure out the constant?', 'fight overfitting', '图像编码器用的什么模型', '坐标下降法怎么收敛', '计算图怎么构建', '图数据集有哪些',
       '椭圆曲线加密是什么', 'Каковы риски?', 'второй параграф'].filter(q => h.runner.FIGURE_WORDS.test(q) || named(q));
+    const more = h.runner.figureList(['1', '2', '3', '2-3', 'S1', 'S2', 'S3', 'E2', 'E3'].map(number => ({ kind: 'figure', number, page: 2, ...at })));
+    const requests = ['补充**图1**', '**補充材料**圖1', 'Supplementary **Fig. 1**', 'Supplementary Figs. 2-3', '扩展数据图 2-3',
+                      '图 2-3', '图S1和S2', 'Figure S1–S3', 'Fig. S1, S2 and S3', '图1与S3', 'Figure 2a and 3b'];
+    facts.supplements = requests.map(q => h.runner.figuresNamed(q, more).map(f => f.label));
     // a figure whose caption stands on an earlier page than its first place: which one is meant is not known
     const turned = [{ kind: 'figure', number: '2', page: 3, ...at }], says = new Map([['a', { page: 2, text: 'Figure 2: The error.' }], ['b', { page: 3, text: 'Figure 2: Another seed.' }]]);
     const l = h.runner.figureList(turned, says);
@@ -136,6 +171,17 @@ def test_the_script_looks_at_an_image_that_is_there_once_a_session(facts):
 
 def test_an_image_the_script_could_not_look_at_is_not_given(facts):
     assert facts["stale"]["images"] == [[]] and "已附在这条消息里" not in facts["stale"]["lines"][0]
+    assert DIR not in facts["stale"]["lines"][0], "the agent must not be told to read the previous image either"
+
+
+def test_a_matching_new_sentence_index_is_available_on_the_first_read(facts):
+    assert facts["revision"].get("page") == 9
+
+
+def test_an_image_cache_belongs_to_the_current_pdf_even_when_timestamps_match(facts):
+    f = facts["revision"]
+    assert f["first"] == ["old"] and f["next"] == ["new"]
+    assert f["restored"] == f["reused"] == ["new"]
 
 
 def test_the_ways_a_figure_is_named(facts):
@@ -153,6 +199,14 @@ def test_a_figure_that_may_be_another_is_not_given_as_the_one_meant(facts):
     t = facts["turned"]
     assert t["named"] == 0 and t["sure"] == 1 and "Figure 2（p.3；p.2 的那张没有图片）figure-2.png" in t["line"]
     assert "这些只是当前这篇论文的图" in facts["several"]
+
+
+def test_marked_and_numbered_supplements_do_not_select_main_figures(facts):
+    assert facts["supplements"] == [
+        ["Figure S1"], ["Figure S1"], ["Figure S1"], ["Figure S2", "Figure S3"], ["Figure E2", "Figure E3"],
+        ["Figure 2-3"], ["Figure S1", "Figure S2"], ["Figure S1", "Figure S2", "Figure S3"],
+        ["Figure S1", "Figure S2", "Figure S3"], ["Figure 1", "Figure S3"], ["Figure 2", "Figure 3"],
+    ]
 
 
 def test_stop_while_a_figure_is_drawn_starts_no_agent(facts):
@@ -173,5 +227,5 @@ def test_without_figures_or_with_an_earlier_skill_nothing_changes(facts):
 
 def test_a_failure_leaves_the_question_to_go_on(facts):
     f = facts["fails"]
-    assert f["failed"] is True and f["job"] is False and "这个问题和图表有关：先打开对应的图片" in f["lines"][0]
+    assert f["failed"] is True and f["job"] is False and "查看当前 PDF" in f["lines"][0] and DIR not in f["lines"][0]
     assert facts["plain"]["left"] == 0, "the plugin's stop ends the drawing"

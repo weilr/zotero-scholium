@@ -50,6 +50,7 @@ var texts = h => {
     checkNoProgram: agent => `No encontrado: instale ${h.name(agent)} o indique su programa arriba.`,
     checkUpdating: "Se está actualizando: vuelva a comprobarlo en un momento.",
     checkProgramGone: "El programa indicado arriba no existe: corrija la ruta o déjela vacía para buscar el programa automáticamente.",
+    checkProgramFile: file => `Selecciona el archivo ejecutable ${file} o deja el campo vacío para buscarlo automáticamente.`,
     checkSignedIn: "Sesión iniciada.",
     checkSignedOut: agent => agent === "codex"
       ? "Sin sesión iniciada: ejecute codex login en una terminal."
@@ -194,6 +195,7 @@ var texts = h => {
     queuedRemove: "Eliminar el mensaje en cola",
     queuedRemoved: "Eliminado",
     queuedEdit: "Editar el mensaje",
+    queuedDraftConflict: "La selección no coincide. Envía o borra primero el borrador y la cita.",
     queueOff: "Desactivar la cola",
     queuedFailedTip: "No se pudo enviar este mensaje en cola · Reinténtelo, edítelo o elimínelo para continuar con la cola",
     clearQueueAsk: n => `¿Enviar el mensaje? Está a punto de enviar un mensaje. ¿Desea borrar ${n === 1 ? "el mensaje que ya estaba en cola" : `los ${n} mensajes que ya estaban en cola`}?`,
@@ -288,6 +290,7 @@ var texts = h => {
     citePage: p => `Página ${p}`,
     pageRef: p => `p.\u00a0${p}`,
     locate: "Localizar ↗",
+    citationStale: "No se pudo verificar el PDF original. No se abrió el enlace.",
     imageOpen: label => `${label} (clic para ampliar)`,
     imageMissing: label => `[Imagen no mostrada: ${label}]`,
     imageInNote: label => `[Imagen: ${label}]`,

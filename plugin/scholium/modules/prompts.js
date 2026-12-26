@@ -45,6 +45,8 @@ Object.assign(ScholiumRunner, {
   // session that goes on has not seen
   prompt(job, own, history = true) {
     if (job.compact) return "/compact" + (job.say ? " " + job.say : "");
+    if (job.steered) job = job.annotate ? { ...job, extra: ((job.extra || "") + job.steered).trim() }
+                                        : { ...job, say: job.say + job.steered };
     const message = this.taskPrompt(job, own);
     const before = history ? this.historyText(job.history || []) : "";
     return [before, this.missedText(job.missed || [], job.missedFrom || 0), message].filter(Boolean).join("\n\n");
@@ -257,6 +259,11 @@ Object.assign(ScholiumRunner, {
                           + "or Acrobat's Recognize Text)."];
     }
     const txt = PathUtils.join(this.outDir(this.keyOf(job.att)), "sentences.txt");
+    if (job.pdfChanged && !job.unread) {
+      const ready = job.textReady || p?.lines >= 0;
+      return [this.zh() ? "用户换过了 PDF，旧的提取结果已失效。忽略之前的原文和句子编号，" + (ready ? `重新读取 ${txt} 后再回答。` : "先重新运行 extract 读取新 PDF。")
+                        : "The PDF has changed. Disregard the previous text and sentence numbers. " + (ready ? `Read the current ${txt} before answering.` : "Run extract on the new PDF first.")];
+    }
     const now = !job.readable ? [] : [(this.zh() ? "用户换过了 PDF，现在能读了：前面说的不能读、不要读，不再适用。" : "The user replaced the PDF, and it can be read now: what was said of it before no longer holds.")
       + (p && p.lines >= 0 ? "" : job.readable === "text" ? (this.zh() ? `正文已经提取在 ${txt}，直接读它。` : ` Its text is in ${txt}: read it.`)
         : this.zh() ? "请运行 extract 读取正文。" : " Run extract to read its text.")];

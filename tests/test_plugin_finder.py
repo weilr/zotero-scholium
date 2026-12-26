@@ -37,6 +37,50 @@ const search = async (h, p, words) => { const b = p.pane().popover.search; h.run
     h.runner.stop();
     return r;
   });
+  await scenario('release', async () => {
+    const { h, p } = await start({ logs: LOGS });
+    const open = async () => { p.pane().historyButton.click(); await settle(60); };
+    await open();
+    const hits = await search(h, p, 'imagenet');
+    const sizes = [h.runner.chatTexts.size];
+    h.runner.closePopover(p.pane(), 'history');
+    await open(); h.fire(); await settle(50);
+    sizes.push(h.runner.chatTexts.size);   // a quick return keeps the cache
+    h.runner.closePopover(p.pane(), 'history');
+    h.fire(); await settle(50);
+    sizes.push(h.runner.chatTexts.size);
+    await open();
+    const again = await search(h, p, 'imagenet');
+    h.runner.stop();
+    return { sizes, same: JSON.stringify(hits) === JSON.stringify(again) };
+  });
+  await scenario('indexed', async () => {
+    const a = 'chat-20261001-100000', b = 'chat-20261002-100000', file = id => at('ATT1') + id + '.jsonl';
+    const h = harness({ logs: { [file(a)]: log('a', 'first evidence'), [file(b)]: log('b', 'other evidence'),
+      [at('ATT1') + 'index.json']: JSON.stringify({ titles: { [a]: 'Kernel A', [b]: 'Kernel B' } }) }, logTimes: { [file(a)]: 1, [file(b)]: 2 } });
+    const query = async words => (await h.runner.searchChats(words, ['ATT1'])).mine.map(c => [c.title, c.near]);
+    const reads = () => h.log.reads.filter(p => p.endsWith('.jsonl')).length;
+    const titles = await query('kernel'), byTitle = reads(), mixed = await query('kernel evidence');
+    const plain = await query('first evidence'), chars = h.runner.chatTexts.get(file(a)).folded.length;
+    const warm = reads();
+    h.log.writes[file(a)] += log('more', 'additional evidence');   // same timestamp, different size
+    return { titles, byTitle, mixed, plain, chars, warm, added: await query('additional'), total: reads() };
+  });
+  await scenario('cancelled', async () => {
+    const h = harness({ logs: { [at('ATT2') + 'index.json']: '{}' } }), children = h.io.getChildren;
+    const dirs = [];
+    let going = false;
+    h.io.getChildren = async dir => {
+      dirs.push(dir);
+      if (dir === h.runner.convDir('ATT1')) going = false;
+      return children(dir);
+    };
+    const search = () => h.runner.searchChats('missing', ['ATT1'], () => going);
+    const before = await search(), reads = dirs.length;
+    going = true;
+    const during = await search();
+    return { before, reads, during, later: dirs.includes(h.runner.convDir('ATT2')) };
+  });
   // another paper's: that paper is selected, its chat goes to the conversation found
   await scenario('elsewhere', async () => {
     const { h, p } = await start({ logs: LOGS });
@@ -132,6 +176,33 @@ def test_the_search_finds_titles_and_words_in_every_paper(facts):
     assert s["steps"] == s["none"] == ["没有找到。"], "the agent's steps are not searched"
     assert s["same"] is True and s["escape"] == [True, "", True, True], "Esc empties the box first"
     assert s["opened"] == ["chat-20261002-100000", None]
+
+
+def test_search_releases_cached_conversations_after_the_history_is_left_closed(facts):
+    r = facts["release"]
+    first, warm, closed = r["sizes"]
+    assert first > 0 and warm == first and closed == 0 and r["same"]
+
+
+def test_indexed_titles_skip_log_reads_and_mixed_matches_keep_their_excerpts(facts):
+    s = facts["indexed"]
+    assert s["titles"] == [["Kernel B", ""], ["Kernel A", ""]] and s["byTitle"] == 0
+    assert s["mixed"] == [["Kernel B", "b other evidence"], ["Kernel A", "a first evidence"]] and s["warm"] == 2
+
+
+def test_unformatted_text_keeps_one_copy_for_multiword_search(facts):
+    s = facts["indexed"]
+    assert s["plain"] == [["Kernel A", "a first evidence"]]
+    assert s["chars"] == len("a\nfirst evidence")
+
+
+def test_a_larger_log_is_searched_again_even_with_the_same_timestamp(facts):
+    s = facts["indexed"]
+    assert s["added"] == [["Kernel A", "a first evidence more additional evidence"]] and s["total"] == 3
+
+
+def test_a_cancelled_search_stops_even_between_papers_without_any_chats(facts):
+    assert facts["cancelled"] == {"before": None, "reads": 0, "during": None, "later": False}
 
 
 def test_a_conversation_of_another_paper_opens_there(facts):
