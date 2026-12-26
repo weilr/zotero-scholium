@@ -65,6 +65,12 @@ SCENARIOS = r"""
   facts.slow = ['a comment ' + '/'.repeat(5000), 'OSError: E:' + '\\\\\\\\folder'.repeat(300), 'x'.repeat(200000), ("'a " + '/b ').repeat(2000), 'key '.repeat(2000), '://'.repeat(2000), "'".repeat(8000),
     'token="' + 'a\\"'.repeat(3000), 'Cookie: locale=en; '.repeat(500), 'https://example.invalid/?' + 'sig=xxx&'.repeat(1000)]
     .map(s => { const t = Date.now(); h.runner.redacted(s); return Date.now() - t; });
+  // Each configured folder used to rescan every suffix of the same run of separators.
+  const dirs = Array.from({ length: 40 }, (_, i) => ({ id: String(i), name: 'Lab ' + i, dir: '/team/' + i }));
+  const many = harness({ prefs: { [pref + 'configs']: JSON.stringify({ claude: dirs }) } });
+  const started = Date.now();
+  facts.longPath = many.runner.redacted('Failed: ' + '/'.repeat(7800) + 'team/39/log.txt');
+  facts.slow.push(Date.now() - started);
   facts.linked = h.runner.redacted("no such file: 'E:\\Papers\\Reviews for ICML\\Doe and Roe - 2024 - A SECRET Title.pdf'", ['A SECRET Title', 'Doe and Roe - 2024 - A SECRET Title.pdf']);
   facts.keys = ['Incorrect API key provided: sk-proj-ab*******xyz9.', 'API key provided: 0123456789abcdefABCD', 'gsk_abcdefghijk1234', 'hf_abcdefghij12', 'glpat-abcdefgh12', 'AKIAABCDEFGHIJKLMNOP', 'Zotero key P9NiFoyLeZu2bZNvvuQPDWsd'].map(s => h.runner.redacted(s));
   facts.model = h.runner.redacted('model claude-haiku-5-5-20261001 is not available');
@@ -127,6 +133,7 @@ def test_a_text_for_others_names_no_folder_mail_key_or_paper(facts):
     assert r[8] == "<Zotero data>/storage/K/<PDF> not found"
     assert facts["kept"] == []
     assert facts["useful"] == ["OSError: [WinError 5] access denied: ~/a b/c.txt", "input tokens: 200, exit code 3", "npm error 404 https://registry.npmjs.org/x"]
+    assert facts["longPath"] == "Failed: <config>/log.txt"
     assert max(facts["slow"]) < 400, facts["slow"]
     assert facts["linked"] == "no such file: '<PDF>'" and all(k.endswith("<key>") for k in facts["keys"]), facts["keys"]
     assert "claude-haiku-5-5-20261001" in facts["model"]

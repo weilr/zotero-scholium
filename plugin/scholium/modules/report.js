@@ -16,7 +16,7 @@ Object.assign(ScholiumRunner, {
     const folder = path => {
       const parts = String(path || "").split(/[\\/]+/).filter(Boolean).map(p => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
       const root = /^[\\/]/.test(path);
-      return parts.length > (root ? 0 : 1) ? new RegExp((root ? "[\\\\/]+" : "") + parts.join("[\\\\/]+") + "(?![\\w-]|\\.\\w)", "gi") : null;
+      return parts.length > (root ? 0 : 1) ? new RegExp((root ? "(?<![\\\\/])[\\\\/]+" : "") + parts.join("[\\\\/]+") + "(?![\\w-]|\\.\\w)", "gi") : null;
     };
     let out = String(text || "").slice(0, this.REDACT_MAX).replace(/\\u([0-9a-f]{4})/gi, (m, hex) => String.fromCharCode(parseInt(hex, 16)));   // as JSON writes them
     // the longest first: a file's name has the title in it. A mark stands for them until the paths are done with
@@ -35,18 +35,21 @@ Object.assign(ScholiumRunner, {
     }
     // a home folder written another way (a short name of Windows, another user's, a shell's /c/Users, the folder names of
     // Claude Code's projects), whose name may have spaces when the path goes on after it; a drive or a share with a name
-    out = out.replace(/(?:[A-Za-z]:|[\\/]+(?:mnt[\\/]+)?[A-Za-z](?=[\\/]))?[\\/]+(?:Users|home)[\\/]+(?:[^\\/"'<>|:\n]+(?=[\\/]|$)|[^\\/\s"'<>|:]+)/gi, "~")
+    // A path can start at a drive letter or the first separator of a run. Trying every slash repeats the same search.
+    out = out.replace(/(?:[A-Za-z]:|(?<![\\/])(?:[\\/]+(?:mnt[\\/]+)?[A-Za-z](?=[\\/]))?)[\\/]+(?:Users|home)[\\/]+(?:[^\\/"'<>|:\n]+(?=[\\/]|$)|[^\\/\s"'<>|:]+)/gi, "~")
       .replace(/(?:\b[A-Za-z]-|(?<![\w-]))-(?:Users|home)-[\w.-]+/gi, "<project>").replace(/\b(OneDrive - )[^\\/"'<>|\n]+/g, "$1<name>")
       .replace(/([\\/](?:media|Volumes)[\\/]+)[^\\/"'<>|:\n]+(?=[\\/])/g, "$1<name>").replace(/(^|[\s"'(=])[\\]{2,4}[^\\/\s"'<>|]+[\\]+[^\\/"'<>|\n]+(?=[\\])/g, "$1<share>");
     // a PDF by its name in Zotero's storage, elsewhere by its whole path (a folder may name it too) or, without one, with the
     // words before it back to a colon or a quotation mark (a name may have spaces, commas and brackets); a file of Zotero's
     // storage. No part of these patterns can match one text in two ways: a run of slashes would take them for ever
-    out = out.replace(/(\bstorage[\\/]+[^\\/"<>|\n]+[\\/]+)[^\\/"<>|\n]*?\.pdf\b/gi, "$1<PDF>")
-      .replace(/(["'“‘])(?![^\n"”]{0,400}[\\/])[^\n"”]{0,400}?\.pdf(?=["'”’])/gi, "$1<PDF>")   // a name in quotes, whatever it has
-      .replace(/(?:[A-Za-z]:)?(?:[\\/]+[^\\/"<>|\n:]+)*[\\/]+[^\\/"<>|\n:]*[^\\/"<>|\n:\s]\.pdf\b/gi, "<PDF>")
-      .replace(/(^|[\\/"<>|\n]|: ?)([^\\/"<>|\n:]*[^\\/"<>|\n:\s])\.pdf\b/gi, (m, before, name) => before + (/^\s/.test(name) ? " " : "") + "<PDF>")
-      .replace(/[\\/]+[^\\/"<>|\n:]+: ?<PDF>/g, "<PDF>")   // a name with a colon
-      .replace(/(\bstorage[\\/]+[A-Z0-9]{8}[\\/]+)[^"<>|\n:]+/g, "$1<file>");
+    if (/\.pdf\b|<PDF>/i.test(out)) {
+      out = out.replace(/(\bstorage[\\/]+[^\\/"<>|\n]+[\\/]+)[^\\/"<>|\n]*?\.pdf\b/gi, "$1<PDF>")
+        .replace(/(["'“‘])(?![^\n"”]{0,400}[\\/])[^\n"”]{0,400}?\.pdf(?=["'”’])/gi, "$1<PDF>")   // a name in quotes, whatever it has
+        .replace(/(?:[A-Za-z]:|(?<![\\/]))(?:[\\/]+[^\\/"<>|\n:]+)*[\\/]+[^\\/"<>|\n:]*[^\\/"<>|\n:\s]\.pdf\b/gi, "<PDF>")
+        .replace(/(^|[\\/"<>|\n]|: ?)([^\\/"<>|\n:]*[^\\/"<>|\n:\s])\.pdf\b/gi, (m, before, name) => before + (/^\s/.test(name) ? " " : "") + "<PDF>")
+        .replace(/(?<![\\/])[\\/]+[^\\/"<>|\n:]+: ?<PDF>/g, "<PDF>");   // a name with a colon
+    }
+    out = out.replace(/(\bstorage[\\/]+[A-Z0-9]{8}[\\/]+)[^"<>|\n:]+/g, "$1<file>");
     // A header may carry several credentials. Signed URL parameters have no fixed names.
     out = out.replace(/(\b(?:cookie|authorization)[ \t]*[=:][ \t]*(?:(?:Bearer|Basic)[ \t]+)?)[^\r\n]+/gi, "$1<key>")
       .replace(/([?&#][\w.%~+-]+=)[^\s"'&#]+/g, "$1<key>");
@@ -54,7 +57,7 @@ Object.assign(ScholiumRunner, {
     out = out.replace(/((?:key|token|secret|passw(?:or)?d|pwd|authorization|cookie)\\*["']?(?:\s+(?:provided|given|used))?\s*[=:]\s*(?:(?:Bearer|Basic)\s+)?|--(?:api[-_]?key|token|secret|password)\s+)(\\+["'][^\r\n]*|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s"'&,;]+)/gi,
                       (m, label, value) => /^(?:expired|invalid|missing|required|rejected|revoked|unknown|none|null|undefined|not|is|was)\.?$/i.test(value) ? m : label + "<key>");
     // logins, mail addresses and keys by their shape
-    return out.replace(/\uE002/g, "<title>").replace(/(:\/\/)[^\s\/"'<>]+@/g, "$1<login>@").replace(/[\w.+-]+@(?=[A-Za-z])[\w-]+(?:\.[\w-]+)*/g, "<mail>")
+    return out.replace(/\uE002/g, "<title>").replace(/(:\/\/)[^\s\/"'<>]+@/g, "$1<login>@").replace(/(?<![\w.+-])[\w.+-]+@(?=[A-Za-z])[\w-]+(?:\.[\w-]+)*/g, "<mail>")
       .replace(/(\b(?:bearer|basic|x-api-key)\s+)[\w.~+\/=-]{8,}/gi, "$1<key>")
       .replace(/((?:api[-_]?key|token|secret|password)["']?\s+["']?)(?=[^\s"']*[\d_.+\/=-])[^\s"'<&,;]{8,}/gi, "$1<key>")
       .replace(/\b(?:sk|pk|rk|cr|sess|gsk|hf|ghp|gho|glpat|github_pat|xox[abp])[-_][\w*-]{8,}|\bAIza[\w-]{20,}|\bAKIA[A-Z0-9]{12,}|\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}\b|\beyJ[\w.-]{20,}|\b(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{32,}/g, "<key>");

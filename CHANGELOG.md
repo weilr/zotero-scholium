@@ -60,6 +60,7 @@ Claude Code or Codex sign-in. You only need to install the skill separately to u
   single read. When older rows leave the display, step buttons and citations stay with the right answer.
 - Long runs of whitespace in Markdown headings, copied citations and closing warnings no longer stall rendering.
   Answers also handle emphasis around formulas and code, DOI links with parentheses, and tables and code blocks inside lists.
+- Preparing a problem report no longer scans the same path separators repeatedly when removing private folder names.
 - Stop releases output pipes left open by a child process. Stopping PDF extraction no longer starts an agent
   when the pending read fails. On exit, Zotero 7 gets up to one second to finish the section refresh before closing its database.
 - Delayed saves and reads no longer overwrite newer drafts, cleared text, saved prompts or profile edits.
