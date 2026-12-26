@@ -264,6 +264,17 @@ var ScholiumEndpoints = {
     };
     const touched = [];   // what a failure leaves changed in memory
     const write = () => Zotero.DB.executeTransaction(async () => {
+      // dateModified only resolves seconds. Check the contents again after waiting for the transaction.
+      if (data.rewrite && data.expectState) {
+        const value = (row, f) => JSON.stringify(f === "tags" ? row.tags.slice().sort() : row[f] ?? null);
+        const byKey = new Map(att.getAnnotations().map(a => [a.key, a]));
+        for (const [key, seen] of Object.entries(data.expectState)) {
+          const now = byKey.has(key) && this.summarize(byKey.get(key));
+          if (!now || Object.keys(seen).some(f => value(seen, f) !== value(now, f))) {
+            throw new Error(`the tool's annotations on the attachment changed since they were read (${key}); run the tool again`);
+          }
+        }
+      }
       if (newNote) await newNote.save();
       if (rewriteNote) {
         touched.push(rewriteNote);

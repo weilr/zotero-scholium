@@ -168,38 +168,141 @@ def norm_str(s):
     return "".join(out)
 
 
-def _hides_code(page):
-    """Whether the PDF gives the LaTeX code of its formulas instead of their signs, as the axessibility package of some
-    conference templates has it (/ActualText): "g_t = \\s i gma" where the page shows gₜ = σ. Zotero reads the signs. Told once
-    for a document, from ten of its pages."""
-    ignore, doc = getattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT", 0), getattr(page, "parent", None)
-    if not ignore or doc is None:   # an older PyMuPDF
+# The axessibility package can give a formula's LaTeX source as ActualText instead of its printed signs.
+ACTUAL_TEXT_RE = re.compile(rb"/ActualText\s*(<[\da-fA-F\s]*>|\()")
+PDF_PARENS = re.compile(rb"\\.|[()]", re.S)
+
+
+def _legacy_actual_text():
+    return getattr(pymupdf, "mupdf_version_tuple", ())[:2] == (1, 26)
+
+
+def _printed_clusters(page):
+    """MuPDF 1.26 can abort on a vocalized Arabic glyph. Newer builds can drop letters at the page edge.
+    Use the printed glyphs only when the font maps them to Unicode."""
+    if not hasattr(page, "_scholium_clusters"):
+        flags = (pymupdf.TEXTFLAGS_TEXT | pymupdf.TEXT_IGNORE_ACTUALTEXT) & ~pymupdf.TEXT_USE_CID_FOR_UNKNOWN_UNICODE
+        shown = page.get_text("text", flags=flags)
+        letters = re.compile(r"[\u0620-\u064a\u066e-\u06d3]")
+        page._scholium_clusters = "\ufffd" not in shown and (
+            _legacy_actual_text() or len(letters.findall(shown)) > len(letters.findall(page.get_text("text"))))
+    return page._scholium_clusters
+
+
+def _prefer_print(page, text):
+    """Keep ordinary accessibility text, including descriptions and paths."""
+    if re.fullmatch(r"[\u0620-\u064a\u066e-\u06d3][\u064b-\u065f\u0670]+", text):
+        return _printed_clusters(page)
+    return re.search(r"\\[A-Za-z]|\w(?:\^\s*[\w{]|_\{)", text) and not re.search(r"\b[A-Za-z]:\\", text) and not _is_prose(text)
+
+
+def _hide_replacement(match, page):
+    # A manual can print "/ActualText (x^2)" as ordinary text outside a PDF dictionary.
+    if match.string.rfind(b"<<", 0, match.start()) <= match.string.rfind(b">>", 0, match.start()):
+        return match[0]
+    if match[1].startswith(b"<"):
+        raw = b"".join(match[1][1:-1].split())
+        raw = bytes.fromhex((raw + b"0" * (len(raw) % 2)).decode())
+    else:
+        # Literal strings may contain balanced parentheses, e.g. f(g(t)) before the first command.
+        depth = 1
+        for token in PDF_PARENS.finditer(match.string, match.end()):
+            if token[0] == b"(":
+                depth += 1
+            elif token[0] == b")":
+                depth -= 1
+            if not depth:
+                break
+        else:
+            return match[0]
+        raw = match.string[match.end():token.start()]
+        raw = re.sub(rb"\\([0-7]{1,3}|.)", lambda m: bytes([int(m[1], 8) % 256]) if m[1][:1] in b"01234567" else m[1], raw)
+    text = raw.decode("utf-16" if raw.startswith((b"\xfe\xff", b"\xff\xfe")) else "latin1", "replace")
+    return match[0].replace(b"/ActualText", b"/HiddenText", 1) if _prefer_print(page, text) else match[0]
+
+
+def _named_code(page, xref, data):
+    """Named properties usually describe a layer or a symbol and can be read as they are."""
+    if b"BDC" not in data:
         return False
-    if not hasattr(doc, "_scholium_code"):
-        given = shown = 0
-        for n in range(0, len(doc), len(doc) // 10 + 1):
-            code = doc[n].get_text("text").count("\\")
-            if code:
-                given += code
-                shown += doc[n].get_text("text", flags=pymupdf.TEXTFLAGS_TEXT | ignore).count("\\")
-        doc._scholium_code = given >= 3 and 2 * shown < given
-    return doc._scholium_code
+    for name in set(re.findall(rb"/([^/\s<>()\[\]%]+)\s+BDC\b", data)):
+        kind, text = page.parent.xref_get_key(xref, "Resources/Properties/" + name.decode("latin1") + "/ActualText")
+        if kind == "string" and _prefer_print(page, text):
+            return True
+    return False
+
+
+def _masked_text(data, page):
+    return ACTUAL_TEXT_RE.sub(lambda m: _hide_replacement(m, page), data) if b"/ActualText" in data else data
+
+
+def _form_has_code(page, xref):
+    data = page.parent.xref_stream(xref) or b""
+    return _masked_text(data, page) != data or _named_code(page, xref, data)
+
+
+def _visible_text(page, option, flags):
+    """Use native extraction on a page with formula substitutions alone. MuPDF 1.26 can append the code even
+    with IGNORE_ACTUALTEXT. On those versions and on mixed pages, mask the code in a temporary copy only."""
+    doc, props = page.parent, "Resources/Properties"
+    # Inspect just this page. A single formula can be on a page a document sample never sees.
+    data = page.read_contents()
+    forms = page.get_xobjects() if b"Do" in data else []
+    masked = _masked_text(data, page)
+    if masked == data and not _named_code(page, page.xref, data) and not any(_form_has_code(page, x) for x, *_ in forms):
+        return page.get_text(option, flags=flags)
+    if not forms and b"/ActualText" not in masked and doc.xref_get_key(page.xref, props)[0] == "null" and not _legacy_actual_text():
+        if not hasattr(doc, "_scholium_native"):
+            shown = page.get_text("text", flags=pymupdf.TEXTFLAGS_TEXT | pymupdf.TEXT_IGNORE_ACTUALTEXT)
+            doc._scholium_native = shown.count("\\") < page.get_text("text").count("\\")
+        if doc._scholium_native:
+            return page.get_text(option, flags=flags | pymupdf.TEXT_IGNORE_ACTUALTEXT)
+    # A single-page import drops layer visibility and can change the source document's form fields.
+    whole = doc.is_form_pdf or doc.xref_get_key(doc.pdf_catalog(), "OCProperties")[0] != "null"
+    with (pymupdf.open(stream=doc.tobytes(), filetype="pdf") if whole else pymupdf.open()) as copy:
+        if not whole:
+            copy.insert_pdf(doc, from_page=page.number, to_page=page.number, links=False, annots=False)
+        p = copy[page.number if whole else 0]
+        forms = [x[0] for x in p.get_xobjects()]
+        for xref in p.get_contents() + forms:
+            data = copy.xref_stream(xref) or b""
+            masked = _masked_text(data, page)
+            if masked != data:
+                copy.update_stream(xref, masked)
+        # A named property can point to an indirect dictionary. Inspect dictionaries without decoding image streams.
+        if any(copy.xref_get_key(xref, props)[0] != "null" for xref in [p.xref] + forms):
+            for xref in range(1, copy.xref_length()):
+                data = copy.xref_object(xref, compressed=True)
+                if "/ActualText" in data:
+                    masked = _masked_text(data.encode(), page).decode()
+                    if masked != data:
+                        copy.update_object(xref, masked)
+        return p.get_text(option, flags=flags)
 
 
 def read_page(page, option, images=True):
-    """page.get_text(option), of the signs that the page shows (_hides_code)."""
+    """page.get_text(option), of the signs that the page shows."""
     flags = getattr(pymupdf, "TEXTFLAGS_" + option.upper(), None)
     if flags is None:
         return page.get_text(option)
-    if option == "dict" and not images:
+    if option in ("dict", "rawdict") and not images:
         flags &= ~pymupdf.TEXT_PRESERVE_IMAGES
-    return page.get_text(option, flags=flags | (pymupdf.TEXT_IGNORE_ACTUALTEXT if _hides_code(page) else 0))
+    if getattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT", 0) and getattr(getattr(page, "parent", None), "is_pdf", False):
+        return _visible_text(page, option, flags)
+    return page.get_text(option, flags=flags)
 
 
 def text_lines(page):
     """The page's text blocks and lines as PyMuPDF's "dict" gives them, without the pixel data of its images
     (decoding every image took seconds on a page of figures; only the lines are read)."""
     return read_page(page, "dict", images=False).get("blocks", [])
+
+
+def image_info(page):
+    """The image boxes without interpreting text substitutions on affected versions."""
+    if _legacy_actual_text() and hasattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT"):
+        return page.get_textpage(flags=pymupdf.TEXT_PRESERVE_IMAGES | pymupdf.TEXT_IGNORE_ACTUALTEXT).extractIMGINFO()
+    return page.get_image_info()
 
 
 # Chinese and Japanese are written without spaces: characters, and the punctuation set with them
@@ -216,10 +319,7 @@ def page_words(page, words):
     if not any(len(w[4]) > 1 and HAN_RE.search(w[4]) for w in words):
         return words
     chars = {}
-    flags = getattr(pymupdf, "TEXTFLAGS_WORDS", None)
-    if flags is not None and _hides_code(page):
-        flags |= pymupdf.TEXT_IGNORE_ACTUALTEXT
-    for block in (page.get_text("rawdict") if flags is None else page.get_text("rawdict", flags=flags)).get("blocks", []):
+    for block in read_page(page, "rawdict", images=False).get("blocks", []):
         for n, line in enumerate(block.get("lines", [])):
             chars[(block.get("number"), n)] = [(c["c"], c["bbox"]) for s in line.get("spans", []) for c in s.get("chars", [])]
     out, at, number = [], collections.Counter(), collections.Counter()
@@ -602,7 +702,7 @@ def column_bounds(doc, sample=60):
     for i in range(0, n, max(1, (n + sample - 1) // sample)):
         page = doc[i]
         H = page.rect.height
-        body = [w for w in page.get_text("words") if len(w[4]) > 1 and w[1] > 40 and w[3] < H - 30]
+        body = [w for w in read_page(page, "words") if len(w[4]) > 1 and w[1] > 40 and w[3] < H - 30]
         if len(body) < 50:
             continue
         a = sorted(w[0] for w in body); b = sorted(w[2] for w in body)
@@ -620,7 +720,7 @@ def page_figure_rects(page, min_size=8.0, drawings=None):
     W, H = page.rect.width, page.rect.height
     rects = []
     try:
-        rects.extend(pymupdf.Rect(info["bbox"]) for info in page.get_image_info())
+        rects.extend(pymupdf.Rect(info["bbox"]) for info in image_info(page))
     except Exception:
         pass
     try:
@@ -666,7 +766,7 @@ def page_figure_rects(page, min_size=8.0, drawings=None):
 # a figure's or table's caption: the label at the start of a text block, then a colon, a full stop or a capitalised word
 # ("Figure 3: …", "Fig. 3. …", "Table 2 | …", "图 3：…", "Abb. 3: …", "Tableau 1 – …"); "Figure 3 shows …" or "图 3 所示 …" in a
 # sentence is none. "Supplementary Fig. 4" and "Extended Data Fig. 2" are S4 and E2: papers with them have a Figure 4 as well
-FIG_MORE = r"(?i:(?:extended\s+data|suppl(?:ementary|emental|\.)?)\s+)?"
+FIG_MORE = r"(?i:(?:extended\s+data|suppl(?:ementary|emental|\.)?)\s+|(?:[补補]充(?:材料)?|扩展数据|擴展數據)\s*)?"
 FIG_WORD = r"((?i:fig(?:ure|ura)?s?\.?|abb(?:ildung)?\.?|tab(?:le|elle|leau|la|ela)?\.?|рис(?:унок)?\.?|табл(?:ица)?\.?)|[图圖図表표]|그림)"
 FIG_TABLE_RE = re.compile(r"tab|табл|[表표]", re.I)
 # Do not backtrack from "Figure 2.4 shows ..." to the apparent caption "Figure 2.".
@@ -690,7 +790,7 @@ def named_figure(m):
     """("figure" or "table", number) of a match of CAPTION_RE or FIG_LABEL_RE."""
     num, more = m.group(2).replace("–", "-").upper(), m.group(0).lstrip()[0].lower()
     if num[0].isdigit() and not m.group(0).lstrip().startswith(m.group(1)):
-        num = ("E" if more == "e" else "S") + num
+        num = ("E" if more in ("e", "扩", "擴") else "S") + num
     return ("table" if FIG_TABLE_RE.match(m.group(1)) else "figure"), num
 
 
@@ -2701,7 +2801,7 @@ def user_deleted(record, own, prints):
     return deleted
 
 
-def intended(out, plan, listing, last, channel):
+def intended(out, plan, listing, last, channel, note_html=None):
     """What a write is about to do, kept in the record before it starts (`intent`): the fields of the annotations it creates,
     those of the ones it changes as the changes leave them, each with its position, and the keys it deletes. A write that is
     killed (■) leaves it there for settled()."""
@@ -2715,8 +2815,23 @@ def intended(out, plan, listing, last, channel):
                                     position={} if "place" in plan["theirs"].get(u["key"], []) else parse_position(after.get("position")),   # {}: the user's place is not the tool's
                                     **({"entry": out[u["index"]]["entry"]} if out[u["index"]].get("entry") else {}))
     entry = lambda a: {"entry": a["entry"]} if a.get("entry") else {}
-    return {"create": [dict(_with_tags(written_fields(out[i]), tags(out[i])), position=out[i]["position"], **entry(out[i])) for i in (plan["create"] if plan else range(len(out)))],
-            "update": update, "remove": list(plan["remove"]) if plan else [], "channel": channel}
+    intent = {"create": [dict(_with_tags(written_fields(out[i]), tags(out[i])), position=out[i]["position"], **entry(out[i])) for i in (plan["create"] if plan else range(len(out)))],
+              "update": update, "remove": list(plan["remove"]) if plan else [], "channel": channel}
+    if note_html:
+        intent["note"] = {"text": _fingerprint(note_body(note_html)), "before": [n["key"] for n in (listing or {}).get("notes", [])]}
+        if plan and plan.get("note"):
+            intent["note"].update(update=plan["note"]["update"], html=_submitted_html(note_html))
+    return intent
+
+
+def _as_written(f, a=None):
+    """Use the submitted fields. Only accept Zotero's coordinate rounding at the submitted position."""
+    fields = {k: v for k, v in f.items() if k != "position"}
+    if a and f.get("position"):
+        pos, now = f["position"], parse_position(a.get("position"))
+        if _same_position(pos, now) or _same_position(_stored_position(f), now):
+            fields["place"] = written_fields(a)["place"]
+    return fields
 
 
 def settled(last, listing):
@@ -2731,32 +2846,41 @@ def settled(last, listing):
     wanted = list(planned)
     prints, there = dict(before), {a["key"] for a in listing.get("annotations", [])}
 
-    def as_written(f, a):   # its place as Zotero keeps it, whose numbers are rounded, while it is where it was put
-        pos, now = f.get("position") or {}, parse_position(a.get("position"))
-        put = _same_position(pos, now) or _same_position(_stored_position({"type": f.get("type"), "position": pos}), now)
-        return dict({k: v for k, v in f.items() if k != "position"}, **({"place": written_fields(a)["place"]} if put else {}))
     for a in listing.get("annotations", []):
         if not set(a.get("tags") or []) & OWN_TAGS:
             continue
         k, now = a["key"], written_fields(a)
         then = (intent.get("update") or {}).get(k)
         if then:
-            then, was = as_written(then, a), before.get(k) or {}
+            then, was = _as_written(then, a), before.get(k) or {}
             new = [f for f in ("comment", "color", "text", "place") if then.get(f) != was.get(f)]
             if any(now.get(f) == then.get(f) for f in new):   # it was carried out
                 prints[k] = then
                 changed.append(k)
         elif k not in prints:
             same = [w for w in wanted if all(now.get(f) == w.get(f) for f in ("type", "text"))]
-            w = next((w for w in same if as_written(w, a)["place"] == now["place"] and w.get("comment") == now["comment"]),
+            w = next((w for w in same if _as_written(w, a)["place"] == now["place"] and w.get("comment") == now["comment"]),
                      next((w for w in same if w.get("comment") == now["comment"]),
-                          next((w for w in same if as_written(w, a)["place"] == now["place"]), None)))   # its comment is the user's since
+                          next((w for w in same if _as_written(w, a)["place"] == now["place"]), None)))   # its comment is the user's since
             if w is not None:
                 wanted.remove(w)
-                prints[k] = as_written(w, a)
+                prints[k] = _as_written(w, a)
                 made.append(k)
     removed = {k for k in intent.get("remove") or [] if k not in there}
     record = {k: v for k, v in last.items() if k != "intent"}
+    note = intent.get("note")
+    if note:
+        # For a new note without an acknowledgement, keep only the submitted text's fingerprint. An update
+        # has a known key: only trust the HTML if it matches the submission, including the title and markup.
+        new = {n["key"]: {"text": note["text"]} for n in listing.get("notes", [])
+               if n["key"] not in note["before"] and set(n.get("tags") or []) & OWN_TAGS}
+        if new:
+            record["notes"] = {**new, **(record.get("notes") or {})}
+        if note.get("update"):
+            key = note["update"]
+            html = next((n.get("html") for n in listing.get("notes", []) if n["key"] == key and set(n.get("tags") or []) & OWN_TAGS), None)
+            if isinstance(html, str) and _matches_note(html, note.get("html")):
+                record["notes"] = {**(record.get("notes") or {}), key: note_prints(html)}
     # those of a batch that Zotero took and that are not there: the user deleted them since (the plugin writes all in one,
     # the local API fifty at a time)
     size = 50 if intent.get("channel") == "api" else len(planned) or 1
@@ -2929,6 +3053,30 @@ def changed_note(n, last):
     """Whether the user changed a listed note since this folder wrote it: its words, its markup, a picture, its title."""
     noted, html = _noted(last, n.get("key")) or {}, n.get("html")
     return isinstance(html, str) and (_fingerprint(html) != noted["html"] if noted.get("html") else _fingerprint(note_body(html)) != noted.get("text"))
+
+
+def _submitted_html(html):
+    return _fingerprint(html.strip().replace("\r\n", "\n"))
+
+
+def _sent_note(cfg, html):
+    """Keep the actual title selected just before writing, also for recovery after an interruption."""
+    sent = cfg.get("_sent", {})
+    sent["html"] = html
+    if "pending" in sent:
+        path, record = sent["pending"]
+        note = record["intent"].get("note") or {}
+        if note.get("update") and note["html"] != _submitted_html(html):
+            note["html"] = _submitted_html(html)
+            cfg["_apply_lock"].record(path, record)
+
+
+def _matches_note(html, submitted):
+    """Accept Zotero's schema wrapper, but no edits to the HTML inside it."""
+    if _submitted_html(html) == submitted:
+        return True
+    wrapper = re.fullmatch(r"""<div\s+data-schema-version=["']\d+["']\s*>(.*)</div>""", html.strip(), re.I | re.S)
+    return bool(wrapper and _submitted_html(wrapper[1]) == submitted)
 
 
 def note_prints(html):
@@ -3228,7 +3376,15 @@ def rewrite_plan(out, cfg, listing, last=None, note_html=None, restore=(), keep_
             plan["remove"] += [o["key"] for o in anns if o.get("isExternal") and not set(o.get("tags") or []) & OWN_TAGS]
         # what the listing said of each one it changes or removes: a write refuses the plan when one changed since
         named = {u["key"] for u in plan["update"]} | set(plan["remove"])
-        plan["seen"] = {o["key"]: {"version": o.get("version"), "modified": o.get("modified")} for o in anns if o["key"] in named}
+        # Two edits can have the same timestamp. Keep only the fields of the tool's entries at risk in this write.
+        fields = ("type", "text", "comment", "color", "pageLabel", "sortIndex", "position", "tags")
+        plan["seen"] = {}
+        for o in anns:
+            if o["key"] not in named:
+                continue
+            seen = plan["seen"][o["key"]] = {"version": o.get("version"), "modified": o.get("modified")}
+            if set(o.get("tags") or []) & OWN_TAGS:
+                seen["state"] = {f: o[f] for f in fields if f in o}
     # the note in place only while it is as the tool stored it: an image, markup or a title of the user's (its text the
     # same) sends it to the trash instead, where it can be restored
     if note_html and cfg.get("note_replace") and cfg.get("item_key"):
@@ -4066,7 +4222,13 @@ def paged_paragraphs(pdf_path, pages=None, keep_references=False):
             # page numbers and running lines are among a page's first or last rows; inside a block of text a lone
             # number or letter is part of the text (a variable of a formula set on its own line)
             if PAGE_NUM_RE.match(t) and (edge or blk in numeric):
-                continue
+                # Even among the last three rows, a numerator like "c" or "4" can be part of the adjacent equation.
+                if blk in numeric or not any(r.block == blk and FORMULA_RE.search(r.text)
+                                            and -0.5 * row.main <= row.box[0] - r.box[2] <= 4 * row.main
+                                            and min(row.box[3], r.box[3]) > max(row.box[1], r.box[1])
+                                            for r in rows[max(0, i - 2):i]):
+                    continue
+                edge = False
             # not the heading below a running head with its words, nor the title that several slides have, nor that of a list behind every chapter
             if edge and n in recurring and not (row.size >= top + larger and heading(rows, i, top, text)
                                                 and (slide or REFERENCES_RE.fullmatch(n) or any(norm_str(r.text) == n for r in rows[:i]))):
@@ -4214,7 +4376,7 @@ def split_sentences(text):
     return merged
 
 
-TEXT_RULES = 2   # raised when the sentences of a paper are told in another way: the plugin then has its earlier texts made anew
+TEXT_RULES = 3   # raised when the sentences of a paper are told in another way: the plugin then has its earlier texts made anew
 
 
 def extract_sentences(pdf_path, pages=None, keep_references=False):
@@ -4587,10 +4749,10 @@ def scanned_pages(pdf_path, pages=None):
         scanned = 0
         for p in selected:
             page = doc[p]
-            if len("".join(page.get_text("text").split())) > SCAN_TEXT_CHARS:
+            if len("".join(read_page(page, "text").split())) > SCAN_TEXT_CHARS:
                 continue
             area = abs(page.rect) or 1
-            covered = max((abs(pymupdf.Rect(i["bbox"]) & page.rect) for i in page.get_image_info()), default=0)
+            covered = max((abs(pymupdf.Rect(i["bbox"]) & page.rect) for i in image_info(page)), default=0)
             if covered >= area / 2:
                 scanned += 1
         return len(selected), scanned
@@ -5012,7 +5174,7 @@ class LocalApi:
             raise RuntimeError(f"failed to read item {key} (HTTP {s}): {_read_failure(s, t, self.lib)}")
         return json.loads(t)
 
-    def create(self, items):
+    def create(self, items, acknowledged=None):
         """Keys created and failures, in batches of 50. A batch that fails ends the run; the keys of the batches
         before it are kept, and its failure names the items from that batch on, which may or may not exist."""
         created, failed = [], []
@@ -5026,7 +5188,10 @@ class LocalApi:
             if reason:
                 failed.append({"message": reason, "items": f"{i + 1}-{len(items)} of {len(items)}"})
                 break
-            created += [v["key"] for v in d.get("successful", {}).values()]
+            for index, row in d.get("successful", {}).items():
+                created.append(row["key"])
+                if acknowledged is not None:
+                    acknowledged[row["key"]] = (i + int(index), row.get("version", (row.get("data") or {}).get("version")))
             failed += list(d.get("failed", {}).values())
         return created, failed
 
@@ -5105,20 +5270,20 @@ def position_rects(pos, name="rects"):
     return out
 
 
-def api_list(cfg, api):
-    rows = api.children(cfg["attachment_key"], "annotation")
+def _api_annotation(r):
+    # the tool's own annotations whole, with the dates that show whether the user changed them after they were written
+    d = r["data"]
+    tags = [t["tag"] for t in d.get("tags", [])]
+    cut = None if set(tags) & OWN_TAGS else 80
+    return {"key": r["key"], "type": d["annotationType"], "color": d.get("annotationColor"), "author": d.get("annotationAuthorName", ""),
+            "tags": tags, "pageLabel": d.get("annotationPageLabel"), "text": (d.get("annotationText") or "")[:cut],
+            "comment": (d.get("annotationComment") or "")[:cut], "added": d.get("dateAdded"), "modified": d.get("dateModified"),
+            "position": parse_position(d.get("annotationPosition")), "sortIndex": d.get("annotationSortIndex"),
+            "version": d.get("version", r.get("version"))}
 
-    def listed(r):
-        # the tool's own annotations whole, with the dates that show whether the user changed them after they were written
-        d = r["data"]
-        tags = [t["tag"] for t in d.get("tags", [])]
-        cut = None if set(tags) & OWN_TAGS else 80
-        return {"key": r["key"], "type": d["annotationType"], "color": d.get("annotationColor"), "author": d.get("annotationAuthorName", ""),
-                "tags": tags, "pageLabel": d.get("annotationPageLabel"), "text": (d.get("annotationText") or "")[:cut],
-                "comment": (d.get("annotationComment") or "")[:cut], "added": d.get("dateAdded"), "modified": d.get("dateModified"),
-                "position": parse_position(d.get("annotationPosition")), "sortIndex": d.get("annotationSortIndex"),
-                "version": d.get("version", r.get("version"))}
-    anns = [listed(r) for r in rows]
+
+def api_list(cfg, api):
+    anns = [_api_annotation(r) for r in api.children(cfg["attachment_key"], "annotation")]
     notes = []
     if cfg.get("item_key"):
         for c in api.children(cfg["item_key"]):
@@ -5151,6 +5316,7 @@ def api_items(cfg, out):
 def api_apply(cfg, out, api, plan=None):
     # An item_key that is not the attachment's parent is refused before anything is written, as the plugin refuses it.
     item_key, att_key = cfg.get("item_key"), cfg["attachment_key"]
+    sent = cfg.get("_sent", {})
     lock = cfg.get("_apply_lock")
     if isinstance(api, LocalApi):
         api.lock = lock
@@ -5159,10 +5325,22 @@ def api_apply(cfg, out, api, plan=None):
     # Capture old owned keys before creating anything; matching text is not ownership.
     rows = api.children(cfg["attachment_key"], "annotation") if cfg.get("cleanup", False) else []
     version = {r["key"]: r["data"].get("version", r.get("version", 0)) for r in rows}
+    expected = (plan or {}).get("seen") or {}
+
+    def changed(row):
+        # A local edit may be visible before the item's version or modification time changes.
+        state = expected.get(row["key"], {}).get("state")
+        if not state:
+            return False
+        now = _api_annotation(row)
+        return any(set(now[f]) != set(value) if f == "tags" else now.get(f) != value for f, value in state.items())
+
     to_delete, kept = [], 0
     for r in rows:
         tags = {t["tag"] for t in r["data"].get("tags", [])}
         if tags & OWN_TAGS:
+            if changed(r):
+                raise RuntimeError(f"the tool's annotations on the attachment changed since they were read ({r['key']}); run again")
             to_delete.append(r["key"])
         else:
             kept += 1
@@ -5176,7 +5354,7 @@ def api_apply(cfg, out, api, plan=None):
             raise RuntimeError("the tool's annotations on the attachment changed since they were read; run again")
         # each one it changes or removes as the listing saw it: one changed since (while the run read the PDF) is not
         # overwritten or deleted
-        for k, seen in (plan.get("seen") or {}).items():
+        for k, seen in expected.items():
             if seen.get("version") is not None and k in version and version[k] != seen["version"]:
                 raise RuntimeError(f"the tool's annotations on the attachment changed since they were read ({k}); run again")
             if seen.get("version") is not None:
@@ -5219,6 +5397,7 @@ def api_apply(cfg, out, api, plan=None):
         else:
             titles = [note_title_from_html(c["data"].get("note", "")) for c in existing if c not in victims and c is not target]
             html, _ = version_note(html, prefix, titles)
+            _sent_note(cfg, html)
             if target is not None:
                 update_note = {"key": target["key"], "version": target["data"].get("version", target.get("version", 0)), "note": html}
             else:
@@ -5227,7 +5406,15 @@ def api_apply(cfg, out, api, plan=None):
     items = api_items(cfg, out)
     if lock:
         lock.check()
-    created_keys, failed = api.create(items)
+    # The local API names each successful input by its index in the batch, even on partial success.
+    acknowledged = {}
+    if isinstance(api, LocalApi):
+        created_keys, failed = api.create(items, acknowledged)
+    else:
+        created_keys, failed = api.create(items)
+        if len(created_keys) == len(items):
+            acknowledged = {key: (i, None) for i, key in enumerate(created_keys)}
+    sent["indices"] = {k: i for k, (i, _) in acknowledged.items()}
     if lock:
         lock.check(created_keys)
     result["createdKeys"] = created_keys
@@ -5248,18 +5435,44 @@ def api_apply(cfg, out, api, plan=None):
         result["noteCreated"] = not failed and len(keys) == 1
         if not result["noteCreated"]:
             result["failed"] = failed or [{"message": "note creation returned no unique item key"}]
+
+            def check_rollback(batch):
+                # A user may have edited an annotation or taken off the tool's tag while the note was being written.
+                rows = api_list({"attachment_key": att_key}, api)["annotations"]
+                current = {a["key"]: a for a in rows}
+                for key in batch:
+                    i, version = acknowledged[key]
+                    a, expected = current.get(key), out[i]
+                    fields = {f: expected[f] for f in API_FIELDS if f in expected}
+                    if (not a or (version is not None and a.get("version") != version) or a["type"] != expected["type"]
+                            or set(a["tags"]) != {t["tag"] for t in items[i]["tags"]} or not _matches_update(a, fields, "api")):
+                        raise RuntimeError(f"annotation {key} changed before rollback")
+
+            rolled_back = 0
             try:
-                if created_keys or keys:
-                    api.delete(created_keys + keys)
+                if keys:
+                    raise RuntimeError("the note creation returned unexpected keys")
+                for i in range(0, len(created_keys), 50):
+                    batch = created_keys[i:i + 50]
+                    if isinstance(api, LocalApi):
+                        api.delete(batch, check=check_rollback)
+                    else:
+                        check_rollback(batch)
+                        api.delete(batch)
+                    rolled_back += len(batch)
                 result.update(createdKeys=[], noteKeys=[], created={}, undone="the new annotations were removed again, since the note was not written")
             except Exception as e:
+                if rolled_back:
+                    result["createdKeys"] = created_keys[rolled_back:]
+                    result["created"] = dict(collections.Counter(out[acknowledged[k][0]]["type"] for k in result["createdKeys"]))
                 result["undoError"] = f"the new annotations stay, since removing them failed: {e}; run --list before running again"
             return result
     # (4) the changes in place: the reading note and the annotations that changed; each version guards its item
     if update_note or changes:
         taken = None
+        updates = ([update_note] if update_note else []) + changes
         try:
-            answer = api.update(([update_note] if update_note else []) + changes)
+            answer = api.update(updates)
             taken, failed = answer if isinstance(answer, tuple) else (None, answer)
         except Exception as e:
             failed = [{"message": str(e)}]
@@ -5267,11 +5480,12 @@ def api_apply(cfg, out, api, plan=None):
             result["updateError"] = "; ".join(str(f.get("message", f)) for f in failed)[:600]
         # the changes made: those the answer took, else all but those that failed by their key (none when a failure names
         # no key); the read-back has the last word (_record_prints)
-        missed = {f.get("key") for f in failed if isinstance(f, dict)}
-        done = ([c["key"] for c in changes if c["key"] in set(taken)] if taken is not None
-                else [] if None in missed or any(not isinstance(f, dict) for f in failed) else [c["key"] for c in changes if c["key"] not in missed])
-        result["updatedKeys"] = done
-        if update_note and None not in missed and update_note["key"] not in missed:
+        if taken is None:
+            missed = {f.get("key") if isinstance(f, dict) else None for f in failed}
+            taken = [] if None in missed else [c["key"] for c in updates if c["key"] not in missed]
+        taken = set(taken)
+        result["updatedKeys"] = [c["key"] for c in changes if c["key"] in taken]
+        if update_note and update_note["key"] in taken:
             result.update(noteKeys=[update_note["key"]], noteUpdated=True)
         if failed:   # what is left of the earlier set stays; a run again takes it from there
             result["ok"] = True
@@ -5281,11 +5495,12 @@ def api_apply(cfg, out, api, plan=None):
     def check_removal(batch):
         # The earlier read predates the creates and updates, which can take minutes. Check each batch once more
         # under the DELETE's library version, so a concurrent edit either shows up here or causes a 412.
-        current = {r["key"]: r["data"].get("version", r.get("version", 0)) for r in api.children(att_key, "annotation") if _own(r)}
+        current = {r["key"]: r for r in api.children(att_key, "annotation") if _own(r)}
         if tuple(batch) in asked and not any(key in current for key in batch):
             raise AlreadyGone
         for key in batch:
-            if key not in current or current[key] != version[key]:
+            row = current.get(key)
+            if not row or row["data"].get("version", row.get("version", 0)) != version[key] or changed(row):
                 raise RuntimeError(f"annotation {key} changed before deletion; run again")
         if lock:
             lock.check()
@@ -5492,6 +5707,7 @@ def plugin_apply(cfg, out, plan=None):
         stay = [n["title"] for n in lst.get("notes", [])
                 if n.get("key") != target and not (replace and set(n.get("tags") or []) & OWN_TAGS and (n["title"] or "").startswith(only))]
         html, prefix = version_note(html, prefix, stay)
+        _sent_note(cfg, html)
     # trashOwn and trashTitlePrefix are new keys: an older plugin ignores them and trashes nothing
     payload = {"itemKey": cfg["item_key"], "attachmentKey": cfg["attachment_key"],
                "cleanup": bool(cfg.get("cleanup", False)), "cleanupExternal": bool(cfg.get("cleanup_external")), "tag": TAG, "legacyTags": sorted(LEGACY_TAGS), "annotations": out,
@@ -5501,7 +5717,8 @@ def plugin_apply(cfg, out, plan=None):
     if plan is not None:
         payload.update(rewrite=True, annotations=[out[i] for i in plan["create"]], keep=[k["key"] for k in plan["keep"]],
                        updates=[dict({"key": u["key"]}, **u["fields"]) for u in plan["update"]], remove=list(plan["remove"]),
-                       expect={k: s["modified"] for k, s in (plan.get("seen") or {}).items() if s.get("modified")})
+                       expect={k: s["modified"] for k, s in (plan.get("seen") or {}).items() if s.get("modified")},
+                       expectState={k: s["state"] for k, s in (plan.get("seen") or {}).items() if s.get("state")})
     if cfg.get("_apply_lock"):
         cfg["_apply_lock"].check()
     s, h, t = http("POST", base + "/apply", payload, {"X-Annotate-Token": token}, timeout=LocalApi.WRITE_TIMEOUT)
@@ -5525,7 +5742,8 @@ def render_js(cfg, out, plan=None):
         rewrite = {"updates": [dict({"key": u["key"]}, **u["fields"]) for u in plan["update"]], "keep": [k["key"] for k in plan["keep"]],
                    "remove": list(plan["remove"]), "noteUpdate": plan["note"]["update"] if plan.get("note") else None,
                    "noteExpect": plan["note"].get("expect") if plan.get("note") else None,
-                   "expect": {k: s["modified"] for k, s in (plan.get("seen") or {}).items() if s.get("modified")}}
+                   "expect": {k: s["modified"] for k, s in (plan.get("seen") or {}).items() if s.get("modified")},
+                   "expectState": {k: s["state"] for k, s in (plan.get("seen") or {}).items() if s.get("state")}}
         out = [out[i] for i in plan["create"]]
     title_prefix = cfg.get("note_title_prefix") or cfg.get("note_title") or ""
     replace = bool(html and cfg.get("note_replace"))
@@ -5572,6 +5790,14 @@ if (REWRITE) {{
   // each one it changes or removes as the tool read it: the file may run long after it was written
   let day = s => String(s || "").replace("T", " ").replace(/Z$/, "").replace(/\\.\\d+$/, "").trim();
   for (let [k, d] of Object.entries(REWRITE.expect || {{}})) if (byKey.has(k) && day(byKey.get(k).dateModified) !== day(d)) throw new Error("the tool's annotations on the attachment changed since they were read (" + k + "); run the tool again");
+  for (let [k, seen] of Object.entries(REWRITE.expectState || {{}})) {{
+    let a = byKey.get(k);
+    let now = {{ type: a.annotationType, text: a.annotationText || "", comment: a.annotationComment || "", color: a.annotationColor,
+                pageLabel: a.annotationPageLabel, sortIndex: a.annotationSortIndex, position: JSON.parse(a.annotationPosition || "{{}}"),
+                tags: a.getTags().map(t => t.tag) }};
+    let value = (row, f) => JSON.stringify(f === "tags" ? row.tags.slice().sort() : row[f] ?? null);
+    if (Object.keys(seen).some(f => value(now, f) !== value(seen, f))) throw new Error("the tool's annotations on the attachment changed since they were read (" + k + "); run the tool again");
+  }}
   if (CLEANUP) for (let a of byKey.values()) if (ownAnn(a) && !named.has(a.key)) throw new Error("the tool's annotations on the attachment changed since they were read; run the tool again");
   old = REWRITE.remove.map(k => byKey.get(k));
   changes = REWRITE.updates.map(u => [byKey.get(u.key), u]);
@@ -6272,9 +6498,20 @@ def _plan_prints(written, last, plan, listing, channel):
     written["notes"] = dict((last or {}).get("notes") or {})
 
 
-def _record_prints(written, lst, last, note_html, plan=None, listing=None, channel="api"):
+def _created_fields(intent, res, sent):
+    """Associate confirmed keys with submitted entries, independent of the listing's order."""
+    keys, new = res.get("createdKeys") or [], intent["create"]
+    if "indices" in sent:
+        return {k: new[i] for k, i in sent["indices"].items() if 0 <= i < len(new)}
+    # The plugin saves new entries in request order, then copies group annotations it could not edit in place.
+    updated = set(res.get("updatedKeys") or [])
+    entries = new + [f for k, f in intent["update"].items() if k not in updated]
+    return dict(zip(keys, entries)) if len(keys) == len(entries) else {}
+
+
+def _record_prints(written, lst, last, note_html, submitted, plan=None, listing=None, channel="api"):
     """The fields of what a write left (written_fields), into its record, from the read-back: each of the tool's
-    annotations it created; each it was to change, once the read-back has the change (these are its updatedKeys,
+    annotations it created as submitted, never a later edit; each it was to change, once the read-back has the change (these are its updatedKeys,
     whatever the write's answer said), or as it was when the change did not land; each it kept, as the plan saw it (a
     change the user made meanwhile then shows as theirs); and what an earlier record kept of those it did not touch (an
     add-only write), whatever the user changed in them since. Of one it changed or kept, the page label the tool wrote
@@ -6284,13 +6521,15 @@ def _record_prints(written, lst, last, note_html, plan=None, listing=None, chann
     expect = {k: _expected(old[k], f, channel) for k, f in fields.items()}
     created, kept = set(written["createdKeys"]), set(written["keptKeys"])
     before = _written(last)
-    prints, done = {}, []
+    # An annotation may already have been deleted or lost its tool tag. Keep its planned fingerprint
+    # so the next cleanup can leave it out, just as if it had disappeared after the read-back.
+    prints, done = {k: v for k, v in written["written"].items() if k in created or k in kept or k in fields}, []
     for a in lst.get("annotations", []):
         if not set(a.get("tags") or []) & OWN_TAGS:
             continue
         k = a["key"]
         if k in created:
-            prints[k] = _with_tags(written_fields(a), [t for t in a.get("tags") or [] if t not in OWN_TAGS])
+            prints[k] = _as_written(submitted.get(k, {}), a)
         elif k in expect:
             if _matches_update(a, fields[k], channel):
                 # Record the stored coordinate rounding, but keep concurrent changes to unrelated fields the user's.
@@ -6312,27 +6551,18 @@ def _record_prints(written, lst, last, note_html, plan=None, listing=None, chann
     stored = {n["key"]: n.get("html") for n in lst.get("notes", [])}
     notes = {k: v for k, v in ((last or {}).get("notes") or {}).items() if k in stored}
     for k in written.get("noteKeys") or []:   # as read back: a listing without the notes' text keeps their text's alone
-        if isinstance(stored.get(k), str):
-            notes[k] = note_prints(stored[k])
+        if note_html is not None and isinstance(stored.get(k), str):
+            same = _matches_note(stored[k], _submitted_html(note_html))
+            notes[k] = note_prints(stored[k] if same else note_html)
         elif note_html is not None:
             notes[k] = {"text": _fingerprint(note_body(note_html))}
     written["notes"] = notes
 
 
-def _entry_marks(written, out, plan, listed):
-    """Which entry of the configuration each annotation of the record is (a["entry"]): of those kept or changed by the plan, of the
-    new ones by their words, page and place in the read-back (`listed`, by key)."""
+def _entry_marks(written, out, plan):
+    """The configuration entry of each kept or changed annotation. New ones already have it from the submitted entry."""
     prints = written["written"]
     which = {x["key"]: out[x["index"]] for x in (plan["keep"] + plan["update"] if plan else []) if x["index"] is not None}
-    new = [out[i] for i in (plan["create"] if plan else range(len(out))) if out[i].get("entry")]
-    for k in written.get("createdKeys") or []:
-        o = listed.get(k)
-        same = [a for a in new if o and a["type"] == o.get("type") and (a.get("comment") or "") == (o.get("comment") or "")
-                and a["position"]["pageIndex"] == parse_position(o.get("position")).get("pageIndex")]
-        a = next((a for a in same if _same_position(_stored_position(a), parse_position(o.get("position")))), same[0] if len(same) == 1 else None)
-        if a is not None:
-            new.remove(a)
-            which[k] = a
     for k, a in which.items():
         if a.get("entry") and isinstance(prints.get(k), dict):
             prints[k] = dict(prints[k], entry=a["entry"])
@@ -6936,17 +7166,21 @@ def _main(argv, lock):
             if others_kept:
                 base["others"] = others_kept
             begun = False
+            sent = {}
             try:
                 lock.check()
                 if name in ("api", "plugin") and not args.ignore_existing and source != connection(name, handle):
                     raise RuntimeError("the Zotero connection changed since the attachment was read; run again")
-                if name in ("api", "plugin") and listing:
-                    lock.record(keys_path, dict(base, intent=intended(out, plan, listing, last, name)))
-                    begun = True
+                if name in ("api", "plugin"):
+                    intent = intended(out, plan, listing, last, name, note_html)
+                    if listing:
+                        sent["pending"] = (keys_path, dict(base, intent=intent))
+                        lock.record(*sent["pending"])
+                        begun = True
                 if name == "api":
-                    res = api_apply(dict(cfg, _apply_lock=lock), out, handle, plan)
+                    res = api_apply(dict(cfg, _apply_lock=lock, _sent=sent), out, handle, plan)
                 elif name == "plugin":
-                    res, err = plugin_apply(dict(cfg, _apply_lock=lock, _plugin_token=handle), out, plan)
+                    res, err = plugin_apply(dict(cfg, _apply_lock=lock, _plugin_token=handle, _sent=sent), out, plan)
             except Exception as e:
                 res, err = None, str(e)
             lock.check(res and any(res.get(k) for k in ("createdKeys", "updatedKeys", "noteKeys", "removed", "notesTrashed")))
@@ -6954,7 +7188,10 @@ def _main(argv, lock):
             written = None   # the keys the write left, for the record of applied_keys.json
             if res is not None:
                 report["result"] = res
+                submitted = _created_fields(intent, res, sent)
+                note_html = sent.get("html", note_html)
                 created, updated, unchanged = res.get("createdKeys", []), res.get("updatedKeys", []), [k for k in res.get("keptKeys", []) if k not in others]
+                new_prints = {k: _as_written(submitted.get(k, {})) for k in created}
                 # the record: the keys of what the write left, with the configuration that wrote them, what its cleanup
                 # replaced (check_cleanup) and the fingerprints of what it left (user_edit), as the plan saw them until the
                 # read-back gives them. A write that wrote nothing leaves the record as it was
@@ -6979,10 +7216,14 @@ def _main(argv, lock):
                     if others_kept:
                         written["others"] = others_kept
                     _plan_prints(written, last, plan, listing, name)
-                    _entry_marks(written, out, plan, {})
+                    written["written"].update(new_prints)
+                    if note_html:
+                        written["notes"].update({k: note_prints(note_html) for k in written["noteKeys"]})
+                    _entry_marks(written, out, plan)
                     lock.record(keys_path, written)
                 elif created:   # part of a failed write: the keys it created, the rest of the record as it was
-                    lock.record(keys_path, dict(base, createdKeys=before.get("createdKeys", []) + created))
+                    lock.record(keys_path, dict(base, createdKeys=before.get("createdKeys", []) + created,
+                                                printVersion=PRINT_VERSION, written={**_written(base), **new_prints}))
                 elif begun and not re.search(r"HTTP 0\b|timed out", json.dumps(res.get("failed") or "")):   # it wrote nothing; without an answer, who knows (settled)
                     if last:
                         lock.record(keys_path, last)
@@ -7001,10 +7242,10 @@ def _main(argv, lock):
                         raise RuntimeError("read-back unavailable")
                     report["now_in_zotero"] = {"annotations": len(lst["annotations"]), "notes": [n["title"][:70] for n in lst["notes"]]}
                     if written is not None:
-                        _record_prints(written, lst, last, note_html, plan, listing, name)
-                        _entry_marks(written, out, plan, {a["key"]: a for a in lst["annotations"]})
+                        _record_prints(written, lst, last, note_html, submitted, plan, listing, name)
+                        _entry_marks(written, out, plan)
                         there = {a["key"] for a in lst["annotations"]}
-                        left = [k for k in planned + left_in if k in there and k not in written["updatedKeys"]]
+                        left = [k for k in planned + left_in if (k in there or k in written["written"]) and k not in written["updatedKeys"]]
                         written.pop("pendingKeys", None)
                         if left:
                             written["pendingKeys"] = left

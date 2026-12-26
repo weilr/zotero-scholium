@@ -275,7 +275,7 @@ Object.assign(ScholiumRunner, {
     }
   },
 
-  TEXT_RULES: 2,               // of the script (its TEXT_RULES)
+  TEXT_RULES: 3,               // of the script (its TEXT_RULES)
   extractedNow: new Set(),     // the papers whose text was made this session, by whichever script there is, or could not be
 
   // whether a paper's sentences.txt is of its PDF as it is now (index: loadCitations with the PDF): "current", "older" when an

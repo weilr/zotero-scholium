@@ -388,12 +388,177 @@ def test_the_signs_of_a_formula_and_not_its_code(tmp_path, capsys):
         doc.update_stream(streams[1], f"/Span <</ActualText <FEFF{hidden}>>> BDC\n".encode() + code + b"\nEMC\n")
         doc.save(tmp_path / "p.pdf")
     with pymupdf.open(tmp_path / "p.pdf") as doc:
-        assert "\\s i gma" in doc[0].get_text(), "as PyMuPDF reads it"
+        page = doc[0]
+        original = page.get_text()
+        assert "\\s i gma" in original, "as PyMuPDF reads it"
+        assert cli.read_page(page, "text").splitlines() == lines
+        assert " ".join(w[4] for w in cli.read_page(page, "words")) == " ".join(lines)
+        assert not doc.is_dirty and page.get_text() == original
     data = extract(tmp_path)
     assert " ".join(s["text"] for s in data["sentences"]) == " ".join(lines) and all(s["rects"] for s in data["sentences"])
     out, missed = cli.build(dict(cli.DEFAULTS, pdf=str(tmp_path / "p.pdf"), item_key="I", attachment_key="A", out_dir=str(tmp_path), preview_pages=[],
                                  highlights=[{"page": 1, "text": "g = s(Wx + Uh)"}]))
     assert missed == [] and out[0]["text"] == "g = s(Wx + Uh)"
+
+
+@pytest.mark.skipif(not hasattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT"), reason="an older PyMuPDF")
+@pytest.mark.parametrize("pages,at,visible,code", [
+    (1, 0, "a/b", r"\frac{a}{b}"),
+    (1, 0, "x2", "x^2"),
+    (21, 5, "f(g(t)) = a/b", r"f(g(t)) = \frac{a}{b}"),
+])
+def test_one_hidden_formula_on_one_page(pages, at, visible, code):
+    with pymupdf.open() as doc:
+        for _ in range(pages):
+            doc.new_page()
+        page = doc[at]
+        page.insert_text((60, 60), visible)
+        ref = page.get_contents()[-1]
+        literal = code.replace("\\", "\\\\")
+        doc.update_stream(ref, f"/Span <</ActualText ({literal})>> BDC\n".encode() + doc.xref_stream(ref) + b"\nEMC\n")
+        original = doc.tobytes()
+    with pymupdf.open(stream=original, filetype="pdf") as doc:
+        page = doc[at]
+        assert cli.read_page(page, "text").strip() == visible
+        assert " ".join(w[4] for w in cli.read_page(page, "words")) == visible
+        assert "".join(s["text"] for b in cli.text_lines(page) for line in b["lines"] for s in line["spans"]) == visible
+        assert not doc.is_dirty
+
+
+@pytest.mark.skipif(not hasattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT"), reason="an older PyMuPDF")
+@pytest.mark.parametrize("formula", [False, True])
+def test_reading_a_formula_keeps_the_active_pdf_layers_and_form_fields(formula):
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        other = doc.add_ocg("Next slide", on=0)
+        page.insert_text((60, 60), "First slide")
+        page.insert_text((60, 95), "Next slide", oc=other)
+        if formula:
+            page.insert_text((60, 80), "a/b")
+            ref = page.get_contents()[-1]
+            doc.update_stream(ref, b"/Span <</ActualText (\\\\frac{a}{b})>> BDC\n" + doc.xref_stream(ref) + b"\nEMC\n")
+        field = pymupdf.Widget()
+        field.field_type, field.field_name, field.rect = pymupdf.PDF_WIDGET_TYPE_TEXT, "Answer", pymupdf.Rect(72, 175, 178, 192)
+        page.add_widget(field)
+        original = doc.tobytes()
+    with pymupdf.open(stream=original, filetype="pdf") as doc:
+        page = doc[0]
+        expected = ["First slide", "a/b"] if formula else ["First slide"]
+        assert cli.read_page(page, "text").splitlines() == expected
+        assert " ".join(w[4] for w in cli.read_page(page, "words")) == " ".join(expected)
+        assert not doc.is_dirty and [w.field_name for w in page.widgets()] == ["Answer"]
+
+
+def test_visible_latex_and_ordinary_accessibility_text_are_kept(tmp_path):
+    visible = r"Literal code: \alpha \beta \gamma \delta."
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((60, 60), visible)
+        page.insert_text((60, 72), "sign")
+        xref = page.get_contents()[-1]
+        doc.update_stream(xref, b"/Span <</ActualText (description)>> BDC\n" + doc.xref_stream(xref) + b"\nEMC\n")
+        page.insert_text((60, 84), "sum")
+        xref = page.get_contents()[-1]
+        doc.update_stream(xref, b"/Span <</ActualText (sum as n goes from 1 to infinity of 1/n^2)>> BDC\n" + doc.xref_stream(xref) + b"\nEMC\n")
+        doc.save(tmp_path / "p.pdf")
+    with pymupdf.open(tmp_path / "p.pdf") as doc:
+        page = doc[0]
+        assert cli.read_page(page, "text") == page.get_text()
+        assert visible in cli.read_page(page, "text") and not doc.is_dirty
+
+
+@pytest.mark.skipif(not hasattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT"), reason="an older PyMuPDF")
+def test_legacy_mupdf_reads_the_printed_glyph_of_a_vocalized_arabic_cluster(monkeypatch):
+    monkeypatch.setattr(pymupdf, "mupdf_version_tuple", (1, 26, 10), raising=False)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for y, visible, alt in [(60, "A", "اُ"), (80, "box", "key")]:
+            page.insert_text((60, y), visible)
+            ref = page.get_contents()[-1]
+            value = b"<FEFF" + alt.encode("utf-16-be").hex().encode() + b">"
+            doc.update_stream(ref, b"/Span <</ActualText " + value + b">> BDC\n" + doc.xref_stream(ref) + b"\nEMC\n")
+        assert [w[4] for w in cli.read_page(page, "words")] == ["A", "key"]
+
+
+@pytest.mark.skipif(not hasattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT"), reason="an older PyMuPDF")
+def test_a_glyph_without_a_unicode_mapping_keeps_its_accessible_spelling(monkeypatch):
+    monkeypatch.setattr(pymupdf, "mupdf_version_tuple", (1, 26, 10), raising=False)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((60, 60), "X")
+        doc.update_stream(page.get_contents()[0], b"/Span <</ActualText <FEFF0627064F>>> BDC\n"
+                          b"BT /helv 11 Tf 60 720 Td <00> Tj ET\nEMC")
+        assert cli.read_page(page, "text").strip() == "اُ"
+
+
+def test_a_printed_actualtext_example_is_not_a_formula_property():
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((60, 60), "icon")
+        ref = page.get_contents()[0]
+        doc.update_stream(ref, b"/Span <</ActualText (description)>> BDC\n" + doc.xref_stream(ref) + b"\nEMC\n"
+                          + b"BT /helv 11 Tf 60 720 Td (Manual /ActualText (x^2)) Tj ET\n")
+        assert "Manual /ActualText (x^2)" in cli.read_page(page, "text")
+
+
+@pytest.mark.skipif(not hasattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT"), reason="an older PyMuPDF")
+def test_an_ordinary_named_description_does_not_need_a_page_copy(monkeypatch):
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((60, 60), "box")
+        kind, ref = doc.xref_get_key(page.xref, "Resources")
+        parent, key = (int(ref.split()[0]), "Properties") if kind == "xref" else (page.xref, "Resources/Properties")
+        doc.xref_set_key(parent, key, "<</label <</ActualText (key)>>>>")
+        n = page.get_contents()[0]
+        doc.update_stream(n, b"/Span /label BDC\n" + doc.xref_stream(n) + b"\nEMC")
+        monkeypatch.setattr(pymupdf.Document, "insert_pdf", lambda *a, **k: pytest.fail("copied a page without formula code"))
+        assert cli.read_page(page, "text").strip() == "key"
+
+
+@pytest.mark.skipif(not hasattr(pymupdf, "TEXT_IGNORE_ACTUALTEXT"), reason="an older PyMuPDF")
+@pytest.mark.parametrize("mode", ["inline", "literal", "form", "property"])
+def test_formula_code_does_not_disable_other_accessibility_text(tmp_path, mode):
+    formula, hidden = "x = 1", r"\left\alpha\right\beta"
+    code = r"Literal: \one \two \three \four."
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((60, 60), formula)
+        ref = page.get_contents()[-1]
+        value = "<FEFF" + hidden.encode("utf-16-be").hex() + ">"
+        if mode == "literal":
+            value = "(" + hidden.replace("\\", "\\\\") + ")"
+        prop = f"<</ActualText {value}>>"
+        if mode == "property":
+            kind, refnum = doc.xref_get_key(page.xref, "Resources")
+            if kind == "xref":
+                doc.xref_set_key(int(refnum.split()[0]), "Properties", f"<</formula {prop}>>")
+            else:
+                doc.xref_set_key(page.xref, "Resources/Properties", f"<</formula {prop}>>")
+            prop = "/formula"
+        doc.update_stream(ref, f"/Span {prop} BDC\n".encode() + doc.xref_stream(ref) + b"\nEMC\n")
+        page.insert_text((60, 80), "icon")
+        ref = page.get_contents()[-1]
+        doc.update_stream(ref, b"/Span <</ActualText (accessible)>> BDC\n" + doc.xref_stream(ref) + b"\nEMC\n")
+        page.insert_text((60, 90), "x2")
+        ref = page.get_contents()[-1]
+        doc.update_stream(ref, b"/Span <</ActualText (x^2)>> BDC\n" + doc.xref_stream(ref) + b"\nEMC\n")
+        page.insert_text((60, 100), code)
+        path = tmp_path / "formula.pdf"
+        if mode == "form":
+            with pymupdf.open() as outer:
+                dest = outer.new_page()
+                dest.show_pdf_page(dest.rect, doc, 0)
+                outer.save(path)
+        else:
+            doc.save(path)
+    original = path.read_bytes()
+    with pymupdf.open(path) as doc:
+        page = doc[0]
+        expected = [formula, "accessible", "x2", code]
+        assert cli.read_page(page, "text").splitlines() == expected
+        assert " ".join(w[4] for w in cli.read_page(page, "words")) == " ".join(expected)
+        assert not doc.is_dirty
+    assert path.read_bytes() == original
 
 
 def test_overlaps_are_seen_on_the_next_page():
@@ -923,6 +1088,26 @@ def test_the_index_with_the_references_kept_and_more_in_the_supplement():
     text = cli.indexed("--- p.1 ---\n## Contents\n## References\n## 1 Method\n1 | A.\n2 | B.\n## References\n" + works + "## A Proofs\n9 | C.\n## References\n" + works).split("\n")
     first, end = map(int, next(x for x in text if x.startswith("main text")).split("lines ")[1].split("-"))
     assert text[end - 1] == "2 | B." and text[first - 1] == "--- p.1 ---"
+
+
+@pytest.mark.parametrize("numerator", ["c", "4", "x"])
+def test_the_numerator_of_a_fraction_is_not_a_page_number(tmp_path, numerator):
+    path = tmp_path / "fraction.pdf"
+    with pymupdf.open() as doc:
+        p = doc.new_page()
+        put(p, 70, 70, ["This paragraph leads into the following formula."])
+        for x, y, word in [(100, 150, "x + y ="), (152, 143, numerator), (152, 157, "a."), (290, 750, "iv")]:
+            p.insert_text((x, y), word, fontsize=11)
+        doc.save(path)
+    items = [s for s in cli.sentence_rects(str(path), cli.extract_sentences(str(path))) if "id" in s]
+    assert items[-1]["text"] == f"x + y = {numerator} a." and items[-1]["rects"]
+
+
+def test_a_line_number_to_the_left_of_code_is_not_part_of_an_equation(tmp_path):
+    def draw(p):
+        p.insert_text((55, 150), "4", fontsize=11)
+        p.insert_text((74, 150), "code = 1", fontsize=11)
+    assert sentences(tmp_path, draw) == ["code = 1"]
 
 
 def test_the_pieces_of_a_formula_are_one_entry(tmp_path):

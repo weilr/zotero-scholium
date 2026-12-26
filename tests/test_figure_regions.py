@@ -257,6 +257,9 @@ def test_labels():
     for s in ("Figure 3", "Fig. 3", "fig 3", "FIG. 3", "图 3", "图3"):
         assert cli.figure_label(s) == ("figure", "3"), s
     assert cli.figure_label("Table S1") == ("table", "S1") and cli.figure_label("表 2") == ("table", "2")
+    assert cli.figure_label("补充图1") == ("figure", "S1")
+    assert cli.figure_label("補充材料表 2") == ("table", "S2")
+    assert cli.figure_label("扩展数据图3") == ("figure", "E3")
     assert cli.figure_label("Table A.2") == ("table", "A.2") and cli.figure_label("Figure 3: x") is None
     assert cli.figure_label("Section 3") is None
     for sentence in ("Fig. 6 (middle) shows the behaviors.", "Figure 1 shows the pipeline.", "As Figure 2 shows, it works.",

@@ -662,6 +662,37 @@ def test_the_plugin_refuses_a_plan_whose_annotations_changed_since_the_listing()
 
 
 @node
+@pytest.mark.parametrize("remove, edit", [
+    (False, {"comment": "My translation."}),
+    (True, {"tags": [cli.TAG, "important", "mine"]}),
+    (True, {"position": {"pageIndex": 0, "rects": [[45, 20, 50, 33]]}}),
+])
+def test_same_second_edits_survive_the_plugin_and_saved_script(monkeypatch, remove, edit):
+    cfg = dict(cli.DEFAULTS, item_key="PARENT01", attachment_key="ATTACH01", cleanup=True)
+    out, plan = relabelled()
+    if remove:
+        out = []
+        plan = cli.rewrite_plan(out, cfg, {"annotations": [USERS_A1]}, None)
+        assert plan["remove"] == ["A1"]
+    changed = dict(USERS_A1, **edit)
+    payload = {}
+    monkeypatch.setattr(cli, "plugin_connect", lambda cfg: ("token", {"ok": True, "canUpdate": True, "notes": []}, "http://plugin.invalid"))
+
+    def post(method, path, body=None, headers=None, timeout=None):
+        payload.update(body)
+        return 200, {}, '{"ok":true}'
+
+    monkeypatch.setattr(cli, "http", post)
+    cli.plugin_apply(cfg, out, plan)
+    for result in (zotero(payload, [changed]), zotero(script=cli.render_js(cfg, out, plan), existing=[changed])):
+        assert "changed since they were read" in result.get("error", "")
+        assert not result["saves"] and not result["erased"]
+    # A reordered list of the same tags is still the same annotation.
+    same = dict(USERS_A1, tags=list(reversed(USERS_A1["tags"])))
+    assert zotero(payload, [same])["result"]["ok"]
+
+
+@node
 @pytest.mark.parametrize("plan, why", [
     ({"keep": ["A1", "A2"], "remove": ["A2"]}, "named twice"),
     ({"keep": ["A1", "A1", "A2"]}, "named twice"),
