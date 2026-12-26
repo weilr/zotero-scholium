@@ -113,15 +113,19 @@ Object.assign(ScholiumRunner, {
     if (!this.alive(running) || running.stopAsked) return this.halted(job, running);   // the plugin stopped, or ■, while the folder was prepared
     await this.writePaper(job.att, job.path, job.parentKey);
     // the other papers of a question about several: the message's, else those the conversation's log names; each gets its
-    // paper.json as one paper does. A paper whose PDF is gone is left out
+    // paper.json as one paper does. Keep the order even when a PDF is gone ("the second paper").
     const refs = (job.kind || "chat") !== "chat" ? [] : Array.isArray(job.papers) ? job.papers : (log && log.papers) || [];
+    if ((job.kind || "chat") === "chat") {
+      job.papers = refs;
+      job.firstOnly = !refs.length && before.some(t => t.papers && t.papers.length);
+    }
     job.paperFiles = [];
     for (const ref of refs.slice(0, this.MAX_PAPERS - 1)) {
       const other = this.paperAtt(ref);
-      if (!other || other === job.att) continue;
+      if (other === job.att) continue;
       let pdf = null;
-      try { pdf = await other.getFilePathAsync(); } catch (e) {}
-      if (!pdf) continue;
+      try { pdf = other && await other.getFilePathAsync(); } catch (e) {}
+      if (!pdf) { job.paperFiles.push({ missing: true, title: ref && ref.title || "" }); continue; }
       const parent = other.parentID ? Zotero.Items.get(other.parentID) : null;
       const k = this.keyOf(other);
       await IOUtils.makeDirectory(this.outDir(k), { createAncestors: true, ignoreExisting: true });

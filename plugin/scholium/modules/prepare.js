@@ -42,7 +42,7 @@ Object.assign(ScholiumRunner, {
         if (mine.stopped) { try { proc.kill(); } catch (e) {} return null; }
         try { return await this.readOutput(proc, ms); } finally { mine.proc = null; }
       };
-      const done = await this.preExtract(run, { running: {}, current: null, logPath: null, job, ahead: { pdf: job.path } }, key, this.PRE_EXTRACT_MS);
+      const done = await this.preExtract(run, { running: {}, current: null, logPath: null, job, ahead: true }, key, this.PRE_EXTRACT_MS);
       return !!done && done.lines >= 0;
     } catch (e) {
       this.log("text not got ready: " + e);

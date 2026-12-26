@@ -34,21 +34,27 @@ Object.assign(ScholiumRunner, {
   // after the first one's result
   canSteer(agent) { return agent === "codex"; },
 
-  // whether the words of a tab can go into the run under way: the run of the conversation the tab shows (or of a queued
-  // job's conversation) is a turn (no compaction) that takes them
+  // whether the box or a queued message can go into the turn the tab shows
   steerable(pane, job = null) {
-    const key = job ? this.keyOf(job.att) : null, kind = job ? job.kind || "chat" : null;
-    const run = !job ? this.paneRun(pane)
-      : job.conv || kind === "chat" ? this.runOfConv(key, kind, job.conv) : this.paperRuns(key).find(r => r.kind === kind) || null;
+    const run = this.paneRun(pane);
     if (!run || !pane.keys.includes(run.key) || run.kind !== pane.tab || run.source.compact) return false;
+    if (job) {
+      if (this.keyOf(job.att) !== run.key || (job.kind || "chat") !== run.kind) return false;
+      if ((job.conv || run.kind === "chat") && (job.conv || null) !== (run.conv || null)) return false;
+    }
+    // A steer carries words only. A change of papers (including their order) needs its own turn.
+    if (run.kind === "chat") {
+      const papers = run.source.papers || [], next = job ? job.papers || papers : pane.others || [];
+      if (papers.length !== next.length || papers.some((p, i) => p.key !== next[i].key || p.library !== next[i].library)) return false;
+    }
     // a turn being stopped takes no more words
     const current = run.current;
     return this.canSteer(run.agent) && !!current && !current.cancelled && typeof current.steer === "function";
   },
 
   // words into the answer under way, as Codex's Steer: given to the agent without stopping it, and logged as the user's
-  async steerFromPane(pane, say, quote = null) {
-    if (!this.steerable(pane) || (quote && quote.image)) return false;   // a picture goes with a message of its own
+  async steerFromPane(pane, say, quote = null, job = null) {
+    if (!this.steerable(pane, job) || (quote && quote.image)) return false;   // a picture goes with a message of its own
     const running = this.paneRun(pane);
     try { await running.current.steer(this.said({ say, quote })); }
     catch (e) { this.log("steer refused: " + e); return false; }

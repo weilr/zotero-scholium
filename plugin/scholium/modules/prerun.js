@@ -22,7 +22,7 @@ Object.assign(ScholiumRunner, {
     };
   },
 
-  // the most of a paper's text a question's prompt carries, in characters of English (textSize): about 45,000 tokens
+  // All papers in one question share this much text, in characters of English (textSize): about 45,000 tokens.
   QUESTION_TEXT_CHARS: 160000,
 
   // the text of the paper shown for the prompt of a question that starts a session, so that the agent answers from it instead
@@ -32,16 +32,28 @@ Object.assign(ScholiumRunner, {
   // heading follows it
   async questionText(job, main = false) {
     if (job.resume || !(job.textReady || (job.pre && job.pre.lines >= 0))) return null;
+    const first = await this.listingText(this.keyOf(job.att), this.QUESTION_TEXT_CHARS, main);
+    if (!first || main || !job.paperFiles || !job.paperFiles.length) return first;
+    let left = this.QUESTION_TEXT_CHARS - this.textSize(first.text);
+    for (const f of job.paperFiles) {
+      if (!f.sentences || f.scanned || left <= 0) continue;
+      f.listing = await this.listingText(f.key, left);
+      if (f.listing) left -= this.textSize(f.listing.text);
+    }
+    return first;
+  },
+
+  async listingText(key, limit, main = false) {
     try {
-      const all = (await IOUtils.readUTF8(PathUtils.join(this.outDir(this.keyOf(job.att)), "sentences.txt"))).replace(/\r\n?/g, "\n");
+      const all = (await IOUtils.readUTF8(PathUtils.join(this.outDir(key), "sentences.txt"))).replace(/\r\n?/g, "\n");
       const lines = all.replace(/\n$/, "").split("\n");
       if (!all.trim()) return null;
       const index = /^main text: lines (\d+)-(\d+)$/m.exec(all.slice(0, 4000)), last = index ? Number(index[2]) : 0;
-      if (this.textSize(all) <= this.QUESTION_TEXT_CHARS && !(main && last > 0 && last + 3 < lines.length)) {
+      if (this.textSize(all) <= limit && !(main && last > 0 && last + 3 < lines.length)) {
         return { text: all.trimEnd(), lines: lines.length };
       }
       const text = last > 0 && last < lines.length ? lines.slice(0, last).join("\n") : "";
-      return text && this.textSize(text) <= this.QUESTION_TEXT_CHARS ? { text, lines: lines.length, last } : null;
+      return text && this.textSize(text) <= limit ? { text, lines: lines.length, last } : null;
     } catch (e) { this.log("text not read: " + e); return null; }
   },
 
@@ -89,7 +101,7 @@ Object.assign(ScholiumRunner, {
   // last, when one read does not take them) }; { scanned } for a PDF without a text layer (exit code 3) or one that cannot be opened (4; why: its text); { cancelled }
   // after ■; null when it failed or did not end in time
   // Another run of the paper that extracts it now: this one waits for that extract and takes what it wrote.
-  async preExtract(run, ctx, k, ms) {
+  async preExtract(run, ctx, k, ms, pdf = ctx.job && ctx.job.path) {
     const began = Date.now();
     const out = this.outDir(k), txt = PathUtils.join(out, "sentences.txt");
     const lines = async () => {
@@ -115,14 +127,13 @@ Object.assign(ScholiumRunner, {
       running.onStopAsked = null;
       if (waited === "stopped") return { cancelled: true };
       // An earlier text can survive a failed extract. Share the result, not whatever file was left behind.
-      const pdf = ctx.job && this.keyOf(ctx.job.att) === k ? ctx.job.path : null;
-      if (waited && waited !== "late" && !waited.cancelled && !(other.ahead && pdf && other.ahead.pdf !== pdf)) return waited;
-      // one got ready ahead that gave nothing or was of another file (prepareText): the run extracts it itself in the time
-      // left, and says why when that fails too; not after one that ran out of time
+      const relinked = pdf && other.pdf && other.pdf !== pdf;
+      if (waited && waited !== "late" && !waited.cancelled && !relinked) return waited;
+      // Retry a failed prefetch or an extraction of another file within the original time limit.
       const left = ms - (Date.now() - began);
-      if (other.ahead && !ctx.ahead && waited !== "late" && !other.late && left > 1000) {
+      if ((other.ahead || relinked) && !ctx.ahead && waited !== "late" && !other.late && left > 1000) {
         if (this.extracting.get(k) === other) this.extracting.delete(k);
-        return this.preExtract(run, ctx, k, left);
+        return this.preExtract(run, ctx, k, left, pdf);
       }
       await this.preFailed(ctx, "extract", { late: waited === "late", out: "another run's extract of the paper gave nothing" });
       return null;
@@ -143,7 +154,8 @@ Object.assign(ScholiumRunner, {
       if (!this.getPref("extracted")) this.setPref("extracted", true);   // the script works here (prepareText)
       return lines();
     })();
-    mine.ahead = ctx.ahead || null;
+    mine.ahead = !!ctx.ahead;
+    mine.pdf = pdf;
     this.extracting.set(k, mine);
     try { return await mine; }
     finally { if (this.extracting.get(k) === mine) this.extracting.delete(k); }
@@ -286,6 +298,7 @@ Object.assign(ScholiumRunner, {
     const papers = [];
     job.staleText = job.textReady = job.sameText = false;
     for (const f of [null, ...(job.paperFiles || [])]) {
+      if (f && f.missing) continue;
       const k = f ? f.key : key, txt = PathUtils.join(this.outDir(k), "sentences.txt");
       const exists = await this.exists(txt);
       const under = this.extracting.get(k);
@@ -319,7 +332,7 @@ Object.assign(ScholiumRunner, {
       for (const f of papers) {
         const left = until - Date.now();
         if (left < 1000 || running.stopAsked || !this.alive(running)) break;   // the rest are the agent's
-        const done = await this.preExtract(run, ctx, f ? f.key : key, left);
+        const done = await this.preExtract(run, ctx, f ? f.key : key, left, f ? f.pdf : job.path);
         if (done && done.cancelled) return done;
         if (f) Object.assign(f, done && done.lines >= 0 ? { sentences: true } : done && done.scanned ? { scanned: true, why: done.why } : {});
         else if (done && done.scanned) pre = { scanned: true, why: done.why };

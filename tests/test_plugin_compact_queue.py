@@ -518,10 +518,10 @@ SCENARIOS = r"""
       codex: { scripts: [['WAIT']], refuse: change === 'locked' ? {} : { 'turn/steer': 'no active turn' } } });
     h.runner.start('x');
     const pane = (await h.pane(h.item1)).pane(); await settle(100);
+    h.runner.takePapers(pane, [{ library: 1, key: 'ATT2', title: 'Paper 2' }], 'ATT1');
     pane.input.type('first'); pane.send.click(); await settle(400);
     const conv = pane.shownConv;
     pane.quote = { text: 'original', page: 2 };
-    pane.others = [{ libraryID: 1, key: 'ATT2', title: 'Paper 2' }];
     if (change === 'resolving') {
       const resolve = h.runner.resolve.bind(h.runner);
       h.runner.resolve = async item => { pane.tabAnnotate.click(); return resolve(item); };

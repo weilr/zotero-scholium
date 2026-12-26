@@ -22,7 +22,7 @@ const withMenu = h => {
                          return i.hidden ? null : i.getAttribute('label'); } };
 };
 const chips = pane => (pane.papersBox.hidden ? null : pane.papersBox.children.map(c => textOf(c)));
-const promptLines = text => String(text).split('\n').filter(l => /paper\.json|论文。|papers below/.test(l));
+const promptLines = text => String(text).split('\n').filter(l => /paper\.json|论文。|This turn covers|PDF unavailable|本轮只问/.test(l));
 (async () => {
   const facts = {};
   // the menu item: shown for 2 to 8 papers or PDFs, with their number
@@ -95,7 +95,7 @@ const promptLines = text => String(text).split('\n').filter(l => /paper\.json|�
     h.runner.stop();
   }
 
-  // English prompt, and a paper whose PDF is gone is left out of it
+  // English prompt, and the missing PDF keeps its number but has no path
   {
     const h = harness({ locale: 'en-US' });
     h.runner.start('x');
@@ -170,8 +170,8 @@ def test_the_question_goes_with_every_papers_paper_json(facts):
                                    "out_dir": "/data/scholium/papers/ATT2"}
     assert first["own"]["attachment_key"] == "ATT1"
     prompt = first["prompt"]
-    assert any("同时涉及下面几篇论文" in l and "[#123] 只用于上面这篇" in l for l in prompt)
-    assert "- /data/scholium/papers/ATT2/paper.json（Paper ITEM2）" in prompt
+    assert any("只问第一篇和下面几篇论文" in l and "[#123] 只用于第一篇" in l for l in prompt)
+    assert "第 2 篇《Paper ITEM2》 (/data/scholium/papers/ATT2/paper.json)" in prompt
     assert first["logged"] == [[{"library": 1, "key": "ATT2", "title": "Paper ITEM2"}]], "the log names the other papers"
     assert first["chips"] == ["同时问", "Paper ITEM2不问《Paper ITEM2》"] and first["convs"] == 1, "one conversation, the first paper's"
 
@@ -179,7 +179,7 @@ def test_the_question_goes_with_every_papers_paper_json(facts):
 def test_later_messages_keep_the_papers(facts):
     s = facts["ask"]["second"]
     assert s["resumed"] is True and s["convs"] == 1
-    assert "- /data/scholium/papers/ATT2/paper.json（Paper ITEM2）" in s["prompt"]
+    assert "第 2 篇《Paper ITEM2》 (/data/scholium/papers/ATT2/paper.json)" in s["prompt"]
     assert s["logged"][-1] == [{"library": 1, "key": "ATT2", "title": "Paper ITEM2"}]
     assert facts["ask"]["redrawn"] == ["同时问", "Paper ITEM2不问《Paper ITEM2》"], "the conversation shown again shows its papers"
 
@@ -187,7 +187,7 @@ def test_later_messages_keep_the_papers(facts):
 def test_a_paper_left_out_stays_out(facts):
     f = facts["ask"]
     assert f["removed"] == {"others": [], "chips": None}
-    assert f["third"]["prompt"] == [] and f["third"]["logged"][-1] == []
+    assert len(f["third"]["prompt"]) == 1 and "本轮只问当前论文" in f["third"]["prompt"][0] and f["third"]["logged"][-1] == []
     assert f["afterRemoval"] is None
 
 
@@ -204,8 +204,9 @@ def test_paper_chips_still_work_after_editing_with_the_same_papers(facts):
 
 def test_english_and_a_paper_without_its_pdf(facts):
     e = facts["english"]
-    assert any(l.startswith("The question is also about the papers below.") for l in e["prompt"])
-    assert "- /data/scholium/papers/ATT3/paper.json (Second PDF)" in e["prompt"]
+    assert any(l.startswith("This turn covers only the first paper and those below.") for l in e["prompt"])
+    assert "Paper 2 “Paper ITEM2” (PDF unavailable, do not read it)" in e["prompt"]
+    assert "Paper 3 “Second PDF” (/data/scholium/papers/ATT3/paper.json)" in e["prompt"]
     assert not any("ATT2" in l for l in e["prompt"]), "a paper whose PDF is gone is left out"
     assert e["chips"] == ["Also about", "Paper ITEM2Leave out “Paper ITEM2”", "Second PDFLeave out “Second PDF”"]
 
@@ -227,17 +228,15 @@ RULE_EN = ("Right behind what the paper does, finds and measures put the number 
 CITE = {
     "zh-CN": {
         "one": f"{RULE_ZH}编号来自 {EXTRACT}（已有就直接读 sentences.txt）。",
-        "two": f"上面这篇{RULE_ZH}"
+        "two": f"第一篇{RULE_ZH}"
                f"编号来自 {EXTRACT}（已有就直接读 sentences.txt）。",
-        "papers": "句子编号 [#123] 只用于上面这篇，引用它的原句时每次都写成 [#123]，不要写成“第 29 句”；引用其他论文时写论文标题和页码"
-                  "（可加“第 N 句”），不用 [#…]。",
+        "papers": "句子编号 [#123] 只用于第一篇，引用其他论文时写论文标题和页码，不用 [#…]。",
     },
     "en-US": {
         "one": f"{RULE_EN} The numbers come "
                f"from {EXTRACT} (read sentences.txt when it is there).",
-        "two": f"{RULE_EN.replace('what the paper does', 'what the paper above does')} The numbers come from {EXTRACT} (read sentences.txt when it is there).",
-        "papers": "Sentence numbers [#123] are for the paper above only: quote its sentences with [#123] every time, never as “sentence 29”; "
-                  "for the others, name the paper and the page (and, if you like, “sentence N”), without [#…].",
+        "two": f"{RULE_EN.replace('what the paper does', 'what the first paper does')} The numbers come from {EXTRACT} (read sentences.txt when it is there).",
+        "papers": "Use [#123] only for the first paper. Cite the others by title and page, without [#…].",
     },
 }
 

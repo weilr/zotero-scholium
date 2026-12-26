@@ -877,6 +877,7 @@ Object.assign(ScholiumRunner, {
       const drop = this.iconButton(doc, "close", this.text("paperRemove", ref.title || ref.key), () => {
         pane.others = (pane.others || []).filter(r => r.library !== ref.library || r.key !== ref.key);
         this.paintPapers(pane);
+        this.paintSend(pane);
         const left = pane.paperDrops || [];
         try { (left[Math.min(i, left.length - 1)] || pane.input).focus(); } catch (e) {}
       });

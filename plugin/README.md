@@ -381,12 +381,13 @@ history and the annotation sessions are those of that PDF.
   an area (Zotero's *Select area* tool) about its picture. Zotero's image of the area is copied to `<out dir>/figures/`
   (drawn first when there is none), shown small above the box and in the transcript, attached to the message for Codex and
   named to Claude Code to open. A question with a picture is queued, not steered into an answer under way.
-- Asking about several papers: with 2 to 8 papers or PDFs selected in the items list, its context menu offers **Ask
-  Scholium (N papers)**. It selects the first paper alone and opens its Chat tab on a new conversation, with the other papers as chips above the box; ✕ on a chip leaves that paper out of the
-  next messages. A message goes with every paper's `paper.json`, written as for one paper, and a line of the prompt
-  lists them; sentence numbers stay those of the first paper. The conversation is the first paper's, and its log names
-  the other papers with each message, so that later messages, a retry and the section drawn again keep them. Questions
-  only: the Annotations tab has no chips.
+- Select 2 to 8 papers or PDFs and choose **Ask Scholium (N papers)**. The first paper's Chat tab opens a new
+  conversation with the other papers above the box. Click ✕ to leave a paper out of subsequent questions.
+  Changing the selection while Codex is answering queues the next question. Each message keeps its own selection
+  when you edit or retry it. The Annotations tab always works on one paper.
+- The first prompt includes as much of the selected papers' text as fits in one shared budget, starting with the
+  first paper. For longer papers the agent can read the remaining text from each paper's files. Page chips link
+  to sentences in the first paper. Other papers are cited by title and page.
 - Context ring: beside the round button, a ring whose arc is the share of the model's context window that the
   chosen agent's session of the conversation took up in its latest request (orange from 80%), none while the chosen
   agent has no session of the conversation; its tooltip gives the share used and

@@ -84,7 +84,8 @@ the Claude Code or Codex installed on your computer on the paper shown.
 
 - Ask about the paper, or right-click a passage selected in the reader and choose **Ask Scholium**. With 2 to 8
   papers selected in the items list, **Ask Scholium (N papers)** in its context menu asks about them together.
-- Answers cite the paper's sentences as page chips (`p.4`): hover shows the sentence, a click finds it in the PDF.
+- Hover over a page chip (`p.4`) to see the sentence or click to find it in the PDF. When comparing papers, chips
+  link to the first paper. Other papers are cited by title and page.
 - Claude Code and Codex share the paper's conversations: switch the agent and the next message goes to it. **＋** starts
   a conversation, the clock lists the earlier ones, and several can run at once. **Save as note** in the ⋯ menu keeps the
   conversation shown as a note of the paper; the note icon under an answer keeps that one. The clock's search box finds
@@ -94,8 +95,8 @@ the Claude Code or Codex installed on your computer on the paper shown.
 - Ask about a figure or table: the agent looks at its image, and the answer shows it. Or mark any part of a page with
   Zotero's *Select area* tool, right-click it and choose **Ask Scholium**.
 - Saved prompts above the box send with a click.
-- Messages sent while the agent answers wait in a queue you can reorder; with Codex they can steer the answer under
-  way.
+- Messages sent while the agent answers wait in a queue you can reorder. With Codex they can also steer the current
+  answer if the selected papers are the same.
 
 **Runs**
 

@@ -471,7 +471,7 @@ Object.assign(ScholiumRunner, {
     const i = this.queuedAt(qid);
     if (i < 0) return;
     const job = this.queue[i];
-    if (!(await this.steerFromPane(pane, job.say, job.quote))) return;
+    if (!(await this.steerFromPane(pane, job.say, job.quote, job))) return;
     const k = this.queuedAt(qid);
     if (k >= 0) this.queue.splice(k, 1);
     this.refresh();

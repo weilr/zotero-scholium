@@ -24,7 +24,7 @@ Object.assign(ScholiumRunner, {
       const parent = att.parentID ? Zotero.Items.get(att.parentID) : null;
       await this.loadCitations(key, att.libraryID);
       const images = [];
-      const html = this.withCites(key, () => this.noteHtml(pane.doc, (parent || att).getDisplayTitle(), log.entries, { run, pdf: this.pdfAddress(att), images }), this.shownFolder(view), !!(run && run.multi));
+      const html = this.withCites(key, () => this.noteHtml(pane.doc, (parent || att).getDisplayTitle(), log.entries, { run, pdf: this.pdfAddress(att), images }), this.shownFolder(view));
       const note = new Zotero.Item("note");
       note.libraryID = att.libraryID;
       if (parent) note.parentID = parent.id;
@@ -140,7 +140,10 @@ Object.assign(ScholiumRunner, {
         out.push(`<p><strong>${esc(this.text("noteAnswer", r.model ? this.answeredBy(r.model) : ""))}</strong></p>`);
         for (const e of r.answer) {
           let nodes;
-          try { nodes = this.renderMarkdown(doc, e.text); } catch (err) { nodes = null; }
+          try {
+            const render = () => this.renderMarkdown(doc, e.text);
+            nodes = r.multi && this.cites ? this.withCites(this.cites.key, render, this.imageBase, true) : render();
+          } catch (err) { nodes = null; }
           out.push(nodes ? nodes.map(n => this.noteMarkup(n)).join("") : `<p>${esc(e.text)}</p>`);
         }
       }

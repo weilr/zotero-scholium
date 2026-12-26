@@ -251,6 +251,45 @@ const askBoth = async (h, popup) => {
     facts.otherThere = { calls: calls(h).map(c => c.workdir), prompt: h.log.stdin[0] || null };
     h.runner.stop();
   }
+  // The second PDF was being read by another run or prepared when the user relinked it.
+  for (const ahead of [true, false]) {
+    const h = harness(base({ logs: { ...valid }, scriptRuns: { extract: ['ok', 0] } }));
+    const menu = withMenu(h);
+    h.runner.start('x');
+    let release;
+    const extract = () => new Promise(done => { release = done; });
+    const old = h.runner.preExtract(extract, { job: { att: h.att2, path: '/old/scan.pdf' }, ahead }, 'ATT2', 60000);
+    await askBoth(h, menu); await settle(400);
+    const waiting = h.runner.extracting.get('ATT2').waited;
+    release({ exitCode: 3 }); await old; await settle(800);
+    facts[ahead ? 'preparedOther' : 'relinkedOther'] = { waiting, calls: calls(h).map(c => c.workdir), prompt: h.log.stdin[0] };
+    h.runner.stop();
+  }
+  // A comparison starts with both papers, even when their sentence numbers overlap.
+  for (const [name, locale, other] of [
+    ['compare', 'zh-CN', '1 | Second finding.\n'],
+    ['compareEnglish', 'en-US', '1 | Second finding.\n'],
+    ['mainOnly', 'en-US', 'main text: lines 2-2\n1 | Second finding.\n' + 'appendix'.repeat(10)],
+    ['tooLong', 'zh-CN', '很长'.repeat(20)],
+    ['wrongOther', 'zh-CN', 'old revision'],
+  ]) {
+    const first = '1 | First finding.\n', logs = {};
+    for (const [key, text] of [['ATT1', first], ['ATT2', other]]) {
+      const dir = '/data/scholium/papers/' + key;
+      logs[dir + '/sentences.txt'] = text;
+      logs[dir + '/sentences.json'] = sentenceCache({ sentences: [{ id: 1, page: 1, text }],
+        text_sha256: sha256(text === 'old revision' ? 'new revision' : text) });
+    }
+    const h = harness(base({ locale, logs, scriptRuns: { extract: ['', 1] },
+                             scripts: [[init, ...ending('A')], [init, ...ending('B')]] }));
+    const menu = withMenu(h);
+    h.runner.QUESTION_TEXT_CHARS = 125;
+    h.runner.start('x');
+    await askBoth(h, menu); await settle(800);
+    await ask(h, '第二篇呢？'); await settle(600);
+    facts[name] = h.log.stdin.slice();
+    h.runner.stop();
+  }
   // the two extracts share one time: the second one gets what the first left
   {
     const h = harness(base({ scriptRuns: { extract: 'HOLD' } }));
@@ -407,9 +446,35 @@ def test_a_question_about_two_papers_extracts_each_the_paper_shown_first(facts):
     b = facts["both"]
     assert [c["workdir"] for c in b["calls"]] == [OUT, "/data/scholium/papers/ATT2"] and b["agent"] == 1
     assert b["calls"][1]["args"][3:5] == ["--config", "/data/scholium/papers/ATT2/paper.json"]
-    assert TEXT.search(b["prompt"]) and "- /data/scholium/papers/ATT2/paper.json（Paper ITEM2；sentences.txt 已写好）\n" in b["prompt"]
+    assert len(TEXT.findall(b["prompt"])) == 2 and "Paper ITEM2" in b["prompt"]
     o = facts["otherThere"]
-    assert o["calls"] == [OUT] and "- /data/scholium/papers/ATT2/paper.json（Paper ITEM2；sentences.txt 已写好）\n" in o["prompt"]
+    assert o["calls"] == [OUT] and re.search(r"\n<(paper-text-\w+)>\na\n</\1>\n", o["prompt"])
+
+
+@pytest.mark.parametrize("case", ["compare", "compareEnglish", "mainOnly"])
+def test_the_first_question_includes_each_papers_text_once(facts, case):
+    first, later = facts[case]
+    assert first.index("First finding.") < first.index("Paper ITEM2") < first.index("Second finding.") < first.index("这两篇")
+    blocks = re.findall(r"<(paper-text-\w+)>\n(.*?)\n</\1>", first, re.S)
+    assert len(blocks) == 2 and blocks[0][0] != blocks[1][0]
+    assert "First finding." in blocks[0][1] and "Second finding." in blocks[1][1]
+    assert "appendixappendix" not in first and "paper-text-" not in later and "Paper ITEM2" in later
+    if case == "mainOnly":
+        assert "/ATT2/sentences.txt" in first and "1-2" in first
+
+
+def test_other_papers_share_the_budget_and_never_supply_stale_text(facts):
+    long, stale = facts["tooLong"][0], facts["wrongOther"][0]
+    assert "很长" not in long and "First finding." in long and "/ATT2/sentences.txt" in long
+    assert "不要先去读技能、画像或文件" not in long and "直接读" in long
+    assert "old revision" not in stale and "旧提取已失效" in stale
+
+
+@pytest.mark.parametrize("case", ["preparedOther", "relinkedOther"])
+def test_a_concurrent_extraction_of_an_old_secondary_pdf_is_not_reused(facts, case):
+    r = facts[case]
+    assert r["waiting"] and r["calls"] == ["/data/scholium/papers/ATT2"]
+    assert TEXT.search(r["prompt"]) and "扫描件" not in r["prompt"]
 
 
 def test_the_extracts_of_several_papers_share_one_time(facts):
